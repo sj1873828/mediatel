@@ -1,0 +1,64 @@
+name: AppImage Linux
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - ".github/workflows/appimage.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Instalar dependencias
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Pruebas de formato
+        working-directory: desktop
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee ../appimage-build.log
+      - name: Compilar AppImage
+        working-directory: desktop
+        run: |
+          set -o pipefail
+          npm run dist 2>&1 | tee -a ../appimage-build.log
+          ls -lh dist/*.AppImage
+      - name: Subir registro siempre
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: appimage-build-log
+          path: appimage-build.log
+          if-no-files-found: ignore
+      - name: Subir AppImage como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: mediatel-appimage
+          path: desktop/dist/*.AppImage
+          if-no-files-found: error
+      - name: Publicar en Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          VERSION=$(node -p "require('./desktop/package.json').version")
+          FILE="desktop/dist/mediatel-linux-${VERSION}.AppImage"
+          if gh release view appimage-latest >/dev/null 2>&1; then
+            gh release upload appimage-latest "$FILE" --clobber
+          else
+            gh release create appimage-latest "$FILE" \
+              --title "mediatel Linux ${VERSION}" \
+              --notes "AppImage de mediatel para Linux ${VERSION}. Autor: Ángel"
+          fi

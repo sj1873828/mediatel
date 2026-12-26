@@ -1,0 +1,97 @@
+package com.sj1873828.mediatel
+
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+// Formatos compartidos con ytdltel/wdFotos. Autor: Ángel
+object Crypto {
+    private const val ITER = 120_000
+    private val AAD1 = "wdFotos-telegram-v1".toByteArray()
+    private val AAD2 = "wdFotos-telegram-v2".toByteArray()
+    private val rnd = SecureRandom()
+    const val BLOCK = 1_048_576
+
+    fun key(password: String, salt: ByteArray): SecretKeySpec {
+        var u = hmac(password.toByteArray(Charsets.UTF_8), salt + byteArrayOf(0,0,0,1))
+        val out = u.copyOf()
+        repeat(ITER - 1) { u = hmac(password.toByteArray(Charsets.UTF_8), u); for (i in out.indices) out[i] = (out[i].toInt() xor u[i].toInt()).toByte() }
+        return SecretKeySpec(out, "AES")
+    }
+    private fun hmac(key: ByteArray, data: ByteArray): ByteArray {
+        val m = Mac.getInstance("HmacSHA256"); m.init(SecretKeySpec(key, "HmacSHA256")); return m.doFinal(data)
+    }
+    fun isWdf1(b: ByteArray) = b.size >= 4 && String(b, 0, 4) == "WDF1"
+    fun isWdf2(b: ByteArray) = b.size >= 4 && String(b, 0, 4) == "WDF2"
+
+    fun encrypt1(plain: ByteArray, password: String): ByteArray {
+        val salt = ByteArray(16).also(rnd::nextBytes); val nonce = ByteArray(12).also(rnd::nextBytes)
+        val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, key(password, salt), GCMParameterSpec(128, nonce)); c.updateAAD(AAD1)
+        return "WDF1".toByteArray() + salt + nonce + c.doFinal(plain)
+    }
+    fun decrypt1(data: ByteArray, password: String): ByteArray {
+        require(isWdf1(data)) { "No es un archivo cifrado WDF1" }
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.DECRYPT_MODE, key(password, data.copyOfRange(4, 20)), GCMParameterSpec(128, data.copyOfRange(20, 32))); c.updateAAD(AAD1)
+        return c.doFinal(data.copyOfRange(32, data.size))
+    }
+    fun encryptFile1(input: File, output: File, password: String) { output.writeBytes(encrypt1(input.readBytes(), password)) }
+    fun decryptFile1(input: File, output: File, password: String) { output.writeBytes(decrypt1(input.readBytes(), password)) }
+
+    class H2(val raw: ByteArray, val salt: ByteArray, val prefix: ByteArray, val chunk: Int, val plainSize: Long) {
+        val chunks get() = if (plainSize == 0L) 0 else (plainSize + chunk - 1) / chunk
+        val cipherSize get() = 44 + plainSize + chunks * 16
+        fun plainLen(i: Long) = minOf(chunk.toLong(), plainSize - i * chunk).toInt()
+        fun cipherOff(i: Long) = 44 + i * (chunk.toLong() + 16)
+    }
+    private fun u32(b: ByteArray, o: Int) = ((b[o].toLong() and 255) shl 24) or ((b[o+1].toLong() and 255) shl 16) or ((b[o+2].toLong() and 255) shl 8) or (b[o+3].toLong() and 255)
+    private fun u64(b: ByteArray, o: Int) = (u32(b, o) shl 32) or u32(b, o + 4)
+    private fun p32(b: ByteArray, o: Int, v: Long) { for (i in 0..3) b[o+i] = (v ushr (24 - 8*i)).toByte() }
+    private fun p64(b: ByteArray, o: Int, v: Long) { p32(b, o, v ushr 32); p32(b, o+4, v) }
+    fun parse2(head: ByteArray, cipherSize: Long = -1): H2 {
+        require(head.size >= 44 && isWdf2(head)) { "No es WDF2" }
+        val raw = head.copyOf(44); val chunk = u32(raw, 28).toInt()
+        fun make(ps: Long) = H2(raw, raw.copyOfRange(4,20), raw.copyOfRange(20,28), chunk, ps)
+        val h = make(u64(raw, 32))
+        if (cipherSize > 0 && h.cipherSize != cipherSize) { val a = make(u64(raw, 36)); if (a.cipherSize == cipherSize) return a }
+        return h
+    }
+    private fun cipher2(mode: Int, k: SecretKeySpec, h: H2, i: Long, len: Int): Cipher {
+        val nonce = ByteArray(12); h.prefix.copyInto(nonce); p32(nonce, 8, i)
+        val aad = ByteArray(AAD2.size + 44 + 12); AAD2.copyInto(aad); h.raw.copyInto(aad, AAD2.size)
+        p64(aad, AAD2.size + 44, i); p32(aad, AAD2.size + 52, len.toLong())
+        val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(mode, k, GCMParameterSpec(128, nonce)); c.updateAAD(aad); return c
+    }
+    fun encrypt2(input: InputStream, output: OutputStream, plainSize: Long, password: String) {
+        val salt = ByteArray(16).also(rnd::nextBytes); val prefix = ByteArray(8).also(rnd::nextBytes)
+        val raw = ByteArray(44); "WDF2".toByteArray().copyInto(raw); salt.copyInto(raw, 4); prefix.copyInto(raw, 20)
+        p32(raw, 28, BLOCK.toLong()); p64(raw, 32, plainSize); output.write(raw)
+        val h = H2(raw, salt, prefix, BLOCK, plainSize); val k = key(password, salt)
+        var i = 0L; var left = plainSize
+        while (left > 0) { val len = minOf(BLOCK.toLong(), left).toInt(); val buf = ByteArray(len); var read = 0
+            while (read < len) { val n = input.read(buf, read, len - read); require(n > 0) { "Archivo truncado" }; read += n }
+            output.write(cipher2(Cipher.ENCRYPT_MODE, k, h, i, len).doFinal(buf)); left -= len; i++ }
+    }
+    class Dec2(val h: H2, password: String) {
+        private val k = key(password, h.salt)
+        fun chunk(i: Long, cipher: ByteArray): ByteArray = cipher2(Cipher.DECRYPT_MODE, k, h, i, h.plainLen(i)).doFinal(cipher)
+    }
+    fun decrypt2File(input: File, output: File, password: String) {
+        val head = ByteArray(44); input.inputStream().use { it.read(head) }
+        val h = parse2(head, input.length()); val d = Dec2(h, password)
+        java.io.RandomAccessFile(input, "r").use { raf -> output.outputStream().use { out ->
+            for (i in 0 until h.chunks) { val buf = ByteArray(h.plainLen(i) + 16); raf.seek(h.cipherOff(i)); raf.readFully(buf); out.write(d.chunk(i, buf)) } } }
+    }
+    // wdcat.bin: "WDCAT" + versión 1 + 2 reserva + JSON cifrado WDF1
+    fun wdcatEncode(json: String, password: String): ByteArray =
+        "WDCAT".toByteArray() + byteArrayOf(1, 0, 0) + encrypt1(json.toByteArray(Charsets.UTF_8), password)
+    fun wdcatDecode(data: ByteArray, password: String): String {
+        require(data.size > 8 && String(data, 0, 5) == "WDCAT") { "No es wdcat.bin" }
+        return String(decrypt1(data.copyOfRange(8, data.size), password), Charsets.UTF_8)
+    }
+}

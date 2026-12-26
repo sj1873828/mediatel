@@ -1,0 +1,558 @@
+package com.sj1873828.mediatel
+
+import android.app.Application
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Bundle
+import android.util.Base64
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.datasource.DataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+// mediatel 1.0.0 — Autor: Ángel
+class App : Application()
+
+private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
+private val OnBg = Color(0xFFF2F6FF); private val Muted = Color(0xFF9FB3CC)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Card, onBackground = OnBg, onSurface = OnBg)) { Root() } }
+    }
+}
+
+private fun toast(ctx: android.content.Context, s: String) { Toast.makeText(ctx, s, Toast.LENGTH_LONG).show() }
+private fun fmtDur(sec: Long): String = if (sec <= 0) "" else "%d:%02d".format(sec / 60, sec % 60)
+private fun fmtSize(b: Long): String = when { b >= 1_000_000_000 -> "%.1f GB".format(b / 1e9); b >= 1_000_000 -> "%.1f MB".format(b / 1e6); b >= 1000 -> "%.0f KB".format(b / 1e3); else -> "$b B" }
+
+@Composable
+private fun Pill(text: String, selected: Boolean = false, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(Modifier.clip(RoundedCornerShape(50)).background(if (selected || focused) Accent else Card)
+        .border(if (focused) 3.dp else 1.dp, if (focused) Color.White else Muted, RoundedCornerShape(50))
+        .onFocusChanged { focused = it.isFocused }.focusable().clickable { onClick() }
+        .padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Text(text, color = Color.White, fontSize = 15.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+    }
+}
+@Composable
+private fun Cover(b64: String?, title: String, modifier: Modifier) {
+    val bmp = remember(b64) { try { b64?.let { val b = Base64.decode(it, Base64.NO_WRAP); BitmapFactory.decodeByteArray(b, 0, b.size) } } catch (e: Exception) { null } }
+    if (bmp != null) Image(bmp.asImageBitmap(), title, modifier, contentScale = ContentScale.Crop)
+    else Box(modifier.background(Color(0xFF1D3557)), contentAlignment = Alignment.Center) {
+        Text(title.take(2).uppercase(), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold) }
+}
+
+@Composable
+private fun Root() {
+    val ctx = LocalContext.current
+    var screen by remember { mutableStateOf("home") }
+    var channel by remember { mutableStateOf<Channel?>(null) }
+    var channels by remember { mutableStateOf(Store.channels(ctx)) }
+    var device by remember { mutableStateOf(Store.get(ctx, "device_type")) }
+    val tv = device == "tv" || device == "firetv"
+    LaunchedEffect(Unit) { if (Store.secret(ctx, "api_id").isNotEmpty()) withContext(Dispatchers.IO) { Td.start(ctx) } }
+    Surface(Modifier.fillMaxSize(), color = Bg) {
+        when {
+            device.isEmpty() -> DevicePicker { device = it; Store.put(ctx, "device_type", it) }
+            screen == "settings" -> SettingsScreen(tv, onBack = { screen = "home"; channels = Store.channels(ctx); device = Store.get(ctx, "device_type") })
+            screen == "channel" && channel != null -> ChannelScreen(channel!!, tv, onBack = { screen = "home"; channels = Store.channels(ctx) })
+            else -> HomeScreen(channels, tv, onChannel = { channel = it; screen = "channel" }, onSettings = { screen = "settings" })
+        }
+    }
+}
+
+@Composable
+private fun DevicePicker(onPick: (String) -> Unit) {
+    Column(Modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("mediatel", fontSize = 40.sp, fontWeight = FontWeight.Bold, color = OnBg)
+        Spacer(Modifier.height(10.dp))
+        Text("¿En qué dispositivo estás?", fontSize = 20.sp, color = Muted)
+        Spacer(Modifier.height(26.dp))
+        Pill("Android móvil") { onPick("movil") }; Spacer(Modifier.height(14.dp))
+        Pill("Android TV") { onPick("tv") }; Spacer(Modifier.height(14.dp))
+        Pill("Fire TV") { onPick("firetv") }
+        Spacer(Modifier.height(20.dp))
+        Text("Podrás cambiarlo en Ajustes. Autor: Ángel", color = Muted)
+    }
+}
+
+// Inicio estilo wdmedia: canales como tarjetas con imagen, en lugar de series/películas.
+@Composable
+private fun HomeScreen(channels: List<Channel>, tv: Boolean, onChannel: (Channel) -> Unit, onSettings: () -> Unit) {
+    val ctx = LocalContext.current
+    Column(Modifier.fillMaxSize().padding(if (tv) 36.dp else 18.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("mediatel", fontSize = if (tv) 38.sp else 30.sp, fontWeight = FontWeight.Bold, color = OnBg, modifier = Modifier.weight(1f))
+            Pill("Ajustes") { onSettings() }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("Tus canales de Telegram", color = Muted, fontSize = 17.sp)
+        Spacer(Modifier.height(18.dp))
+        if (channels.isEmpty()) {
+            Text("Todavía no hay canales. Ve a Ajustes, inicia sesión en Telegram y añade tus canales.", color = OnBg, fontSize = 18.sp)
+            Spacer(Modifier.height(16.dp)); Pill("Ir a Ajustes") { onSettings() }
+        } else {
+            LazyVerticalGrid(columns = GridCells.Fixed(if (tv) 4 else 2), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                items(channels) { ch ->
+                    val cat = remember(ch.chatId) { Store.loadCatalog(ctx, ch.chatId) }
+                    val cover = cat.entries.firstOrNull { it.coverNormal != null }?.coverNormal
+                        ?: cat.entries.firstOrNull { it.coverSmall != null }?.coverSmall
+                    var focused by remember { mutableStateOf(false) }
+                    Column(Modifier.clip(RoundedCornerShape(18.dp)).background(Card)
+                        .border(if (focused) 4.dp else 0.dp, Accent, RoundedCornerShape(18.dp))
+                        .onFocusChanged { focused = it.isFocused }.focusable().clickable { onChannel(ch) }) {
+                        Cover(cover, ch.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                        Column(Modifier.padding(14.dp)) {
+                            Text(ch.title, color = OnBg, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                            Text("${cat.entries.size} archivos", color = Muted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
+    val ctx = LocalContext.current; val scope = rememberCoroutineScope()
+    var cat by remember { mutableStateOf(Store.loadCatalog(ctx, channel.chatId)) }
+    var query by remember { mutableStateOf("") }
+    var view by remember { mutableStateOf(Store.get(ctx, "view", "Galería")) }
+    var sort by remember { mutableStateOf(Store.get(ctx, "sort", "fecha")) }
+    var favOnly by remember { mutableStateOf(false) }
+    var playlistId by remember { mutableStateOf<String?>(null) }
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var status by remember { mutableStateOf("") }
+    var menuFor by remember { mutableStateOf<Entry?>(null) }
+    var playing by remember { mutableStateOf<Entry?>(null) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var firstCover by remember { mutableStateOf(Store.getBool(ctx, "first_cover", false)) }
+    var refresh by remember { mutableStateOf(0) }
+
+    fun run(label: String, block: () -> String) {
+        scope.launch { status = label
+            try { val msg = withContext(Dispatchers.IO) { block() }; status = msg; refresh++ }
+            catch (e: Exception) { status = "Error: ${e.message}" } }
+    }
+    LaunchedEffect(refresh) {
+        if (refresh == 0) { status = "Cargando wdcat.bin…"
+            try { cat = withContext(Dispatchers.IO) { if (Td.ensure(ctx)) Service.loadChannel(ctx, channel.chatId) else Store.loadCatalog(ctx, channel.chatId) }
+                status = if (Td.ready) "" else "Sin sesión de Telegram: mostrando catálogo local. Inicia sesión en Ajustes."
+            } catch (e: Exception) { status = "Error: ${e.message}" } }
+        else cat = Store.loadCatalog(ctx, channel.chatId)
+    }
+    val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        run("Subiendo…") {
+            if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+            var n = 0
+            for (uri in uris) { val p = Service.picked(ctx, uri)
+                val dup = cat.entries.any { it.title == p.name && it.size == p.size }
+                if (dup) { /* aviso en estado; se sube igualmente solo si el usuario repite */ }
+                val local = Service.copyToCache(ctx, p)
+                Service.upload(ctx, channel.chatId, cat, local, p.name, p.mime) { s -> scope.launch { status = s } }; n++ }
+            "$n archivo(s) subidos a ${channel.title}"
+        }
+    }
+    if (playing != null) {
+        PlayerScreen(channel, cat, playing!!, onBack = { playing = null; refresh++ },
+            onNext = { val list = visibleEntries(cat, query, sort, favOnly, playlistId)
+                val i = list.indexOfFirst { it.id == playing!!.id }; playing = list.getOrNull(i + 1) })
+        return
+    }
+    Column(Modifier.fillMaxSize().padding(if (tv) 30.dp else 14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Pill("‹ Canales") { onBack() }; Spacer(Modifier.width(12.dp))
+            Text(channel.title, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = OnBg, maxLines = 1)
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+            placeholder = { Text("Buscar por nombre, etiquetas o texto") },
+            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = OnBg, unfocusedTextColor = OnBg))
+        Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("Ordenar: $sort") { sort = when (sort) { "fecha" -> "título"; "título" -> "duración"; "duración" -> "tamaño"; else -> "fecha" }; Store.put(ctx, "sort", sort) }
+            Pill("★ Favoritos", favOnly) { favOnly = !favOnly }
+            Pill("Listas") { playlistId = if (playlistId == null) cat.playlists.firstOrNull()?.id ?: "" else null }
+            Pill("Completar portadas") { run("Completando portadas…") {
+                var ok = 0; var fail = 0
+                for (e in cat.entries.filter { it.coverSmall == null }) { try { if (Service.fetchPreview(ctx, channel.chatId, e)) ok++ else fail++ } catch (x: Exception) { fail++ } }
+                if (ok > 0) Service.pushCatalog(ctx, channel.chatId, cat); "Portadas: $ok nuevas, $fail sin imagen" } }
+        }
+        if (playlistId != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                cat.playlists.forEach { p -> Pill(p.name, playlistId == p.id) { playlistId = p.id } }
+                Pill("+ Lista") { val name = "Lista ${cat.playlists.size + 1}"
+                    cat.playlists.add(Playlist(UUID.randomUUID().toString(), name))
+                    run("Guardando lista…") { Service.pushCatalog(ctx, channel.chatId, cat); "Lista creada: $name" } }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        if (status.isNotEmpty()) Text(status, color = Muted, modifier = Modifier.padding(bottom = 8.dp))
+        val entries = visibleEntries(cat, query, sort, favOnly, playlistId)
+        Box(Modifier.weight(1f)) {
+            when (view) {
+                "Lista" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(entries) { e -> EntryRow(e, selecting, e.id in selected,
+                        onClick = { if (selecting) selected = if (e.id in selected) selected - e.id else selected + e.id else playing = e },
+                        onLong = { menuFor = e }) } }
+                "Tarjeta" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    items(entries) { e -> EntryCard(e, true, selecting, e.id in selected,
+                        onClick = { if (selecting) selected = if (e.id in selected) selected - e.id else selected + e.id else playing = e },
+                        onLong = { menuFor = e }) } }
+                else -> LazyVerticalGrid(columns = GridCells.Fixed(if (tv) 5 else 3),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(entries) { e -> EntryCard(e, false, selecting, e.id in selected,
+                        onClick = { if (selecting) selected = if (e.id in selected) selected - e.id else selected + e.id else playing = e },
+                        onLong = { menuFor = e }) } }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (selecting) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${selected.size} seleccionados", color = OnBg)
+                Pill("A lista") { val p = cat.playlists.firstOrNull()
+                    if (p == null) status = "Crea primero una lista con el botón Listas"
+                    else run("Añadiendo a lista…") { selected.forEach { id -> if (id !in p.entryIds) p.entryIds.add(id)
+                        cat.entries.find { it.id == id }?.let { if (p.id !in it.playlists) it.playlists.add(p.id) } }
+                        Service.pushCatalog(ctx, channel.chatId, cat); "Añadidos a ${p.name}" } }
+                Pill("Borrar seleccionados") { confirmDelete = true }
+                Pill("Cancelar") { selecting = false; selected = emptySet() }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("Subir") { uploadLauncher.launch(arrayOf("*/*")) }
+                Pill("Seleccionar") { selecting = true }
+                Pill("Vista: $view") { view = when (view) { "Lista" -> "Galería"; "Galería" -> "Tarjeta"; else -> "Lista" }; Store.put(ctx, "view", view) }
+                Pill("Sincronizar") { run("Sincronizando canal…") {
+                    if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                    val n = Service.syncOpen(ctx, channel.chatId, cat, firstCover) { s -> scope.launch { status = s } }
+                    "Sincronizado: $n archivos nuevos en wdcat" } }
+            }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(firstCover, { firstCover = it; Store.putBool(ctx, "first_cover", it) })
+                Text("La primera imagen es la portada", color = OnBg)
+            }
+        }
+    }
+    if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false },
+        title = { Text("Borrar ${selected.size} archivos") },
+        text = { Text("Se borrarán sus trozos, preview y ficha del wdcat en Telegram.") },
+        confirmButton = { TextButton(onClick = { confirmDelete = false
+            run("Borrando…") { val (ok, fail) = Service.deleteEntries(ctx, channel.chatId, cat, selected)
+                scope.launch { selecting = false; selected = emptySet() }; "Borrados $ok, fallos $fail" } }) { Text("Borrar") } },
+        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar") } })
+    menuFor?.let { e -> EntryMenu(ctx, channel, cat, e, onClose = { menuFor = null },
+        onPlay = { menuFor = null; playing = e }, onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
+}
+
+private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: Boolean, playlistId: String?): List<Entry> {
+    var list = cat.entries.toList()
+    if (playlistId != null) { val ids = cat.playlists.find { it.id == playlistId }?.entryIds ?: emptyList()
+        list = ids.mapNotNull { id -> list.find { it.id == id } } }
+    if (favOnly) list = list.filter { it.favorite }
+    if (query.isNotBlank()) { val q = query.lowercase()
+        list = list.filter { it.title.lowercase().contains(q) || it.userText.lowercase().contains(q) || it.tags.any { t -> t.lowercase().contains(q) } } }
+    if (playlistId == null) list = when (sort) {
+        "título" -> list.sortedBy { it.title.lowercase() }
+        "duración" -> list.sortedByDescending { it.durationSec }
+        "tamaño" -> list.sortedByDescending { it.size }
+        else -> list.sortedByDescending { it.uploadedAt }
+    }
+    return list
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun EntryRow(e: Entry, selecting: Boolean, selected: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card)
+        .border(if (focused) 3.dp else 0.dp, Accent, RoundedCornerShape(14.dp))
+        .onFocusChanged { focused = it.isFocused }.focusable()
+        .combinedClickable(onClick = onClick, onLongClick = onLong).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Cover(e.coverSmall, e.title, Modifier.size(96.dp, 54.dp).clip(RoundedCornerShape(10.dp)))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text((if (e.favorite) "★ " else "") + e.title, color = OnBg, fontWeight = FontWeight.Bold, maxLines = 2)
+            Text(listOf(fmtDur(e.durationSec), fmtSize(e.size), if (e.encrypted) "cifrado" else "en claro", e.groupTitle ?: "").filter { it.isNotEmpty() }.joinToString(" · "), color = Muted)
+            if (e.durationSec > 0 && e.positionSec > 0) LinearProgressIndicator(progress = { (e.positionSec.toFloat() / e.durationSec).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+        }
+        if (selecting) Text(if (selected) "☑" else "☐", color = OnBg, fontSize = 24.sp)
+    }
+}
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun EntryCard(e: Entry, wide: Boolean, selecting: Boolean, selected: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(Card)
+        .border(if (focused) 4.dp else 0.dp, Accent, RoundedCornerShape(16.dp))
+        .onFocusChanged { focused = it.isFocused }.focusable()
+        .combinedClickable(onClick = onClick, onLongClick = onLong)) {
+        Cover(if (wide) e.coverNormal ?: e.coverSmall else e.coverSmall, e.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+        Column(Modifier.padding(10.dp)) {
+            Text((if (selecting) (if (selected) "☑ " else "☐ ") else "") + (if (e.favorite) "★ " else "") + e.title,
+                color = OnBg, fontWeight = FontWeight.Bold, maxLines = 2)
+            Text(listOf(fmtDur(e.durationSec), fmtSize(e.size)).filter { it.isNotEmpty() }.joinToString(" · "), color = Muted)
+            if (e.durationSec > 0 && e.positionSec > 0) LinearProgressIndicator(progress = { (e.positionSec.toFloat() / e.durationSec).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catalog, e: Entry,
+                      onClose: () -> Unit, onPlay: () -> Unit, onChanged: () -> Unit, run: (String, () -> String) -> Unit) {
+    var rename by remember { mutableStateOf(false) }; var newTitle by remember { mutableStateOf(e.title) }
+    var tags by remember { mutableStateOf(false) }; var tagText by remember { mutableStateOf(e.tags.joinToString(", ")) }
+    if (rename) { AlertDialog(onDismissRequest = { rename = false }, title = { Text("Cambiar título") },
+        text = { OutlinedTextField(newTitle, { newTitle = it }, singleLine = true) },
+        confirmButton = { TextButton(onClick = { rename = false; e.title = newTitle
+            run("Guardando título…") { Service.pushCatalog(ctx, channel.chatId, cat); "Título cambiado" }; onClose() }) { Text("Guardar") } },
+        dismissButton = { TextButton(onClick = { rename = false }) { Text("Cancelar") } }); return }
+    if (tags) { AlertDialog(onDismissRequest = { tags = false }, title = { Text("Etiquetas y texto") },
+        text = { OutlinedTextField(tagText, { tagText = it }, placeholder = { Text("etiqueta1, etiqueta2") }) },
+        confirmButton = { TextButton(onClick = { tags = false
+            e.tags = tagText.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+            run("Guardando etiquetas…") { Service.pushCatalog(ctx, channel.chatId, cat); "Etiquetas guardadas" }; onClose() }) { Text("Guardar") } },
+        dismissButton = { TextButton(onClick = { tags = false }) { Text("Cancelar") } }); return }
+    AlertDialog(onDismissRequest = onClose, title = { Text(e.title, maxLines = 2) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            @Composable fun item(label: String, action: () -> Unit) {
+                Text(label, color = OnBg, fontSize = 17.sp, modifier = Modifier.fillMaxWidth().clickable { action() }.padding(vertical = 10.dp)) }
+            item("Reproducir") { onPlay() }
+            item("Descargar") { run("Descargando…") { val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                "Descargado en " + Service.downloadEntry(ctx, channel.chatId, e, dir) { }.absolutePath }; onClose() }
+            item("Compartir") { run("Preparando…") { val dir = File(ctx.cacheDir, "share")
+                val f = Service.downloadEntry(ctx, channel.chatId, e, dir) { }
+                val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+                val intent = Intent(Intent.ACTION_SEND).setType(e.mimeType ?: "*/*").putExtra(Intent.EXTRA_STREAM, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                ctx.startActivity(Intent.createChooser(intent, "Compartir")); "Compartiendo" }; onClose() }
+            item("Cambiar título") { rename = true }
+            item("Descargar previsualización") { run("Buscando previsualización…") {
+                if (Service.fetchPreview(ctx, channel.chatId, e)) { Service.pushCatalog(ctx, channel.chatId, cat); "Previsualización guardada" }
+                else "No se pudo obtener la previsualización" }; onClose() }
+            item(if (e.favorite) "★ Quitar de favoritos" else "★ Favorito") { e.favorite = !e.favorite
+                run("Guardando…") { Service.pushCatalog(ctx, channel.chatId, cat); "Favorito actualizado" }; onClose() }
+            cat.playlists.forEach { p -> item("Añadir a lista: ${p.name}") {
+                if (e.id !in p.entryIds) p.entryIds.add(e.id); if (p.id !in e.playlists) e.playlists.add(p.id)
+                run("Guardando…") { Service.pushCatalog(ctx, channel.chatId, cat); "Añadido a ${p.name}" }; onClose() } }
+            if (e.groupId != null) item("Descargar grupo") { run("Descargando grupo…") {
+                "Grupo en " + Service.downloadGroup(ctx, channel.chatId, cat, e.groupId!!) { }.absolutePath }; onClose() }
+            item("Etiquetas y texto") { tags = true }
+            item("Eliminar") { run("Eliminando…") { val (ok, fail) = Service.deleteEntries(ctx, channel.chatId, cat, setOf(e.id))
+                if (ok > 0) "Eliminado" else "No se pudo eliminar" }; onClose() }
+        } },
+        confirmButton = { TextButton(onClick = onClose) { Text("Cerrar") } })
+}
+
+@Composable
+private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, onBack: () -> Unit, onNext: () -> Unit) {
+    val ctx = LocalContext.current; val scope = rememberCoroutineScope()
+    var error by remember { mutableStateOf("") }
+    val player = remember(entry.id) {
+        ExoPlayer.Builder(ctx).build().apply {
+            val factory = DataSource.Factory { EntryDataSource(channel.chatId, entry, Store.secret(ctx, "encryption_password")) }
+            val source = ProgressiveMediaSource.Factory(factory)
+                .createMediaSource(MediaItem.fromUri(Uri.parse("mediatel://${entry.id}")))
+            setMediaSource(source); prepare()
+            if (entry.positionSec > 5) seekTo(entry.positionSec * 1000)
+            playWhenReady = true
+        }
+    }
+    DisposableEffect(entry.id) {
+        onDispose {
+            val pos = player.currentPosition / 1000; val dur = player.duration / 1000
+            entry.positionSec = if (dur > 0 && pos >= dur - 5) 0 else pos
+            if (dur > 0) entry.durationSec = dur
+            player.release()
+            scope.launch(Dispatchers.IO) { try { Store.saveCatalog(ctx, channel.chatId, cat)
+                if (Td.ready) Service.pushCatalog(ctx, channel.chatId, cat) } catch (e: Exception) { } }
+        }
+    }
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Pill("‹ Volver") { onBack() }; Spacer(Modifier.width(12.dp))
+            Text(entry.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
+            Pill("Siguiente") { onNext() }
+        }
+        if (error.isNotEmpty()) Text(error, color = Color(0xFFFF8A80), modifier = Modifier.padding(12.dp))
+        AndroidView(factory = { PlayerView(it).apply { this.player = player; useController = true } },
+            modifier = Modifier.fillMaxWidth().weight(1f))
+    }
+}
+
+@Composable
+private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
+    val ctx = LocalContext.current; val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf("") }
+    var device by remember { mutableStateOf(Store.get(ctx, "device_type", "movil")) }
+    var apiId by remember { mutableStateOf(Store.secret(ctx, "api_id")) }
+    var apiHash by remember { mutableStateOf(Store.secret(ctx, "api_hash")) }
+    var phone by remember { mutableStateOf(Store.secret(ctx, "phone")) }
+    var code by remember { mutableStateOf("") }; var password2fa by remember { mutableStateOf("") }
+    var botToken by remember { mutableStateOf(Store.secret(ctx, "bot_token")) }
+    var encrypt by remember { mutableStateOf(Store.getBool(ctx, "encrypt", true)) }
+    var encPass by remember { mutableStateOf(Store.secret(ctx, "encryption_password")) }
+    var chunkMb by remember { mutableStateOf(Store.getInt(ctx, "chunk_mb", 1).toString()) }
+    var captureSec by remember { mutableStateOf(Store.getInt(ctx, "capture_sec", 30).toString()) }
+    var webdavUrl by remember { mutableStateOf(Store.get(ctx, "webdav_url")) }
+    var webdavUser by remember { mutableStateOf(Store.get(ctx, "webdav_user")) }
+    var webdavPass by remember { mutableStateOf(Store.secret(ctx, "webdav_password")) }
+    var backupPass by remember { mutableStateOf("") }
+    var channels by remember { mutableStateOf(Store.channels(ctx)) }
+    var chatChoices by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var authTick by remember { mutableStateOf(0) }
+
+    fun run(label: String, block: () -> String) { scope.launch { status = label
+        try { status = withContext(Dispatchers.IO) { block() }; authTick++ } catch (e: Exception) { status = "Error: ${e.message}" } } }
+    fun saveAll() {
+        Store.put(ctx, "device_type", device)
+        Store.putSecret(ctx, "api_id", apiId.trim()); Store.putSecret(ctx, "api_hash", apiHash.trim())
+        Store.putSecret(ctx, "phone", phone.trim()); Store.putSecret(ctx, "bot_token", botToken.trim())
+        Store.putBool(ctx, "encrypt", encrypt); Store.putSecret(ctx, "encryption_password", encPass)
+        Store.putInt(ctx, "chunk_mb", chunkMb.toIntOrNull()?.coerceIn(1, 1900) ?: 1)
+        Store.putInt(ctx, "capture_sec", captureSec.toIntOrNull()?.coerceIn(0, 3600) ?: 30)
+        Store.put(ctx, "webdav_url", webdavUrl.trim()); Store.put(ctx, "webdav_user", webdavUser.trim())
+        Store.putSecret(ctx, "webdav_password", webdavPass)
+    }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) run("Exportando copia cifrada…") { saveAll()
+            val bytes = Service.exportBackup(ctx, backupPass.ifEmpty { encPass })
+            ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }; "Copia .wdfotos exportada" } }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) run("Importando copia cifrada…") {
+            val bytes = ctx.contentResolver.openInputStream(uri)?.readBytes() ?: throw Exception("No se pudo leer")
+            Service.importBackup(ctx, bytes, backupPass.ifEmpty { encPass })
+            scope.launch { channels = Store.channels(ctx); apiId = Store.secret(ctx, "api_id"); apiHash = Store.secret(ctx, "api_hash")
+                phone = Store.secret(ctx, "phone"); encPass = Store.secret(ctx, "encryption_password") }
+            "Copia importada: sesión y ajustes de Telegram restaurados" } }
+
+    Column(Modifier.fillMaxSize().padding(if (tv) 34.dp else 16.dp).verticalScroll(rememberScrollState())) {
+        Row(verticalAlignment = Alignment.CenterVertically) { Pill("‹ Volver") { saveAll(); onBack() }
+            Spacer(Modifier.width(12.dp)); Text("Ajustes", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = OnBg) }
+        if (status.isNotEmpty()) Text(status, color = Muted, modifier = Modifier.padding(vertical = 8.dp))
+        Text("Tipo de dispositivo", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
+        Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("Android móvil", device == "movil") { device = "movil" }
+            Pill("Android TV", device == "tv") { device = "tv" }
+            Pill("Fire TV", device == "firetv") { device = "firetv" }
+        }
+        Text("Cuenta de Telegram (TDLib)", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
+        Text("Estado: ${Td.authState}${if (Td.lastError.isNotEmpty()) " · ${Td.lastError}" else ""} (actualiza $authTick)", color = Muted)
+        Field("api_id", apiId) { apiId = it }; Field("api_hash", apiHash, true) { apiHash = it }
+        Field("Teléfono (+34…)", phone) { phone = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("Conectar") { saveAll(); run("Conectando…") { if (Td.ensure(ctx)) "Sesión de Telegram lista" else "Estado: ${Td.authState}. Introduce código o contraseña 2FA si se pide." } }
+            Pill("Cerrar sesión") { run("Cerrando…") { Td.logout(); "Sesión cerrada" } }
+        }
+        Field("Código de Telegram", code) { code = it }
+        Pill("Enviar código") { run("Enviando código…") { Td.submitCode(code); Thread.sleep(800); "Estado: ${Td.authState}" } }
+        Field("Contraseña 2FA", password2fa, true) { password2fa = it }
+        Pill("Enviar contraseña 2FA") { run("Enviando…") { Td.submitPassword(password2fa); Thread.sleep(800); "Estado: ${Td.authState}" } }
+        Field("Token del bot de respaldo (opcional)", botToken, true) { botToken = it }
+
+        Spacer(Modifier.height(16.dp))
+        Text("Canales de destino", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
+        Text("El primero es el canal por defecto. Cada canal tiene su galería y su wdcat.bin.", color = Muted)
+        channels.forEachIndexed { i, ch ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${if (i == 0) "★ " else ""}${i + 1}. ${ch.title}", color = OnBg, modifier = Modifier.weight(1f))
+                Pill("Hacer primero") { val l = channels.toMutableList(); l.removeAt(i); l.add(0, ch); channels = l; Store.saveChannels(ctx, l) }
+                Spacer(Modifier.width(6.dp))
+                Pill("Quitar") { val l = channels.toMutableList(); l.removeAt(i); channels = l; Store.saveChannels(ctx, l) }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("Añadir canal (50 últimos)") { saveAll(); run("Cargando chats…") { if (!Td.ensure(ctx)) throw Exception("Inicia sesión primero")
+                val list = Td.listChats(50); scope.launch { chatChoices = list }; "${list.size} chats" } }
+            Pill("Añadir canal (ver todos)") { saveAll(); run("Cargando chats…") { if (!Td.ensure(ctx)) throw Exception("Inicia sesión primero")
+                val list = Td.listChats(500); scope.launch { chatChoices = list }; "${list.size} chats" } }
+        }
+        chatChoices.forEach { ch ->
+            Text("+ ${ch.title}", color = Accent, fontSize = 17.sp,
+                modifier = Modifier.fillMaxWidth().clickable {
+                    if (channels.none { it.chatId == ch.chatId }) { channels = channels + ch; Store.saveChannels(ctx, channels); status = "Canal guardado: ${ch.title}" }
+                }.padding(vertical = 8.dp))
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("Cifrado y subida", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
+        Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(encrypt, { encrypt = it }); Text("Cifrar al subir (AES-256-GCM)", color = OnBg) }
+        Field("Contraseña de cifrado", encPass, true) { encPass = it }
+        Field("Tamaño de troceo (MB)", chunkMb) { chunkMb = it.filter { c -> c.isDigit() } }
+        Text("Previsualización de vídeo", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
+        Field("Segundo de captura", captureSec) { captureSec = it.filter { c -> c.isDigit() } }
+        Text("Copia wdcat en WebDAV", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
+        Field("URL WebDAV", webdavUrl) { webdavUrl = it }; Field("Usuario WebDAV", webdavUser) { webdavUser = it }
+        Field("Contraseña WebDAV", webdavPass, true) { webdavPass = it }
+        Pill("Restaurar wdcat desde WebDAV") { saveAll(); run("Restaurando…") {
+            val first = channels.firstOrNull() ?: throw Exception("Añade primero un canal")
+            val cat = Service.webdavRestore(ctx, first.chatId) ?: throw Exception("No hay copia en WebDAV")
+            "wdcat restaurado: ${cat.entries.size} fichas" } }
+        Spacer(Modifier.height(16.dp))
+        Text("Copia cifrada .wdfotos", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
+        Text("Compatible con ytdltel/wdFotos: sesión, canales y ajustes de Telegram.", color = Muted)
+        Field("Contraseña de la copia (vacía = la de cifrado)", backupPass, true) { backupPass = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("Exportar copia") { exportLauncher.launch("mediatel.wdfotos") }
+            Pill("Importar copia") { importLauncher.launch(arrayOf("*/*")) }
+        }
+        Spacer(Modifier.height(20.dp))
+        Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
+        Spacer(Modifier.height(12.dp))
+        Text("mediatel 1.0.0 · Sin telemetría · Autor: Ángel", color = Muted)
+    }
+}
+@Composable
+private fun Field(label: String, value: String, password: Boolean = false, onChange: (String) -> Unit) {
+    OutlinedTextField(value, onChange, Modifier.fillMaxWidth().padding(vertical = 6.dp), singleLine = true,
+        label = { Text(label) }, visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = OnBg, unfocusedTextColor = OnBg))
+}

@@ -1,0 +1,3 @@
+-keep class org.drinkless.tdlib.** { *; }
+-keep class androidx.media3.** { *; }
+-dontwarn org.drinkless.tdlib.**

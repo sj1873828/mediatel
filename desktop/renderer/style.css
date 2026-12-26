@@ -1,0 +1,64 @@
+/* mediatel Linux. Autor: Ángel */
+* { box-sizing: border-box; }
+body { margin:0; background:#0d1117; color:#e6edf3; font-family:system-ui,sans-serif; }
+header { display:flex; align-items:center; gap:10px; padding:10px 16px; background:#161b22; position:sticky; top:0; z-index:5; }
+#logo { font-size:24px; font-weight:800; color:#5ba0e1; }
+#title { font-size:18px; font-weight:600; }
+.spacer { flex:1; }
+.icon { background:#21262d; color:#e6edf3; border:1px solid #30363d; border-radius:999px;
+  min-width:40px; height:40px; font-size:17px; cursor:pointer; padding:0 12px; }
+.icon:hover, .icon.on { background:#5ba0e1; color:#fff; }
+#favBtn.on { background:#d29922; }
+input, select, textarea { background:#0d1117; color:#e6edf3; border:1px solid #30363d;
+  border-radius:18px; padding:10px 14px; font-size:15px; }
+input:focus, select:focus { outline:2px solid #5ba0e1; }
+#search { width:340px; }
+#status { padding:6px 16px; color:#9fb3c8; min-height:20px; font-size:14px; }
+main { padding:8px 16px 32px; }
+.hidden { display:none !important; }
+.grid { display:grid; gap:14px; }
+.grid.caratula, .grid.channels { grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); }
+.grid.galeria { grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:4px; }
+.grid.tarjeta { grid-template-columns:repeat(auto-fill,minmax(340px,1fr)); }
+.card { position:relative; border-radius:16px; overflow:hidden; background:#161b22; cursor:pointer; border:2px solid transparent; }
+.card:hover, .card:focus { border-color:#5ba0e1; }
+.card img { width:100%; display:block; object-fit:cover; background:#21262d; }
+.caratula .card img, .channels .card img { aspect-ratio:2/3; }
+.galeria .card { border-radius:6px; }
+.galeria .card img { aspect-ratio:1/1; }
+.tarjeta .card img { aspect-ratio:16/9; }
+.card .cap { padding:8px 10px; font-size:14px; }
+.galeria .cap { position:absolute; left:0; right:0; bottom:0; background:rgba(0,0,0,.55);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; }
+.card .badge { position:absolute; top:8px; left:8px; background:rgba(0,0,0,.65); padding:2px 8px; border-radius:999px; font-size:12px; }
+.card .check { position:absolute; top:8px; right:8px; font-size:22px; background:rgba(0,0,0,.65); border-radius:50%; width:32px; height:32px; text-align:center; }
+.progress { position:absolute; left:0; bottom:0; height:4px; background:#5ba0e1; }
+.list .row { display:flex; gap:14px; align-items:stretch; background:#161b22; border-radius:14px;
+  margin-bottom:10px; overflow:hidden; cursor:pointer; border:2px solid transparent; }
+.list .row:hover { border-color:#5ba0e1; }
+.list .row img { width:150px; object-fit:cover; }
+.list .row .cap { padding:12px 0; }
+.muted { color:#9fb3c8; font-size:13px; }
+#menu { position:fixed; top:60px; right:14px; background:#1c2128; border:1px solid #30363d;
+  border-radius:16px; padding:8px; z-index:20; min-width:250px; box-shadow:0 10px 30px rgba(0,0,0,.5); }
+#menu button { display:block; width:100%; text-align:left; background:none; border:none; color:#e6edf3;
+  padding:10px 12px; border-radius:10px; font-size:15px; cursor:pointer; }
+#menu button:hover { background:#5ba0e1; color:#fff; }
+#modal { position:fixed; inset:0; background:rgba(0,0,0,.6); z-index:30; display:flex; align-items:center; justify-content:center; }
+#modalBox { background:#161b22; border:1px solid #30363d; border-radius:20px; padding:22px;
+  width:min(640px,92vw); max-height:88vh; overflow:auto; }
+#modalBox h2 { margin-top:0; }
+#modalBox label { display:block; margin:12px 0 4px; color:#9fb3c8; font-size:14px; }
+#modalBox input, #modalBox select { width:100%; }
+.btnrow { display:flex; gap:10px; margin-top:18px; flex-wrap:wrap; }
+.btn { background:#21262d; color:#e6edf3; border:1px solid #30363d; border-radius:999px;
+  padding:10px 18px; font-size:15px; cursor:pointer; }
+.btn.primary { background:#5ba0e1; color:#fff; border-color:#5ba0e1; }
+.btn.danger { background:#7d1f1f; color:#fff; }
+#player { position:fixed; inset:0; background:#000; z-index:40; display:flex; flex-direction:column; }
+#playerHead { display:flex; align-items:center; gap:10px; padding:10px 16px; background:#161b22; }
+#video, #photo { flex:1; width:100%; min-height:0; object-fit:contain; background:#000; }
+#audio { width:90%; margin:auto; }
+.settings h2 { margin:26px 0 6px; }
+.chanrow { display:grid; grid-template-columns:1fr 1fr 150px 1fr auto auto auto; gap:8px; align-items:center; margin:8px 0; }
+.empty { text-align:center; color:#9fb3c8; padding:60px 20px; font-size:17px; }

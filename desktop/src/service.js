@@ -1,0 +1,324 @@
+'use strict';
+// Servicio wdcat/canales de mediatel Linux, mismos formatos que
+// ytdltel/wdFotos/mediatel Android. Autor: Ángel
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const C = require('./crypto');
+const store = require('./store');
+const tg = require('./telegram');
+
+const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+function typeOf(name, mime) {
+  const n = (name || '').toLowerCase(), ext = n.includes('.') ? n.split('.').pop() : '';
+  if ((mime || '').startsWith('video/') || ['mp4','mkv','webm','mov','avi','ts','m2ts','mts','mpg','mpeg','wmv','flv','ogv','f4v','vob','asf','rm','rmvb','divx','3g2'].includes(ext)) return 'video';
+  if ((mime || '').startsWith('audio/') || ['mp3','flac','ogg','opus','m4a','aac','wav','oga','mka','wma','aif','aiff','amr','awb'].includes(ext)) return 'audio';
+  if ((mime || '').startsWith('image/') || ['jpg','jpeg','png','webp','gif','bmp','heic','heif'].includes(ext)) return 'image';
+  return 'other';
+}
+let lastCatalogError = '';
+async function fetchCatalog(chatId) {
+  const password = store.effectivePassword(chatId);
+  let best = null, offsetId = 0, scanned = 0, found = 0;
+  lastCatalogError = '';
+  while (scanned < 2000) {
+    const msgs = await tg.history(chatId, offsetId, 100);
+    if (!msgs.length) break;
+    for (const m of msgs) {
+      scanned++; offsetId = m.id;
+      const info = tg.docInfo(m);
+      const name = info && info.name && info.name.trim().toLowerCase();
+      if (name === 'wdcat.bin' || (m.message || '').trim().toLowerCase() === 'wdcat.bin') {
+        found++;
+        try {
+          const cat = JSON.parse(C.wdcatDecode(await tg.downloadWhole(chatId, m.id), password));
+          if (!best || cat.revision > best.revision || (cat.revision === best.revision && cat.updatedAt > best.updatedAt)) best = cat;
+        } catch (e) {
+          lastCatalogError = !password
+            ? 'Hay wdcat.bin en el canal pero falta la contraseña de cifrado (la propia del canal o la general) en Ajustes'
+            : `No se pudo descifrar wdcat.bin: revisa la contraseña de este canal en Ajustes (${e.message})`;
+        }
+      }
+    }
+    if (msgs.length < 100) break;
+  }
+  if (!best && !found) lastCatalogError = 'No se encontró wdcat.bin en este canal todavía';
+  return best;
+}
+async function loadChannel(chatId) {
+  const local = store.loadCatalog(chatId);
+  let remote = null;
+  try { remote = await fetchCatalog(chatId); }
+  catch (e) { lastCatalogError = 'Error buscando wdcat.bin: ' + e.message; }
+  if (!remote) return { catalog: local, error: lastCatalogError };
+  const byId = new Map();
+  for (const e of local.entries || []) byId.set(e.id, e);
+  for (const e of remote.entries || []) {
+    const old = byId.get(e.id);
+    if (old) {
+      if (!e.coverSmall) e.coverSmall = old.coverSmall;
+      if (!e.coverNormal) e.coverNormal = old.coverNormal;
+      if ((old.positionSec || 0) > (e.positionSec || 0)) e.positionSec = old.positionSec;
+      if (old.favorite) e.favorite = true;
+    }
+    byId.set(e.id, e);
+  }
+  const merged = {
+    format: 'wdcat', version: 1,
+    revision: Math.max(remote.revision || 0, local.revision || 0),
+    updatedAt: [remote.updatedAt || '', local.updatedAt || ''].sort().pop(),
+    entries: [...byId.values()],
+    playlists: (remote.playlists && remote.playlists.length) ? remote.playlists : (local.playlists || []),
+  };
+  store.saveCatalog(chatId, merged);
+  return { catalog: merged, error: '' };
+}
+function webdavName(chatId) {
+  const first = store.get().channels[0];
+  return first && String(first.chatId) === String(chatId) ? 'wdcat.bin' : `wdcat-${chatId}.bin`;
+}
+async function webdav(chatId, method, body) {
+  const s = store.get();
+  if (!s.webdavUrl) return null;
+  const headers = {};
+  if (s.webdavUser) headers.Authorization = 'Basic ' + Buffer.from(`${s.webdavUser}:${s.webdavPassword}`).toString('base64');
+  const res = await fetch(s.webdavUrl.replace(/\/$/, '') + '/' + webdavName(chatId), { method, headers, body });
+  return res;
+}
+async function pushCatalog(chatId, cat) {
+  cat.revision = (cat.revision || 0) + 1; cat.updatedAt = nowIso();
+  const bytes = C.wdcatEncode(JSON.stringify(cat), store.effectivePassword(chatId));
+  const oldIds = []; let offsetId = 0, scanned = 0;
+  try {
+    while (scanned < 2000) {
+      const msgs = await tg.history(chatId, offsetId, 100);
+      if (!msgs.length) break;
+      for (const m of msgs) { scanned++; offsetId = m.id; const i = tg.docInfo(m); if (i && i.name === 'wdcat.bin') oldIds.push(m.id); }
+      if (msgs.length < 100) break;
+    }
+  } catch (e) {}
+  await tg.sendDocument(chatId, bytes, 'wdcat.bin');
+  try { await tg.deleteMessages(chatId, oldIds); } catch (e) {}
+  store.saveCatalog(chatId, cat);
+  try { await webdav(chatId, 'PUT', bytes); } catch (e) {}
+  return cat;
+}
+async function webdavRestore(chatId) {
+  const res = await webdav(chatId, 'GET');
+  if (!res || !res.ok) return null;
+  const cat = JSON.parse(C.wdcatDecode(Buffer.from(await res.arrayBuffer()), store.effectivePassword(chatId)));
+  store.saveCatalog(chatId, cat);
+  return cat;
+}
+
+// Lectura por rangos de una ficha (streaming): trozos WDF2/WDF1/claro.
+const partCache = new Map(); // chatId:msgId -> {head, dec, whole}
+async function partState(chatId, part, entry, password) {
+  const k = chatId + ':' + part.messageId;
+  if (partCache.has(k)) return partCache.get(k);
+  const head = await tg.downloadRange(chatId, part.messageId, 0, 44);
+  const st = { format: C.isWdf2(head) ? 'WDF2' : C.isWdf1(head) ? 'WDF1' : null, head };
+  if (st.format === 'WDF2') { st.h = C.parse2(head, part.remoteSize || -1); st.dec = new C.Dec2(st.h, password); }
+  if (partCache.size > 32) partCache.clear();
+  partCache.set(k, st);
+  return st;
+}
+async function readPartRange(chatId, part, entry, password, offset, length) {
+  const st = await partState(chatId, part, entry, password);
+  if (st.format === 'WDF2') {
+    const out = []; let pos = offset, left = length;
+    while (left > 0) {
+      const i = Math.floor(pos / st.h.chunk), within = pos - i * st.h.chunk;
+      const cipher = await tg.downloadRange(chatId, part.messageId, st.h.cipherOff(i), st.h.plainLen(i) + 16);
+      const plain = st.dec.chunk(i, cipher);
+      const take = Math.min(left, plain.length - within);
+      out.push(plain.subarray(within, within + take)); pos += take; left -= take;
+    }
+    return Buffer.concat(out);
+  }
+  if (st.format === 'WDF1') {
+    if (!st.whole) st.whole = C.decrypt1(await tg.downloadWhole(chatId, part.messageId), password);
+    return st.whole.subarray(offset, offset + length);
+  }
+  return tg.downloadRange(chatId, part.messageId, offset, length);
+}
+function entryParts(entry) {
+  if (entry.parts && entry.parts.length) return entry.parts;
+  return [{ messageId: entry.originalMessageId, size: entry.size, remoteSize: entry.size, format: entry.format }];
+}
+async function readEntryRange(chatId, entry, offset, length) {
+  const password = store.effectivePassword(chatId);
+  const parts = entryParts(entry);
+  const out = []; let pos = offset, left = length, base = 0;
+  for (const part of parts) {
+    const partLen = part.size || 0;
+    if (left <= 0) break;
+    if (pos < base + partLen) {
+      const within = pos - base, take = Math.min(left, partLen - within);
+      out.push(await readPartRange(chatId, part, entry, password, within, take));
+      pos += take; left -= take;
+    }
+    base += partLen;
+  }
+  return Buffer.concat(out);
+}
+async function downloadEntry(chatId, entry, destDir, progress) {
+  fs.mkdirSync(destDir, { recursive: true });
+  const dest = path.join(destDir, entry.title.replace(/[/\\]/g, '_'));
+  const total = entry.size || entryParts(entry).reduce((a, p) => a + (p.size || 0), 0);
+  const fd = fs.openSync(dest, 'w');
+  try {
+    let pos = 0;
+    while (pos < total) {
+      const n = Math.min(4 * 1024 * 1024, total - pos);
+      fs.writeSync(fd, await readEntryRange(chatId, entry, pos, n));
+      pos += n;
+      if (progress) progress(`Descargando ${entry.title}: ${Math.round(pos / total * 100)} %`);
+    }
+  } finally { fs.closeSync(fd); }
+  return dest;
+}
+async function downloadGroup(chatId, cat, groupId, destBase, progress) {
+  const members = cat.entries.filter(e => e.groupId === groupId);
+  if (!members.length) throw new Error('Grupo vacío');
+  const name = (members[0].groupTitle || 'grupo').replace(/[^A-Za-z0-9._ -]/g, '_').trim() || 'grupo';
+  const dir = path.join(destBase, name);
+  fs.mkdirSync(dir, { recursive: true });
+  if (members[0].coverNormal) { try { fs.writeFileSync(path.join(dir, 'portada.webp'), Buffer.from(members[0].coverNormal.replace(/\s/g, ''), 'base64')); } catch (e) {} }
+  for (const e of members) await downloadEntry(chatId, e, dir, progress);
+  return dir;
+}
+
+async function upload(chatId, cat, filePath, coverB64, durationSec, progress) {
+  const s = store.get();
+  const name = path.basename(filePath);
+  const data = fs.readFileSync(filePath);
+  const type = typeOf(name, null);
+  const encrypt = !!s.encrypt;
+  const password = store.effectivePassword(chatId);
+  if (encrypt && !password) throw new Error('Falta la contraseña de cifrado de este canal (propia o general) en Ajustes');
+  const chunkMb = Math.min(1900, Math.max(1, s.chunkMb || 1));
+  const chunkBytes = chunkMb * 1024 * 1024;
+  const entry = {
+    id: crypto.randomUUID(), title: name, artist: null, type, durationSec: durationSec || 0,
+    size: data.length, uploadedAt: nowIso(), encrypted: encrypt, chunkMb, mimeType: null,
+    chatId: Number(chatId) || chatId, viaClient: true, format: null,
+    streaming: type === 'video' || type === 'audio', originalMessageId: 0, previewMessageId: 0,
+    tags: [], userText: '', parts: [], coverSmall: coverB64 || null, coverNormal: coverB64 || null,
+    favorite: false, positionSec: 0, playlists: [], groupId: null, groupTitle: null,
+  };
+  if (coverB64) {
+    try {
+      const jpeg = Buffer.from(coverB64.replace(/\s/g, ''), 'base64');
+      const sent = await tg.sendDocument(chatId, encrypt ? C.encrypt1(jpeg, password) : jpeg, encrypt ? 'preview.bin' : 'preview.jpg');
+      entry.previewMessageId = sent.messageId;
+    } catch (e) {}
+  }
+  const sentIds = [];
+  try {
+    const partsCount = data.length <= chunkBytes ? 1 : Math.ceil(data.length / chunkBytes);
+    entry.format = partsCount > 1 ? 'PARTS' : encrypt && entry.streaming ? 'WDF2' : encrypt ? 'WDF1' : null;
+    for (let idx = 0; idx < partsCount; idx++) {
+      if (progress) progress(`Subiendo ${name}: trozo ${idx + 1} de ${partsCount}`);
+      const plain = data.subarray(idx * chunkBytes, Math.min(data.length, (idx + 1) * chunkBytes));
+      let toSend, remoteName, fmt;
+      if (encrypt) {
+        remoteName = crypto.randomUUID().replace(/-/g, '') + '.bin';
+        if (entry.streaming) { fmt = 'WDF2'; toSend = C.encrypt2(plain, password); }
+        else { fmt = 'WDF1'; toSend = C.encrypt1(plain, password); }
+      } else {
+        fmt = null; toSend = plain;
+        remoteName = partsCount > 1 ? `${name}.part${String(idx + 1).padStart(3, '0')}` : name;
+      }
+      const sent = await tg.sendDocument(chatId, toSend, remoteName);
+      sentIds.push(sent.messageId);
+      entry.parts.push({ messageId: sent.messageId, fileId: sent.fileId, fileUniqueId: null, remoteName, size: plain.length, remoteSize: toSend.length, format: fmt });
+      if (idx === 0) entry.originalMessageId = sent.messageId;
+    }
+  } catch (e) {
+    try { await tg.deleteMessages(chatId, [...sentIds, entry.previewMessageId]); } catch (x) {}
+    throw e;
+  }
+  cat.entries.push(entry);
+  await pushCatalog(chatId, cat);
+  return entry;
+}
+async function deleteEntries(chatId, cat, ids) {
+  let ok = 0, fail = 0;
+  for (const e of cat.entries.filter(x => ids.includes(x.id))) {
+    try {
+      const msgIds = [...(e.parts || []).map(p => p.messageId), e.previewMessageId, e.originalMessageId];
+      await tg.deleteMessages(chatId, msgIds);
+      cat.entries = cat.entries.filter(x => x.id !== e.id);
+      (cat.playlists || []).forEach(p => { p.entryIds = p.entryIds.filter(id => id !== e.id); });
+      ok++;
+    } catch (x) { fail++; }
+  }
+  if (ok) await pushCatalog(chatId, cat);
+  return { ok, fail };
+}
+async function syncOpen(chatId, cat, firstImageCover, progress) {
+  const known = new Set();
+  for (const e of cat.entries) { (e.parts || []).forEach(p => known.add(p.messageId)); known.add(e.originalMessageId); known.add(e.previewMessageId); }
+  const msgs = []; let offsetId = 0;
+  while (msgs.length < 2000) {
+    const batch = await tg.history(chatId, offsetId, 100);
+    if (!batch.length) break;
+    msgs.push(...batch); offsetId = batch[batch.length - 1].id;
+    if (batch.length < 100) break;
+  }
+  msgs.reverse();
+  let added = 0, groupId = null, groupTitle = null, groupCover = null;
+  for (const m of msgs) {
+    if (known.has(m.id)) continue;
+    const info = tg.docInfo(m);
+    if (!info || info.name === 'wdcat.bin') continue;
+    const isImage = info.kind === 'photo' || typeOf(info.name || '', info.mime) === 'image';
+    if (firstImageCover && isImage) {
+      groupId = crypto.randomUUID();
+      groupTitle = (info.caption || '').trim() || (info.name || 'Grupo').replace(/\.[^.]*$/, '');
+      try { const b = await tg.downloadWhole(chatId, m.id); groupCover = b.length < 3000000 ? b.toString('base64') : null; }
+      catch (e) { groupCover = null; }
+      continue;
+    }
+    const title = (info.caption || '').trim() || info.name || `Archivo ${m.id}`;
+    const type = typeOf(info.name || title, info.mime);
+    let cover = null;
+    try { const t = await tg.downloadThumb(chatId, m.id); if (t) cover = t.toString('base64'); } catch (e) {}
+    if (firstImageCover && groupId) cover = groupCover;
+    cat.entries.push({
+      id: crypto.randomUUID(), title, artist: info.performer || null, type,
+      durationSec: info.duration || 0, size: info.size || 0, uploadedAt: nowIso(),
+      encrypted: false, chunkMb: 1, mimeType: info.mime, chatId: Number(chatId) || chatId,
+      viaClient: true, format: null, streaming: type === 'video' || type === 'audio',
+      originalMessageId: m.id, previewMessageId: 0, tags: [], userText: '',
+      parts: [{ messageId: m.id, fileId: info.fileId, fileUniqueId: null, remoteName: info.name, size: info.size || 0, remoteSize: info.size || 0, format: null }],
+      coverSmall: cover, coverNormal: cover, favorite: false, positionSec: 0, playlists: [],
+      groupId: firstImageCover ? groupId : null, groupTitle: firstImageCover ? groupTitle : null,
+    });
+    added++;
+    if (progress) progress(`Sincronizando: ${added} añadidos`);
+  }
+  if (added) await pushCatalog(chatId, cat);
+  return added;
+}
+async function fetchPreview(chatId, entry) {
+  const password = store.effectivePassword(chatId);
+  try {
+    if (entry.previewMessageId) {
+      const f = await tg.downloadWhole(chatId, entry.previewMessageId);
+      const bytes = C.isWdf1(f) ? C.decrypt1(f, password) : f;
+      entry.coverSmall = entry.coverNormal = bytes.toString('base64');
+      return true;
+    }
+  } catch (e) {}
+  const ids = [entry.originalMessageId, ...(entry.parts || []).map(p => p.messageId)].filter(Boolean);
+  for (const id of [...new Set(ids)]) {
+    try {
+      const t = await tg.downloadThumb(chatId, id);
+      if (t) { entry.coverSmall = entry.coverNormal = t.toString('base64'); return true; }
+    } catch (e) {}
+  }
+  return false;
+}
+module.exports = { typeOf, loadChannel, pushCatalog, webdavRestore, readEntryRange, downloadEntry, downloadGroup, upload, deleteEntries, syncOpen, fetchPreview, lastError: () => lastCatalogError };

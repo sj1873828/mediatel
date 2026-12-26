@@ -169,6 +169,21 @@ credenciales en el Android Keystore.
   bloques de 1 MiB AES-256-GCM con nonce `prefijo‖u32BE(i)` y AAD
   `wdFotos-telegram-v2‖cabecera44‖u64BE(i)‖u32BE(longitud)`.
 
+## Versión Linux 1.0.0 (AppImage)
+
+En `desktop/` está mediatel para Linux empaquetada como AppImage
+(Electron + teleproto + electron-builder): canales como carteles,
+galería Carátula/Galería/Lista/Tarjeta, ⋮/★/⇅/🔍, filtro por tipo,
+streaming por trozos cifrado y sin cifrar a pantalla completa,
+subida con troceo, sincronizar en abierto, listas, favoritos,
+continuar viendo y copia `.wdfotos` compatible en ambos sentidos.
+La sesión de Linux es MTProto propia: al importar la copia pide el
+código de Telegram una vez, y los `tdlib/**` se conservan para
+reexportar sin perder la sesión Android. Detalle en
+`desktop/README.md`. Actions la compila con
+`.github/workflows/appimage.yml` y la publica en la Release
+`appimage-latest`.
+
 ## Compilación
 
 GitHub Actions (`.github/workflows/android-apk.yml`) compila la APK

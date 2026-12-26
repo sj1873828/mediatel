@@ -7,7 +7,7 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "com.sj1873828.mediatel"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 36
         versionCode = 10000
         versionName = "1.0.0"

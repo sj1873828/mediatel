@@ -519,7 +519,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         chatChoices.forEach { ch ->
             Text("+ ${ch.title}", color = Accent, fontSize = 17.sp,
                 modifier = Modifier.fillMaxWidth().clickable {
-                    if (channels.none { it.chatId == ch.chatId }) { channels = channels + ch; Store.saveChannels(ctx, channels); status = "Canal guardado: ${ch.title}" }
+                    if (channels.none { it.chatId == ch.chatId }) { channels = (channels + ch).toMutableList(); Store.saveChannels(ctx, channels); status = "Canal guardado: ${ch.title}" }
                 }.padding(vertical = 8.dp))
         }
         Spacer(Modifier.height(16.dp))

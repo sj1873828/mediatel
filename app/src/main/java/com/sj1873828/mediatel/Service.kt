@@ -47,35 +47,62 @@ object Service {
         else -> ""
     }
 
+    // Último error al buscar wdcat.bin, para mostrarlo en pantalla
+    // en lugar de fallar en silencio con el catálogo local sin portadas.
+    @Volatile var lastCatalogError = ""
     // Busca wdcat.bin en el historial y devuelve el de mayor revisión.
     fun fetchCatalog(ctx: Context, chatId: Long): Catalog? {
         val password = Store.secret(ctx, "encryption_password")
-        var best: Catalog? = null; var from = 0L; var scanned = 0
+        var best: Catalog? = null; var from = 0L; var scanned = 0; var found = 0
+        lastCatalogError = ""
         while (scanned < 2000) {
             val msgs = Td.history(chatId, from, 100); if (msgs.isEmpty()) break
             for (m in msgs) {
                 scanned++; from = m.id
-                if (docName(m.content) == "wdcat.bin") {
+                val name = docName(m.content)?.trim()?.lowercase()
+                if (name == "wdcat.bin" || caption(m.content).trim().lowercase() == "wdcat.bin") {
+                    found++
                     try { val f = Td.downloadWhole(chatId, m.id)
                         val cat = Catalog.parse(Crypto.wdcatDecode(f.readBytes(), password))
                         if (best == null || cat.revision > best!!.revision ||
                             (cat.revision == best!!.revision && cat.updatedAt > best!!.updatedAt)) best = cat
-                    } catch (e: Exception) { }
+                    } catch (e: Exception) {
+                        lastCatalogError = if (password.isEmpty())
+                            "Hay wdcat.bin en el canal pero falta la contraseña de cifrado en Ajustes"
+                        else "No se pudo descifrar wdcat.bin: revisa la contraseña de cifrado (${e.message})"
+                    }
                 }
             }
             if (msgs.size < 100) break
         }
+        if (best == null && found == 0) lastCatalogError = "No se encontró wdcat.bin en este canal todavía"
         return best
     }
+    // Fusiona el wdcat remoto con el catálogo local (p. ej. el
+    // histórico importado de la copia .wdfotos, que no trae
+    // portadas): manda el remoto, se conservan fichas solo locales
+    // y las portadas/favoritos/posición se completan de ambos lados.
     fun loadChannel(ctx: Context, chatId: Long): Catalog {
         val local = Store.loadCatalog(ctx, chatId)
-        val remote = try { fetchCatalog(ctx, chatId) } catch (e: Exception) { null }
-        val chosen = when {
-            remote == null -> local
-            remote.revision >= local.revision -> remote
-            else -> local
+        val remote = try { fetchCatalog(ctx, chatId) } catch (e: Exception) {
+            lastCatalogError = "Error buscando wdcat.bin: ${e.message}"; null }
+        if (remote == null) return local
+        val byId = LinkedHashMap<String, Entry>()
+        for (e in local.entries) byId[e.id] = e
+        for (e in remote.entries) {
+            val old = byId[e.id]
+            if (old != null) {
+                if (e.coverSmall == null) e.coverSmall = old.coverSmall
+                if (e.coverNormal == null) e.coverNormal = old.coverNormal
+                if (old.positionSec > e.positionSec) e.positionSec = old.positionSec
+                if (old.favorite) e.favorite = true
+            }
+            byId[e.id] = e
         }
-        Store.saveCatalog(ctx, chatId, chosen); return chosen
+        val merged = Catalog(maxOf(remote.revision, local.revision),
+            maxOf(remote.updatedAt, local.updatedAt), byId.values.toMutableList(),
+            if (remote.playlists.isNotEmpty()) remote.playlists else local.playlists)
+        Store.saveCatalog(ctx, chatId, merged); return merged
     }
     // Sube wdcat.bin nuevo, borra versiones anteriores y copia a WebDAV si está configurado.
     fun pushCatalog(ctx: Context, chatId: Long, cat: Catalog) {
@@ -314,17 +341,43 @@ object Service {
         return added
     }
 
-    fun fetchPreview(ctx: Context, chatId: Long, e: Entry): Boolean {
+    // Portada barata: mensaje preview, miniatura de Telegram del
+    // mensaje original/primer trozo o la propia foto. Sin descargar
+    // el vídeo entero; sirve para completar la galería al abrir.
+    fun fetchPreviewCheap(ctx: Context, chatId: Long, e: Entry): Boolean {
         val password = Store.secret(ctx, "encryption_password")
-        // 1) mensaje preview o miniatura
+        fun applyBmp(bmp: Bitmap?): Boolean {
+            if (bmp == null) return false
+            e.coverSmall = coverB64(bmp, 320); e.coverNormal = coverB64(bmp, 720); return true
+        }
         try {
             if (e.previewMessageId != 0L) { val f = Td.downloadWhole(chatId, e.previewMessageId)
                 val head = ByteArray(4); f.inputStream().use { it.read(head) }
                 val bytes = if (Crypto.isWdf1(head)) Crypto.decrypt1(f.readBytes(), password) else f.readBytes()
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                if (bmp != null) { e.coverSmall = coverB64(bmp, 320); e.coverNormal = coverB64(bmp, 720); return true } }
+                if (applyBmp(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))) return true }
         } catch (x: Exception) { }
-        // 2) captura en el segundo configurado (descarga si es razonable)
+        val msgIds = (listOf(e.originalMessageId) + e.parts.map { it.messageId }).filter { it != 0L }.distinct()
+        for (mid in msgIds) {
+            try {
+                val msg = Td.message(chatId, mid)
+                val thumb = when (val c = msg.content) {
+                    is TdApi.MessageVideo -> c.video?.thumbnail?.file
+                    is TdApi.MessageDocument -> c.document?.thumbnail?.file
+                    is TdApi.MessageAudio -> c.audio?.albumCoverThumbnail?.file
+                    is TdApi.MessageAnimation -> c.animation?.thumbnail?.file
+                    else -> null }
+                if (thumb != null) { val f = Td.downloadWholeById(thumb.id)
+                    if (applyBmp(BitmapFactory.decodeFile(f.absolutePath))) return true }
+                if (msg.content is TdApi.MessagePhoto) { val f = Td.downloadWhole(chatId, mid)
+                    if (applyBmp(BitmapFactory.decodeFile(f.absolutePath))) return true }
+            } catch (x: Exception) { }
+        }
+        return false
+    }
+
+    fun fetchPreview(ctx: Context, chatId: Long, e: Entry): Boolean {
+        if (fetchPreviewCheap(ctx, chatId, e)) return true
+        // Captura en el segundo configurado (descarga si es razonable)
         if (e.size in 1..80_000_000) {
             val tmpDir = File(ctx.cacheDir, "preview"); val f = downloadEntry(ctx, chatId, e, tmpDir) { }
             val bmp = coverBitmap(f, e.type, Store.getInt(ctx, "capture_sec", 30))

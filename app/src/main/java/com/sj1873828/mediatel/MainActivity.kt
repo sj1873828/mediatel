@@ -32,6 +32,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -39,10 +41,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -53,7 +59,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.1 — Autor: Ángel
+// mediatel 1.0.2 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -69,6 +75,10 @@ class MainActivity : ComponentActivity() {
 private fun toast(ctx: android.content.Context, s: String) { Toast.makeText(ctx, s, Toast.LENGTH_LONG).show() }
 private fun fmtDur(sec: Long): String = if (sec <= 0) "" else "%d:%02d".format(sec / 60, sec % 60)
 private fun fmtSize(b: Long): String = when { b >= 1_000_000_000 -> "%.1f GB".format(b / 1e9); b >= 1_000_000 -> "%.1f MB".format(b / 1e6); b >= 1000 -> "%.0f KB".format(b / 1e3); else -> "$b B" }
+private fun typeLabel(t: String) = when (t) { "video" -> "Vídeos"; "image" -> "Imágenes"; "audio" -> "Audios"; "other" -> "Archivos"; else -> "Todo" }
+private fun typeIcon(t: String) = when (t) { "video" -> "▶"; "image" -> "🖼"; "audio" -> "♪"; else -> "🗎" }
+private fun effectiveType(e: Entry): String =
+    if (e.type in listOf("video", "image", "audio", "other")) e.type else Service.typeOf(e.title, e.mimeType)
 
 @Composable
 private fun Pill(text: String, selected: Boolean = false, onClick: () -> Unit) {
@@ -80,12 +90,41 @@ private fun Pill(text: String, selected: Boolean = false, onClick: () -> Unit) {
         Text(text, color = Color.White, fontSize = 15.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
     }
 }
+
+// Icono redondo de la barra superior (favoritos, ordenar, lupa, ⋮).
 @Composable
-private fun Cover(b64: String?, title: String, modifier: Modifier) {
-    val bmp = remember(b64) { try { b64?.let { val b = Base64.decode(it, Base64.NO_WRAP); BitmapFactory.decodeByteArray(b, 0, b.size) } } catch (e: Exception) { null } }
+private fun TopIcon(glyph: String, label: String, selected: Boolean = false, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(Modifier.size(48.dp).clip(RoundedCornerShape(50))
+        .background(if (selected || focused) Accent else Color.Transparent)
+        .border(if (focused) 3.dp else 0.dp, Color.White, RoundedCornerShape(50))
+        .onFocusChanged { focused = it.isFocused }.focusable().clickable { onClick() },
+        contentAlignment = Alignment.Center) {
+        Text(glyph, color = if (selected) Color(0xFFFFD54F) else Color.White, fontSize = 24.sp)
+    }
+}
+
+// Portada tolerante: acepta coverSmall o coverNormal (antes la
+// galería solo miraba coverSmall y quedaba en blanco si la ficha
+// solo traía la normal), base64 con saltos de línea o prefijo data:.
+@Composable
+private fun Cover(e: Entry?, title: String, modifier: Modifier, preferNormal: Boolean = false) {
+    val b64 = if (preferNormal) e?.coverNormal ?: e?.coverSmall else e?.coverSmall ?: e?.coverNormal
+    CoverB64(b64, title, e?.let { effectiveType(it) } ?: "video", modifier)
+}
+@Composable
+private fun CoverB64(b64: String?, title: String, type: String, modifier: Modifier) {
+    val bmp = remember(b64) { try {
+        b64?.let { val clean = it.substringAfter("base64,", it).replace(Regex("\\s"), "")
+            val b = Base64.decode(clean, Base64.DEFAULT); BitmapFactory.decodeByteArray(b, 0, b.size) }
+    } catch (ex: Exception) { null } }
     if (bmp != null) Image(bmp.asImageBitmap(), title, modifier, contentScale = ContentScale.Crop)
     else Box(modifier.background(Color(0xFF1D3557)), contentAlignment = Alignment.Center) {
-        Text(title.take(2).uppercase(), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold) }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(typeIcon(type), color = Color.White, fontSize = 40.sp)
+            Text(title.take(2).uppercase(), color = Muted, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
+    }
 }
 
 @Composable
@@ -122,35 +161,42 @@ private fun DevicePicker(onPick: (String) -> Unit) {
     }
 }
 
-// Inicio estilo wdmedia: canales como tarjetas con imagen, en lugar de series/películas.
+// Inicio estilo wdmedia: barra superior limpia y rejilla de
+// carteles grandes; cada cartel es un canal guardado en Ajustes.
 @Composable
 private fun HomeScreen(channels: List<Channel>, tv: Boolean, onChannel: (Channel) -> Unit, onSettings: () -> Unit) {
     val ctx = LocalContext.current
-    Column(Modifier.fillMaxSize().padding(if (tv) 36.dp else 18.dp)) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().padding(horizontal = if (tv) 36.dp else 16.dp, vertical = if (tv) 24.dp else 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("mediatel", fontSize = if (tv) 38.sp else 30.sp, fontWeight = FontWeight.Bold, color = OnBg, modifier = Modifier.weight(1f))
-            Pill("Ajustes") { onSettings() }
+            Text("mediatel", fontSize = if (tv) 36.sp else 28.sp, fontWeight = FontWeight.Bold, color = OnBg, modifier = Modifier.weight(1f))
+            Box {
+                TopIcon("⋮", "Menú") { menuOpen = true }
+                DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(text = { Text("Ajustes") }, onClick = { menuOpen = false; onSettings() })
+                }
+            }
         }
-        Spacer(Modifier.height(8.dp))
-        Text("Tus canales de Telegram", color = Muted, fontSize = 17.sp)
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(14.dp))
         if (channels.isEmpty()) {
-            Text("Todavía no hay canales. Ve a Ajustes, inicia sesión en Telegram y añade tus canales.", color = OnBg, fontSize = 18.sp)
+            Text("Todavía no hay canales. Ve a Ajustes, inicia sesión en Telegram y añade tus canales con el botón +.", color = OnBg, fontSize = 18.sp)
             Spacer(Modifier.height(16.dp)); Pill("Ir a Ajustes") { onSettings() }
         } else {
-            LazyVerticalGrid(columns = GridCells.Fixed(if (tv) 4 else 2), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            LazyVerticalGrid(columns = GridCells.Fixed(if (tv) 4 else 2),
+                horizontalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp),
+                verticalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp)) {
                 items(channels) { ch ->
                     val cat = remember(ch.chatId) { Store.loadCatalog(ctx, ch.chatId) }
-                    val cover = cat.entries.firstOrNull { it.coverNormal != null }?.coverNormal
-                        ?: cat.entries.firstOrNull { it.coverSmall != null }?.coverSmall
+                    val coverEntry = cat.entries.firstOrNull { it.coverNormal != null || it.coverSmall != null }
                     var focused by remember { mutableStateOf(false) }
-                    Column(Modifier.clip(RoundedCornerShape(18.dp)).background(Card)
-                        .border(if (focused) 4.dp else 0.dp, Accent, RoundedCornerShape(18.dp))
+                    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(Card)
+                        .border(if (focused) 4.dp else 0.dp, Accent, RoundedCornerShape(16.dp))
                         .onFocusChanged { focused = it.isFocused }.focusable().clickable { onChannel(ch) }) {
-                        Cover(cover, ch.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
-                        Column(Modifier.padding(14.dp)) {
-                            Text(ch.title, color = OnBg, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-                            Text("${cat.entries.size} archivos", color = Muted)
+                        Cover(coverEntry, ch.displayName, Modifier.fillMaxWidth().aspectRatio(2f / 3f), preferNormal = true)
+                        Column(Modifier.padding(12.dp)) {
+                            Text(ch.displayName, color = OnBg, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("${typeLabel(ch.typeFilter)} · ${cat.entries.size} archivos", color = Muted)
                         }
                     }
                 }
@@ -159,34 +205,64 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, onChannel: (Channel
     }
 }
 
+// Galería del canal estilo wdmedia: barra superior limpia con
+// favoritos, ordenar, lupa y ⋮ (todo lo demás dentro del ⋮) y
+// rejilla de carteles: 4 por fila en TV, 2 en móvil vertical.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
     val ctx = LocalContext.current; val scope = rememberCoroutineScope()
     var cat by remember { mutableStateOf(Store.loadCatalog(ctx, channel.chatId)) }
     var query by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
     var view by remember { mutableStateOf(Store.get(ctx, "view", "Galería")) }
-    var sort by remember { mutableStateOf(Store.get(ctx, "sort", "fecha")) }
+    var sort by remember { mutableStateOf(Store.get(ctx, "sort", "recientes")) }
     var favOnly by remember { mutableStateOf(false) }
+    var typeFilter by remember { mutableStateOf(channel.typeFilter.ifEmpty { "video" }) }
     var playlistId by remember { mutableStateOf<String?>(null) }
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var status by remember { mutableStateOf("") }
     var menuFor by remember { mutableStateOf<Entry?>(null) }
     var playing by remember { mutableStateOf<Entry?>(null) }
+    var viewing by remember { mutableStateOf<Entry?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var firstCover by remember { mutableStateOf(Store.getBool(ctx, "first_cover", false)) }
     var refresh by remember { mutableStateOf(0) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var sortOpen by remember { mutableStateOf(false) }
+    val searchFocus = remember { FocusRequester() }
 
     fun run(label: String, block: () -> String) {
         scope.launch { status = label
             try { val msg = withContext(Dispatchers.IO) { block() }; status = msg; refresh++ }
             catch (e: Exception) { status = "Error: ${e.message}" } }
     }
+    fun openEntry(e: Entry) {
+        if (selecting) { selected = if (e.id in selected) selected - e.id else selected + e.id; return }
+        when (effectiveType(e)) { "image" -> viewing = e; "other" -> menuFor = e; else -> playing = e }
+    }
     LaunchedEffect(refresh) {
         if (refresh == 0) { status = "Cargando wdcat.bin…"
             try { cat = withContext(Dispatchers.IO) { if (Td.ensure(ctx)) Service.loadChannel(ctx, channel.chatId) else Store.loadCatalog(ctx, channel.chatId) }
-                status = if (Td.ready) "" else "Sin sesión de Telegram: mostrando catálogo local. Inicia sesión en Ajustes."
+                status = when {
+                    !Td.ready -> "Sin sesión de Telegram: mostrando catálogo local. Inicia sesión en Ajustes."
+                    Service.lastCatalogError.isNotEmpty() && cat.entries.none { it.coverSmall != null || it.coverNormal != null } -> Service.lastCatalogError
+                    else -> ""
+                }
+                // Completar portadas que falten con preview/miniatura
+                // (barato, sin descargar vídeos) y repintar al llegar.
+                if (Td.ready) withContext(Dispatchers.IO) {
+                    val missing = cat.entries.filter { it.coverSmall == null && it.coverNormal == null }
+                    var got = 0
+                    for ((i, e) in missing.withIndex()) {
+                        try { if (Service.fetchPreviewCheap(ctx, channel.chatId, e)) got++ } catch (x: Exception) { }
+                        if (i % 8 == 7) scope.launch { status = "Cargando portadas… ${i + 1} de ${missing.size}"; refresh++ }
+                    }
+                    if (got > 0) { Store.saveCatalog(ctx, channel.chatId, cat)
+                        try { Service.pushCatalog(ctx, channel.chatId, cat) } catch (x: Exception) { } }
+                    if (missing.isNotEmpty()) scope.launch { status = if (got > 0) "" else status; refresh++ }
+                }
             } catch (e: Exception) { status = "Error: ${e.message}" } }
         else cat = Store.loadCatalog(ctx, channel.chatId)
     }
@@ -196,89 +272,109 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
             if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
             var n = 0
             for (uri in uris) { val p = Service.picked(ctx, uri)
-                val dup = cat.entries.any { it.title == p.name && it.size == p.size }
-                if (dup) { /* aviso en estado; se sube igualmente solo si el usuario repite */ }
                 val local = Service.copyToCache(ctx, p)
                 Service.upload(ctx, channel.chatId, cat, local, p.name, p.mime) { s -> scope.launch { status = s } }; n++ }
-            "$n archivo(s) subidos a ${channel.title}"
+            "$n archivo(s) subidos a ${channel.displayName}"
         }
     }
     if (playing != null) {
         PlayerScreen(channel, cat, playing!!, onBack = { playing = null; refresh++ },
-            onNext = { val list = visibleEntries(cat, query, sort, favOnly, playlistId)
+            onNext = { val list = visibleEntries(cat, query, sort, favOnly, playlistId, typeFilter)
+                .filter { effectiveType(it) in listOf("video", "audio") }
                 val i = list.indexOfFirst { it.id == playing!!.id }; playing = list.getOrNull(i + 1) })
         return
     }
-    Column(Modifier.fillMaxSize().padding(if (tv) 30.dp else 14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Pill("‹ Canales") { onBack() }; Spacer(Modifier.width(12.dp))
-            Text(channel.title, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = OnBg, maxLines = 1)
+    if (viewing != null) { ImageScreen(channel, viewing!!) { viewing = null }; return }
+    Column(Modifier.fillMaxSize().padding(horizontal = if (tv) 32.dp else 14.dp, vertical = if (tv) 20.dp else 10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TopIcon("‹", "Canales") { onBack() }
+            Text(channel.displayName, fontSize = if (tv) 30.sp else 23.sp, fontWeight = FontWeight.Bold, color = OnBg,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+            TopIcon("★", "Favoritos", favOnly) { favOnly = !favOnly }
+            Box {
+                TopIcon("⇅", "Ordenar") { sortOpen = true }
+                DropdownMenu(sortOpen, onDismissRequest = { sortOpen = false }) {
+                    listOf("nombre" to "Nombre", "recientes" to "Últimos agregados", "antiguos" to "Más antiguos",
+                        "duración" to "Duración", "tamaño" to "Tamaño").forEach { (k, label) ->
+                        DropdownMenuItem(text = { Text((if (sort == k) "✓ " else "") + label) },
+                            onClick = { sort = k; Store.put(ctx, "sort", k); sortOpen = false })
+                    }
+                }
+            }
+            TopIcon("🔍", "Buscar", searchOpen) { searchOpen = !searchOpen; if (!searchOpen) query = "" }
+            Box {
+                TopIcon("⋮", "Opciones") { menuOpen = true }
+                DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
+                    @Composable fun item(label: String, action: () -> Unit) {
+                        DropdownMenuItem(text = { Text(label) }, onClick = { menuOpen = false; action() }) }
+                    item("Subir") { uploadLauncher.launch(arrayOf("*/*")) }
+                    item("Seleccionar") { selecting = true }
+                    listOf("Galería", "Lista", "Tarjeta").forEach { v ->
+                        item((if (view == v) "✓ " else "") + "Vista: $v") { view = v; Store.put(ctx, "view", v) } }
+                    item("Sincronizar") { run("Sincronizando canal…") {
+                        if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                        val n = Service.syncOpen(ctx, channel.chatId, cat, firstCover) { s -> scope.launch { status = s } }
+                        "Sincronizado: $n archivos nuevos en wdcat" } }
+                    item((if (firstCover) "✓ " else "") + "La primera imagen es la portada") {
+                        firstCover = !firstCover; Store.putBool(ctx, "first_cover", firstCover) }
+                    item("Completar portadas") { run("Completando portadas…") {
+                        var ok = 0; var fail = 0
+                        for (e in cat.entries.filter { it.coverSmall == null && it.coverNormal == null }) {
+                            try { if (Service.fetchPreview(ctx, channel.chatId, e)) ok++ else fail++ } catch (x: Exception) { fail++ } }
+                        if (ok > 0) Service.pushCatalog(ctx, channel.chatId, cat); "Portadas: $ok nuevas, $fail sin imagen" } }
+                    item("Listas") { playlistId = if (playlistId == null) cat.playlists.firstOrNull()?.id ?: "" else null }
+                    listOf("video", "image", "audio", "other", "todos").forEach { t ->
+                        item((if (typeFilter == t) "✓ " else "") + "Mostrar: " + typeLabel(t)) { typeFilter = t } }
+                }
+            }
         }
-        Spacer(Modifier.height(10.dp))
-        RoundedField(query, { query = it }, Modifier.fillMaxWidth(),
-            placeholder = { Text("Buscar por nombre, etiquetas o texto") })
-        Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill("Ordenar: $sort") { sort = when (sort) { "fecha" -> "título"; "título" -> "duración"; "duración" -> "tamaño"; else -> "fecha" }; Store.put(ctx, "sort", sort) }
-            Pill("★ Favoritos", favOnly) { favOnly = !favOnly }
-            Pill("Listas") { playlistId = if (playlistId == null) cat.playlists.firstOrNull()?.id ?: "" else null }
-            Pill("Completar portadas") { run("Completando portadas…") {
-                var ok = 0; var fail = 0
-                for (e in cat.entries.filter { it.coverSmall == null }) { try { if (Service.fetchPreview(ctx, channel.chatId, e)) ok++ else fail++ } catch (x: Exception) { fail++ } }
-                if (ok > 0) Service.pushCatalog(ctx, channel.chatId, cat); "Portadas: $ok nuevas, $fail sin imagen" } }
+        if (searchOpen) {
+            RoundedField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 8.dp).focusRequester(searchFocus),
+                placeholder = { Text("Buscar por nombre, etiquetas o texto") })
+            LaunchedEffect(Unit) { try { searchFocus.requestFocus() } catch (e: Exception) { } }
         }
         if (playlistId != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 cat.playlists.forEach { p -> Pill(p.name, playlistId == p.id) { playlistId = p.id } }
                 Pill("+ Lista") { val name = "Lista ${cat.playlists.size + 1}"
                     cat.playlists.add(Playlist(UUID.randomUUID().toString(), name))
                     run("Guardando lista…") { Service.pushCatalog(ctx, channel.chatId, cat); "Lista creada: $name" } }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-        if (status.isNotEmpty()) Text(status, color = Muted, modifier = Modifier.padding(bottom = 8.dp))
-        val entries = visibleEntries(cat, query, sort, favOnly, playlistId)
-        Box(Modifier.weight(1f)) {
-            when (view) {
-                "Lista" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(entries) { e -> EntryRow(e, selecting, e.id in selected,
-                        onClick = { if (selecting) selected = if (e.id in selected) selected - e.id else selected + e.id else playing = e },
-                        onLong = { menuFor = e }) } }
-                "Tarjeta" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                    items(entries) { e -> EntryCard(e, true, selecting, e.id in selected,
-                        onClick = { if (selecting) selected = if (e.id in selected) selected - e.id else selected + e.id else playing = e },
-                        onLong = { menuFor = e }) } }
-                else -> LazyVerticalGrid(columns = GridCells.Fixed(if (tv) 5 else 3),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(entries) { e -> EntryCard(e, false, selecting, e.id in selected,
-                        onClick = { if (selecting) selected = if (e.id in selected) selected - e.id else selected + e.id else playing = e },
-                        onLong = { menuFor = e }) } }
+                Pill("Salir de listas") { playlistId = null }
             }
         }
-        Spacer(Modifier.height(10.dp))
         if (selecting) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("${selected.size} seleccionados", color = OnBg)
                 Pill("A lista") { val p = cat.playlists.firstOrNull()
-                    if (p == null) status = "Crea primero una lista con el botón Listas"
+                    if (p == null) status = "Crea primero una lista desde ⋮ → Listas"
                     else run("Añadiendo a lista…") { selected.forEach { id -> if (id !in p.entryIds) p.entryIds.add(id)
                         cat.entries.find { it.id == id }?.let { if (p.id !in it.playlists) it.playlists.add(p.id) } }
                         Service.pushCatalog(ctx, channel.chatId, cat); "Añadidos a ${p.name}" } }
                 Pill("Borrar seleccionados") { confirmDelete = true }
                 Pill("Cancelar") { selecting = false; selected = emptySet() }
             }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pill("Subir") { uploadLauncher.launch(arrayOf("*/*")) }
-                Pill("Seleccionar") { selecting = true }
-                Pill("Vista: $view") { view = when (view) { "Lista" -> "Galería"; "Galería" -> "Tarjeta"; else -> "Lista" }; Store.put(ctx, "view", view) }
-                Pill("Sincronizar") { run("Sincronizando canal…") {
-                    if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
-                    val n = Service.syncOpen(ctx, channel.chatId, cat, firstCover) { s -> scope.launch { status = s } }
-                    "Sincronizado: $n archivos nuevos en wdcat" } }
-            }
-            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(firstCover, { firstCover = it; Store.putBool(ctx, "first_cover", it) })
-                Text("La primera imagen es la portada", color = OnBg)
+        }
+        if (status.isNotEmpty()) Text(status, color = Muted, modifier = Modifier.padding(vertical = 6.dp))
+        val entries = visibleEntries(cat, query, sort, favOnly, playlistId, typeFilter)
+        if (entries.isEmpty()) {
+            Spacer(Modifier.height(20.dp))
+            Text("No hay ${typeLabel(typeFilter).lowercase()} que mostrar en este canal" +
+                if (favOnly) " en favoritos." else ". Cambia el filtro en ⋮ → Mostrar, o sincroniza desde ⋮.",
+                color = OnBg, fontSize = 17.sp)
+        }
+        Box(Modifier.weight(1f).padding(top = 8.dp)) {
+            when (view) {
+                "Lista" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(entries) { e -> EntryRow(e, selecting, e.id in selected,
+                        onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
+                "Tarjeta" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    items(entries) { e -> EntryCard(e, true, selecting, e.id in selected,
+                        onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
+                else -> LazyVerticalGrid(columns = GridCells.Fixed(if (tv) 4 else 2),
+                    horizontalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 12.dp)) {
+                    items(entries) { e -> EntryPoster(e, selecting, e.id in selected,
+                        onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
             }
         }
     }
@@ -290,23 +386,52 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
                 scope.launch { selecting = false; selected = emptySet() }; "Borrados $ok, fallos $fail" } }) { Text("Borrar") } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar") } })
     menuFor?.let { e -> EntryMenu(ctx, channel, cat, e, onClose = { menuFor = null },
-        onPlay = { menuFor = null; playing = e }, onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
+        onPlay = { menuFor = null; openEntry(e) }, onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
 }
 
-private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: Boolean, playlistId: String?): List<Entry> {
+private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: Boolean,
+                           playlistId: String?, typeFilter: String): List<Entry> {
     var list = cat.entries.toList()
     if (playlistId != null) { val ids = cat.playlists.find { it.id == playlistId }?.entryIds ?: emptyList()
         list = ids.mapNotNull { id -> list.find { it.id == id } } }
+    else if (typeFilter != "todos") list = list.filter { effectiveType(it) == typeFilter }
     if (favOnly) list = list.filter { it.favorite }
     if (query.isNotBlank()) { val q = query.lowercase()
-        list = list.filter { it.title.lowercase().contains(q) || it.userText.lowercase().contains(q) || it.tags.any { t -> t.lowercase().contains(q) } } }
+        list = list.filter { it.title.lowercase().contains(q) || it.userText.lowercase().contains(q) ||
+            (it.artist?.lowercase()?.contains(q) == true) || it.tags.any { t -> t.lowercase().contains(q) } } }
     if (playlistId == null) list = when (sort) {
-        "título" -> list.sortedBy { it.title.lowercase() }
+        "nombre", "título" -> list.sortedBy { it.title.lowercase() }
+        "antiguos" -> list.sortedBy { it.uploadedAt }
         "duración" -> list.sortedByDescending { it.durationSec }
         "tamaño" -> list.sortedByDescending { it.size }
         else -> list.sortedByDescending { it.uploadedAt }
     }
     return list
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun EntryPoster(e: Entry, selecting: Boolean, selected: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(Card)
+        .border(if (focused) 4.dp else 0.dp, Accent, RoundedCornerShape(16.dp))
+        .onFocusChanged { focused = it.isFocused }.focusable()
+        .combinedClickable(onClick = onClick, onLongClick = onLong)) {
+        Box {
+            Cover(e, e.title, Modifier.fillMaxWidth().aspectRatio(2f / 3f), preferNormal = true)
+            if (selecting) Text(if (selected) "☑" else "☐", color = Color.White, fontSize = 28.sp,
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp))
+            if (effectiveType(e) == "audio") Text("♪ Audio", color = Color.White, fontSize = 14.sp,
+                modifier = Modifier.align(Alignment.BottomStart).background(Color(0xAA000000), RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 4.dp))
+        }
+        Column(Modifier.padding(10.dp)) {
+            Text((if (e.favorite) "★ " else "") + e.title, color = OnBg, fontWeight = FontWeight.Bold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(listOf(fmtDur(e.durationSec), fmtSize(e.size)).filter { it.isNotEmpty() }.joinToString(" · "), color = Muted)
+            if (e.durationSec > 0 && e.positionSec > 0) LinearProgressIndicator(
+                progress = { (e.positionSec.toFloat() / e.durationSec).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -317,11 +442,13 @@ private fun EntryRow(e: Entry, selecting: Boolean, selected: Boolean, onClick: (
         .border(if (focused) 3.dp else 0.dp, Accent, RoundedCornerShape(14.dp))
         .onFocusChanged { focused = it.isFocused }.focusable()
         .combinedClickable(onClick = onClick, onLongClick = onLong).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Cover(e.coverSmall, e.title, Modifier.size(96.dp, 54.dp).clip(RoundedCornerShape(10.dp)))
+        Cover(e, e.title, Modifier.size(96.dp, 54.dp).clip(RoundedCornerShape(10.dp)))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text((if (e.favorite) "★ " else "") + e.title, color = OnBg, fontWeight = FontWeight.Bold, maxLines = 2)
-            Text(listOf(fmtDur(e.durationSec), fmtSize(e.size), if (e.encrypted) "cifrado" else "en claro", e.groupTitle ?: "").filter { it.isNotEmpty() }.joinToString(" · "), color = Muted)
+            Text(listOf(typeLabel(effectiveType(e)).dropLast(1), fmtDur(e.durationSec), fmtSize(e.size),
+                if (e.encrypted) "cifrado" else "en claro", e.groupTitle ?: "")
+                .filter { it.isNotEmpty() }.joinToString(" · "), color = Muted)
             if (e.durationSec > 0 && e.positionSec > 0) LinearProgressIndicator(progress = { (e.positionSec.toFloat() / e.durationSec).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
         }
         if (selecting) Text(if (selected) "☑" else "☐", color = OnBg, fontSize = 24.sp)
@@ -335,7 +462,7 @@ private fun EntryCard(e: Entry, wide: Boolean, selecting: Boolean, selected: Boo
         .border(if (focused) 4.dp else 0.dp, Accent, RoundedCornerShape(16.dp))
         .onFocusChanged { focused = it.isFocused }.focusable()
         .combinedClickable(onClick = onClick, onLongClick = onLong)) {
-        Cover(if (wide) e.coverNormal ?: e.coverSmall else e.coverSmall, e.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+        Cover(e, e.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f), preferNormal = wide)
         Column(Modifier.padding(10.dp)) {
             Text((if (selecting) (if (selected) "☑ " else "☐ ") else "") + (if (e.favorite) "★ " else "") + e.title,
                 color = OnBg, fontWeight = FontWeight.Bold, maxLines = 2)
@@ -365,7 +492,7 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
             @Composable fun item(label: String, action: () -> Unit) {
                 Text(label, color = OnBg, fontSize = 17.sp, modifier = Modifier.fillMaxWidth().clickable { action() }.padding(vertical = 10.dp)) }
-            item("Reproducir") { onPlay() }
+            item(if (effectiveType(e) == "image") "Ver imagen" else "Reproducir") { onPlay() }
             item("Descargar") { run("Descargando…") { val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
                 "Descargado en " + Service.downloadEntry(ctx, channel.chatId, e, dir) { }.absolutePath }; onClose() }
             item("Compartir") { run("Preparando…") { val dir = File(ctx.cacheDir, "share")
@@ -393,25 +520,67 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
 }
 
 @Composable
+private fun ImageScreen(channel: Channel, entry: Entry, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    var bmp by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var status by remember { mutableStateOf("Cargando imagen…") }
+    LaunchedEffect(entry.id) {
+        try { val f = withContext(Dispatchers.IO) {
+                if (!Td.ensure(ctx)) throw Exception("Sin sesión de Telegram")
+                Service.downloadEntry(ctx, channel.chatId, entry, File(ctx.cacheDir, "img")) { } }
+            bmp = BitmapFactory.decodeFile(f.absolutePath); status = if (bmp == null) "No se pudo mostrar la imagen" else ""
+        } catch (e: Exception) { status = "Error: ${e.message}" }
+    }
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Pill("‹ Volver") { onBack() }; Spacer(Modifier.width(12.dp))
+            Text(entry.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+        if (status.isNotEmpty()) Text(status, color = Muted, modifier = Modifier.padding(12.dp))
+        if (bmp != null) Image(bmp!!.asImageBitmap(), entry.title,
+            Modifier.fillMaxWidth().weight(1f), contentScale = ContentScale.Fit)
+        else Cover(entry, entry.title, Modifier.fillMaxWidth().weight(1f), preferNormal = true)
+    }
+}
+
+@Composable
 private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, onBack: () -> Unit, onNext: () -> Unit) {
     val ctx = LocalContext.current; val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
-    val player = remember(entry.id) {
-        ExoPlayer.Builder(ctx).build().apply {
+    var ready by remember { mutableStateOf(Td.ready) }
+    LaunchedEffect(entry.id) {
+        if (!ready) { ready = withContext(Dispatchers.IO) { Td.ensure(ctx, 30_000) }
+            if (!ready) error = "Sin sesión de Telegram: inicia sesión en Ajustes para reproducir." }
+    }
+    val player = remember(entry.id, ready) {
+        if (!ready) null else ExoPlayer.Builder(ctx).build().apply {
             val factory = DataSource.Factory { EntryDataSource(channel.chatId, entry, Store.secret(ctx, "encryption_password")) }
-            val source = ProgressiveMediaSource.Factory(factory)
-                .createMediaSource(MediaItem.fromUri(Uri.parse("mediatel://${entry.id}")))
-            setMediaSource(source); prepare()
+            val mime = entry.mimeType ?: when (entry.title.substringAfterLast('.', "").lowercase()) {
+                "mp4", "m4v" -> MimeTypes.VIDEO_MP4; "webm" -> MimeTypes.VIDEO_WEBM
+                "mkv" -> MimeTypes.VIDEO_MATROSKA; "mp3" -> MimeTypes.AUDIO_MPEG
+                "flac" -> MimeTypes.AUDIO_FLAC; "ogg", "opus" -> MimeTypes.AUDIO_OGG
+                "m4a", "aac" -> MimeTypes.AUDIO_AAC; "wav" -> MimeTypes.AUDIO_WAV
+                "ts", "m2ts" -> MimeTypes.VIDEO_MP2T; else -> null }
+            val item = MediaItem.Builder().setUri(Uri.parse("mediatel://${entry.id}"))
+                .apply { if (mime != null) setMimeType(mime) }.build()
+            setMediaSource(ProgressiveMediaSource.Factory(factory).createMediaSource(item)); prepare()
             if (entry.positionSec > 5) seekTo(entry.positionSec * 1000)
             playWhenReady = true
+            addListener(object : Player.Listener {
+                override fun onPlayerError(e: PlaybackException) {
+                    error = "No se pudo reproducir: ${e.message ?: e.errorCodeName}. " +
+                        "Prueba Descargar desde la pulsación larga, o revisa la contraseña de cifrado si está cifrado."
+                }
+            })
         }
     }
-    DisposableEffect(entry.id) {
+    DisposableEffect(entry.id, ready) {
         onDispose {
-            val pos = player.currentPosition / 1000; val dur = player.duration / 1000
+            val p = player ?: return@onDispose
+            val pos = p.currentPosition / 1000; val dur = p.duration / 1000
             entry.positionSec = if (dur > 0 && pos >= dur - 5) 0 else pos
             if (dur > 0) entry.durationSec = dur
-            player.release()
+            p.release()
             scope.launch(Dispatchers.IO) { try { Store.saveCatalog(ctx, channel.chatId, cat)
                 if (Td.ready) Service.pushCatalog(ctx, channel.chatId, cat) } catch (e: Exception) { } }
         }
@@ -423,8 +592,11 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, onBack: (
             Pill("Siguiente") { onNext() }
         }
         if (error.isNotEmpty()) Text(error, color = Color(0xFFFF8A80), modifier = Modifier.padding(12.dp))
-        AndroidView(factory = { PlayerView(it).apply { this.player = player; useController = true } },
-            modifier = Modifier.fillMaxWidth().weight(1f))
+        if (effectiveType(entry) == "audio")
+            Cover(entry, entry.title, Modifier.fillMaxWidth().weight(1f), preferNormal = true)
+        if (player != null) AndroidView(factory = { PlayerView(it).apply { this.player = player; useController = true } },
+            modifier = Modifier.fillMaxWidth().then(if (effectiveType(entry) == "audio") Modifier.height(120.dp) else Modifier.weight(1f)))
+        else if (error.isEmpty()) Text("Conectando con Telegram…", color = Muted, modifier = Modifier.padding(12.dp))
     }
 }
 
@@ -460,6 +632,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Store.putInt(ctx, "capture_sec", captureSec.toIntOrNull()?.coerceIn(0, 3600) ?: 30)
         Store.put(ctx, "webdav_url", webdavUrl.trim()); Store.put(ctx, "webdav_user", webdavUser.trim())
         Store.putSecret(ctx, "webdav_password", webdavPass)
+        Store.saveChannels(ctx, channels)
     }
     // Igual que ytdltel/wdFotos: primero se elige el archivo y
     // después se pide la contraseña de la copia en un diálogo.
@@ -495,7 +668,6 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                         ?: throw Exception("No se pudo leer el archivo")
                     val result = try { WdFotosBackup.importBytes(ctx, bytes, pass) }
                         catch (e: Exception) {
-                            // Si la dejó vacía y la copia usa la de cifrado, se prueba esa.
                             if (pass.isEmpty() && encPass.isNotEmpty()) WdFotosBackup.importBytes(ctx, bytes, encPass) else throw e }
                     val ready = Td.ensure(ctx, 30_000)
                     scope.launch { refreshFromStore() }
@@ -516,6 +688,53 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) { Pill("‹ Volver") { saveAll(); onBack() }
             Spacer(Modifier.width(12.dp)); Text("Ajustes", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = OnBg) }
         if (status.isNotEmpty()) Text(status, color = Muted, modifier = Modifier.padding(vertical = 8.dp))
+
+        // Canales primero y claros: nombre editable y tipo por canal.
+        Spacer(Modifier.height(10.dp))
+        Text("Canales de la pantalla principal", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = OnBg)
+        Text("El primero es el canal por defecto. Puedes renombrar cada canal (se mostrará tu nombre) " +
+            "y elegir qué tipo de archivos contiene: al entrar se mostrará ese tipo.", color = Muted)
+        channels.forEachIndexed { i, ch ->
+            var name by remember(ch.chatId) { mutableStateOf(ch.customName) }
+            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(16.dp))
+                .background(Card).padding(14.dp)) {
+                Text("${if (i == 0) "★ " else ""}${i + 1}. ${ch.title}", color = OnBg,
+                    fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                RoundedField(name, { name = it; ch.customName = it; Store.saveChannels(ctx, channels) },
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    label = { Text("Nombre a mostrar") },
+                    placeholder = { Text(ch.title) })
+                Spacer(Modifier.height(8.dp))
+                Text("Tipo de archivos de este canal:", color = Muted)
+                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("video", "image", "audio", "other", "todos").forEach { t ->
+                        Pill(typeLabel(t), ch.typeFilter == t) {
+                            ch.typeFilter = t; Store.saveChannels(ctx, channels)
+                            channels = Store.channels(ctx); status = "${ch.displayName}: se mostrarán ${typeLabel(t).lowercase()}" }
+                    }
+                }
+                Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (i > 0) Pill("Hacer primero") { val l = channels.toMutableList(); l.removeAt(i); l.add(0, ch)
+                        channels = l; Store.saveChannels(ctx, l) }
+                    Pill("Quitar") { val l = channels.toMutableList(); l.removeAt(i); channels = l; Store.saveChannels(ctx, l) }
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("＋ Añadir canal") { saveAll(); run("Cargando chats…") { if (!Td.ensure(ctx)) throw Exception("Inicia sesión primero")
+                val list = Td.listChats(50); scope.launch { chatChoices = list }; "Elige un canal para añadirlo" } }
+            Pill("Ver todos los chats") { saveAll(); run("Cargando chats…") { if (!Td.ensure(ctx)) throw Exception("Inicia sesión primero")
+                val list = Td.listChats(500); scope.launch { chatChoices = list }; "${list.size} chats" } }
+        }
+        chatChoices.filter { c -> channels.none { it.chatId == c.chatId } }.forEach { ch ->
+            Text("＋ ${ch.title}", color = Accent, fontSize = 17.sp,
+                modifier = Modifier.fillMaxWidth().clickable {
+                    channels = (channels + Channel(ch.chatId, ch.title)).toMutableList()
+                    Store.saveChannels(ctx, channels); status = "Canal añadido: ${ch.title}. Ponle nombre y tipo arriba."
+                }.padding(vertical = 8.dp))
+        }
+
+        Spacer(Modifier.height(18.dp))
         Text("Tipo de dispositivo", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
         Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pill("Android móvil", device == "movil") { device = "movil" }
@@ -536,29 +755,6 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Pill("Enviar contraseña 2FA") { run("Enviando…") { Td.submitPassword(password2fa); Thread.sleep(800); "Estado: ${Td.authState}" } }
         Field("Token del bot de respaldo (opcional)", botToken, true) { botToken = it }
 
-        Spacer(Modifier.height(16.dp))
-        Text("Canales de destino", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
-        Text("El primero es el canal por defecto. Cada canal tiene su galería y su wdcat.bin.", color = Muted)
-        channels.forEachIndexed { i, ch ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("${if (i == 0) "★ " else ""}${i + 1}. ${ch.title}", color = OnBg, modifier = Modifier.weight(1f))
-                Pill("Hacer primero") { val l = channels.toMutableList(); l.removeAt(i); l.add(0, ch); channels = l; Store.saveChannels(ctx, l) }
-                Spacer(Modifier.width(6.dp))
-                Pill("Quitar") { val l = channels.toMutableList(); l.removeAt(i); channels = l; Store.saveChannels(ctx, l) }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill("Añadir canal (50 últimos)") { saveAll(); run("Cargando chats…") { if (!Td.ensure(ctx)) throw Exception("Inicia sesión primero")
-                val list = Td.listChats(50); scope.launch { chatChoices = list }; "${list.size} chats" } }
-            Pill("Añadir canal (ver todos)") { saveAll(); run("Cargando chats…") { if (!Td.ensure(ctx)) throw Exception("Inicia sesión primero")
-                val list = Td.listChats(500); scope.launch { chatChoices = list }; "${list.size} chats" } }
-        }
-        chatChoices.forEach { ch ->
-            Text("+ ${ch.title}", color = Accent, fontSize = 17.sp,
-                modifier = Modifier.fillMaxWidth().clickable {
-                    if (channels.none { it.chatId == ch.chatId }) { channels = (channels + ch).toMutableList(); Store.saveChannels(ctx, channels); status = "Canal guardado: ${ch.title}" }
-                }.padding(vertical = 8.dp))
-        }
         Spacer(Modifier.height(16.dp))
         Text("Cifrado y subida", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
         Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(encrypt, { encrypt = it }); Text("Cifrar al subir (AES-256-GCM)", color = OnBg) }
@@ -583,7 +779,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.1 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.2 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

@@ -8,6 +8,37 @@ de ytdltel.
 
 Autor: Ángel
 
+## Versión 1.0.2
+
+- **Carátulas dentro del canal arregladas**: la galería solo miraba
+  `coverSmall` y quedaba en blanco si la ficha solo traía
+  `coverNormal`; ahora usa cualquiera de las dos y acepta base64 con
+  saltos de línea. El wdcat remoto se **fusiona** con el catálogo
+  local importado de la copia `.wdfotos` (que no trae portadas) en
+  lugar de taparlo, y si wdcat no se encuentra o no se puede
+  descifrar se dice en pantalla. Las portadas que falten se
+  completan solas al abrir el canal desde el mensaje preview o la
+  miniatura de Telegram, sin descargar los vídeos.
+- **Reproducción**: tipo MIME en el reproductor, espera a la sesión
+  de Telegram, error visible si algo falla y respaldo descargando
+  el trozo entero si TDLib no sirve el rango. Imágenes a pantalla
+  completa y audios con su portada y marca «♪ Audio».
+- **Aspecto wdmedia**: barra superior limpia y rejilla de carteles
+  grandes, 4 por fila en Android TV/Fire TV y 2 en móvil vertical,
+  en el inicio de canales y en la galería. Visibles solo
+  **★ favoritos**, **⇅ ordenar** (nombre, últimos agregados, más
+  antiguos, duración, tamaño) y **🔍 lupa** que despliega el
+  buscador; todo lo demás (Subir, Seleccionar, Vista, Sincronizar,
+  primera imagen portada, Completar portadas, Listas y filtro
+  Vídeo/Imagen/Audio/Archivos/Todo) dentro del **⋮** superior
+  derecho.
+- **Ajustes de canales claros**: cada canal con campo para
+  **renombrarlo** (por defecto el nombre del canal; se muestra el
+  nombre del usuario), selector del **tipo de archivos** que
+  contiene (vídeos, imágenes, audios, archivos o todo; por defecto
+  vídeos) que será el filtro al entrar, y botón **＋ Añadir canal**
+  para ir agregando los que se verán en la pantalla principal.
+
 ## Versión 1.0.1
 
 - **Copia `.wdfotos` de verdad compatible en ambos sentidos** con

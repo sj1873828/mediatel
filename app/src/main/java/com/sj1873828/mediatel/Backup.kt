@@ -103,7 +103,7 @@ object WdFotosBackup {
         // como claves originales al reexportar).
         putPref("mediatel_channels", JSONArray().apply {
             Store.channels(context).forEach {
-                put(JSONObject().put("chatId", it.chatId).put("title", it.title))
+                put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter))
             }
         }.toString())
         putPref("mediatel_chunk_mb", Store.getInt(context, "chunk_mb", 1))
@@ -130,7 +130,7 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.1")
+            .put("appVersion", "mediatel-1.0.2")
             .put("prefs", prefMap)
             .put("secure", secure)
     }
@@ -175,7 +175,9 @@ object WdFotosBackup {
                     .put("positionSec", e.positionSec)
                     .put("playlists", JSONArray(e.playlists))
                     .put("groupId", e.groupId ?: JSONObject.NULL)
-                    .put("groupTitle", e.groupTitle ?: JSONObject.NULL))
+                    .put("groupTitle", e.groupTitle ?: JSONObject.NULL)
+                    .put("coverSmall", e.coverSmall ?: JSONObject.NULL)
+                    .put("coverNormal", e.coverNormal ?: JSONObject.NULL))
             }
         }
         return out
@@ -290,7 +292,7 @@ object WdFotosBackup {
                             val list = mutableListOf<Channel>()
                             for (i in 0 until a.length()) {
                                 val o = a.getJSONObject(i)
-                                list.add(Channel(o.getLong("chatId"), o.optString("title")))
+                                list.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), o.optString("typeFilter", "video").ifEmpty { "video" }))
                             }
                             if (list.isNotEmpty()) savedChannels = list
                         }
@@ -381,7 +383,9 @@ object WdFotosBackup {
                 favorite = o.optBoolean("favorite"),
                 positionSec = o.optLong("positionSec"),
                 groupId = if (o.isNull("groupId")) null else o.optString("groupId").ifEmpty { null },
-                groupTitle = if (o.isNull("groupTitle")) null else o.optString("groupTitle").ifEmpty { null }
+                groupTitle = if (o.isNull("groupTitle")) null else o.optString("groupTitle").ifEmpty { null },
+                coverSmall = if (o.isNull("coverSmall")) null else o.optString("coverSmall").ifEmpty { null },
+                coverNormal = if (o.isNull("coverNormal")) null else o.optString("coverNormal").ifEmpty { null }
             )
             val parts = o.optJSONArray("parts")
             if (parts != null) for (j in 0 until parts.length()) {
@@ -395,8 +399,8 @@ object WdFotosBackup {
             val existing = catalog.entries.indexOfFirst { it.id == entry.id }
             if (existing >= 0) {
                 // No pisar portadas que mediatel ya tenga en local.
-                entry.coverSmall = catalog.entries[existing].coverSmall
-                entry.coverNormal = catalog.entries[existing].coverNormal
+                if (entry.coverSmall == null) entry.coverSmall = catalog.entries[existing].coverSmall
+                if (entry.coverNormal == null) entry.coverNormal = catalog.entries[existing].coverNormal
                 catalog.entries[existing] = entry
             } else {
                 catalog.entries.add(entry)

@@ -13,7 +13,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.spec.GCMParameterSpec
 
 // Autor: Ángel
-data class Channel(val chatId: Long, val title: String)
+data class Channel(val chatId: Long, val title: String, var customName: String = "", var typeFilter: String = "video") {
+    val displayName get() = customName.trim().ifEmpty { title }
+}
 data class Part(val messageId: Long, val fileId: String?, val uniqueId: String?, val remoteName: String?, val size: Long, val remoteSize: Long, val format: String?) {
     fun json() = JSONObject().put("messageId", messageId).put("fileId", fileId ?: JSONObject.NULL)
         .put("fileUniqueId", uniqueId ?: JSONObject.NULL).put("remoteName", remoteName ?: JSONObject.NULL)
@@ -117,11 +119,11 @@ object Store {
         put(c, "raw_secret_keys", keys.joinToString("\n"))
     fun channels(c: Context): MutableList<Channel> {
         val out = mutableListOf<Channel>(); try { val a = JSONArray(get(c, "channels", "[]"))
-            for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Channel(o.getLong("chatId"), o.optString("title"))) } } catch (e: Exception) { }
+            for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), o.optString("typeFilter", "video").ifEmpty { "video" })) } } catch (e: Exception) { }
         return out
     }
     fun saveChannels(c: Context, list: List<Channel>) =
-        put(c, "channels", JSONArray().apply { list.forEach { put(JSONObject().put("chatId", it.chatId).put("title", it.title)) } }.toString())
+        put(c, "channels", JSONArray().apply { list.forEach { put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter)) } }.toString())
     fun catalogFile(c: Context, chatId: Long) = File(c.filesDir, "catalog-$chatId.json")
     fun loadCatalog(c: Context, chatId: Long): Catalog {
         val f = catalogFile(c, chatId); return try { if (f.exists()) Catalog.parse(f.readText()) else Catalog() } catch (e: Exception) { Catalog() }

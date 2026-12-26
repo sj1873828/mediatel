@@ -17,7 +17,7 @@ class EntryDataSource(private val chatId: Long, private val entry: Entry, privat
 
     override fun open(spec: DataSpec): Long {
         uri = spec.uri; position = spec.position
-        val total = entry.size
+        val total = if (entry.size > 0) entry.size else entry.parts.sumOf { it.size }
         remaining = if (spec.length != C.LENGTH_UNSET.toLong()) spec.length else total - position
         if (remaining < 0) throw IOException("Posición fuera del archivo")
         transferInitializing(spec); transferStarted(spec)
@@ -55,9 +55,21 @@ class EntryDataSource(private val chatId: Long, private val entry: Entry, privat
         }
         return ByteArray(0)
     }
+    // Rango con respaldo: si TDLib no sirve el rango, se descarga
+    // el trozo entero (suelen ser de 1 MB) y se lee de ahí.
+    private fun range(part: Part, fid: Int, offset: Long, length: Int): ByteArray =
+        try { Td.downloadRange(fid, offset, length) }
+        catch (e: Exception) {
+            val f = Td.downloadWhole(chatId, part.messageId)
+            java.io.RandomAccessFile(f, "r").use { raf ->
+                val n = minOf(length.toLong(), maxOf(0L, raf.length() - offset)).toInt()
+                val out = ByteArray(n); raf.seek(offset); raf.readFully(out); out }
+        }
     private fun readPart(part: Part, partIdx: Int, within: Long, len: Int): ByteArray {
         val fid = fileId(part.messageId)
-        val head = Td.downloadRange(fid, 0, 44)
+        val remoteSize = try { Td.fileRef(chatId, part.messageId).second } catch (e: Exception) { 0L }
+        val headLen = if (remoteSize in 1..43) remoteSize.toInt() else 44
+        val head = range(part, fid, 0, headLen)
         return when {
             Crypto.isWdf2(head) -> {
                 val remote = Td.fileRef(chatId, part.messageId).second
@@ -69,7 +81,7 @@ class EntryDataSource(private val chatId: Long, private val entry: Entry, privat
                     val key = "$partIdx-$block"
                     val plain = plainCache.getOrPut(key) {
                         if (plainCache.size > 8) plainCache.clear()
-                        val cipher = Td.downloadRange(fid, h.cipherOff(block), h.plainLen(block) + 16)
+                        val cipher = range(part, fid, h.cipherOff(block), h.plainLen(block) + 16)
                         dec.chunk(block, cipher)
                     }
                     val take = minOf(left, plain.size - inBlock)
@@ -85,7 +97,7 @@ class EntryDataSource(private val chatId: Long, private val entry: Entry, privat
                 }
                 plain.copyOfRange(within.toInt(), minOf(plain.size.toLong(), within + len).toInt())
             }
-            else -> Td.downloadRange(fid, within, len)
+            else -> range(part, fid, within, len)
         }
     }
 }

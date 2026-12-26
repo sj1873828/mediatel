@@ -74,7 +74,10 @@ async function serveRange(req, res, total, mime, read) {
 function progress(text) { if (win) win.webContents.send('progress', text); }
 function publicSettings() {
   const s = store.get();
-  return { ...s, rawPrefs: undefined, rawSecure: undefined, session: s.session ? 'guardada' : '' };
+  // El verificador de acceso nunca sale al renderer: solo si hay.
+  const channels = s.channels.map(c => { const { accessHash, ...rest } = c;
+    return { ...rest, hasAccess: !!accessHash }; });
+  return { ...s, channels, rawPrefs: undefined, rawSecure: undefined, session: s.session ? 'guardada' : '' };
 }
 const handlers = {
   settings: async () => publicSettings(),
@@ -90,6 +93,7 @@ const handlers = {
   tgSubmitPassword: async p => { tg.submitPassword(p); return true; },
   tgLogout: async () => { await tg.logout(); return true; },
   listChats: async limit => tg.listChats(limit || 200),
+  checkAccess: async (chatId, pass) => store.checkAccess(chatId, pass),
   loadChannel: async chatId => service.loadChannel(chatId),
   pushCatalog: async (chatId, cat) => service.pushCatalog(chatId, cat),
   saveCatalogLocal: async (chatId, cat) => { store.saveCatalog(chatId, cat); return true; },

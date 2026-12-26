@@ -66,7 +66,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.4 — Autor: Ángel
+// mediatel 1.0.5 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -140,6 +140,7 @@ private fun Root() {
     var screen by remember { mutableStateOf("home") }
     var channel by remember { mutableStateOf<Channel?>(null) }
     var channels by remember { mutableStateOf(Store.channels(ctx)) }
+    var unlocked by remember { mutableStateOf(setOf<Long>()) }
     var device by remember { mutableStateOf(Store.get(ctx, "device_type")) }
     val tv = device == "tv" || device == "firetv"
     LaunchedEffect(Unit) { if (Store.secret(ctx, "api_id").isNotEmpty()) withContext(Dispatchers.IO) { Td.start(ctx) } }
@@ -148,7 +149,7 @@ private fun Root() {
             device.isEmpty() -> DevicePicker { device = it; Store.put(ctx, "device_type", it) }
             screen == "settings" -> SettingsScreen(tv, onBack = { screen = "home"; channels = Store.channels(ctx); device = Store.get(ctx, "device_type") })
             screen == "channel" && channel != null -> ChannelScreen(channel!!, tv, onBack = { screen = "home"; channels = Store.channels(ctx) })
-            else -> HomeScreen(channels, tv, onChannel = { channel = it; screen = "channel" }, onSettings = { screen = "settings" })
+            else -> HomeScreen(channels, tv, unlocked, onUnlock = { unlocked = unlocked + it }, onChannel = { channel = it; screen = "channel" }, onSettings = { screen = "settings" })
         }
     }
 }
@@ -171,9 +172,10 @@ private fun DevicePicker(onPick: (String) -> Unit) {
 // Inicio estilo wdmedia: barra superior limpia y rejilla de
 // carteles grandes; cada cartel es un canal guardado en Ajustes.
 @Composable
-private fun HomeScreen(channels: List<Channel>, tv: Boolean, onChannel: (Channel) -> Unit, onSettings: () -> Unit) {
+private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>, onUnlock: (Long) -> Unit, onChannel: (Channel) -> Unit, onSettings: () -> Unit) {
     val ctx = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
+    var lockedChannel by remember { mutableStateOf<Channel?>(null) }
     Column(Modifier.fillMaxSize().padding(horizontal = if (tv) 36.dp else 16.dp, vertical = if (tv) 24.dp else 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("mediatel", fontSize = if (tv) 36.sp else 28.sp, fontWeight = FontWeight.Bold, color = OnBg, modifier = Modifier.weight(1f))
@@ -193,22 +195,56 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, onChannel: (Channel
                 horizontalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp),
                 verticalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp)) {
                 items(channels) { ch ->
+                    val protected = Store.hasAccessPassword(ctx, ch.chatId) && ch.chatId !in unlocked
                     val cat = remember(ch.chatId) { Store.loadCatalog(ctx, ch.chatId) }
                     val coverEntry = cat.entries.firstOrNull { it.coverNormal != null || it.coverSmall != null }
                     var focused by remember { mutableStateOf(false) }
                     Column(Modifier.clip(RoundedCornerShape(16.dp)).background(Card)
                         .border(if (focused) 4.dp else 0.dp, Accent, RoundedCornerShape(16.dp))
-                        .onFocusChanged { focused = it.isFocused }.focusable().clickable { onChannel(ch) }) {
-                        Cover(coverEntry, ch.displayName, Modifier.fillMaxWidth().aspectRatio(2f / 3f), preferNormal = true)
+                        .onFocusChanged { focused = it.isFocused }.focusable()
+                        .clickable { if (protected) lockedChannel = ch else onChannel(ch) }) {
+                        if (protected) {
+                            // Canal protegido: tarjeta neutra con
+                            // candado, sin mostrar su imagen.
+                            Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).background(Color(0xFF1D3557)),
+                                contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("🔒", fontSize = 54.sp)
+                                    Text("Canal protegido", color = Muted, fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        } else Cover(coverEntry, ch.displayName, Modifier.fillMaxWidth().aspectRatio(2f / 3f), preferNormal = true)
                         Column(Modifier.padding(12.dp)) {
                             Text(ch.displayName, color = OnBg, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                                 maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text("${typeLabel(ch.typeFilter)} · ${cat.entries.size} archivos", color = Muted)
+                            Text(if (protected) "Toca e introduce la contraseña"
+                                 else "${typeLabel(ch.typeFilter)} · ${cat.entries.size} archivos", color = Muted)
                         }
                     }
                 }
             }
         }
+    }
+    lockedChannel?.let { ch ->
+        var pass by remember(ch.chatId) { mutableStateOf("") }
+        var wrong by remember(ch.chatId) { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { lockedChannel = null },
+            title = { Text("🔒 ${ch.displayName}") },
+            text = { Column {
+                Text("Este canal está protegido. Introduce su contraseña de acceso.", color = Muted)
+                RoundedField(pass, { pass = it; wrong = false },
+                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    label = { Text("Contraseña de acceso") }, password = true)
+                if (wrong) Text("Contraseña incorrecta: no se ha entrado en el canal.",
+                    color = Color(0xFFFF8A80), modifier = Modifier.padding(top = 6.dp))
+            } },
+            confirmButton = { TextButton(onClick = {
+                if (Store.checkAccessPassword(ctx, ch.chatId, pass)) {
+                    onUnlock(ch.chatId); lockedChannel = null; onChannel(ch)
+                } else wrong = true
+            }) { Text("Entrar") } },
+            dismissButton = { TextButton(onClick = { lockedChannel = null }) { Text("Cancelar") } })
     }
 }
 
@@ -830,6 +866,29 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                 Text(if (chPass.isEmpty()) "Este canal usa la contraseña general."
                      else "Este canal usa su contraseña propia, distinta de la general.",
                     color = Muted, modifier = Modifier.padding(top = 4.dp))
+                var accessOn by remember(ch.chatId) { mutableStateOf(Store.hasAccessPassword(ctx, ch.chatId)) }
+                var accessPass by remember(ch.chatId) { mutableStateOf("") }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    Checkbox(accessOn, { on ->
+                        accessOn = on
+                        if (!on) { Store.setAccessPassword(ctx, ch.chatId, ""); accessPass = ""
+                            status = "${ch.displayName} ya no está protegido" }
+                    })
+                    Text("Proteger este canal con contraseña de acceso", color = OnBg)
+                }
+                if (accessOn) {
+                    RoundedField(accessPass, { accessPass = it
+                            if (it.isNotEmpty()) Store.setAccessPassword(ctx, ch.chatId, it) },
+                        Modifier.fillMaxWidth(),
+                        label = { Text("Contraseña de acceso a este canal") },
+                        placeholder = { Text(if (Store.hasAccessPassword(ctx, ch.chatId))
+                            "Ya tiene contraseña: escribe una nueva para cambiarla"
+                            else "Escribe la contraseña de acceso") }, password = true)
+                    Text("En la pantalla principal se verá sin su imagen, con un candado, y pedirá " +
+                        "esta contraseña al entrar. Es distinta de la de cifrado: puede ser la misma " +
+                        "si quieres, pero son campos separados. Se guarda solo su huella, nunca en claro.",
+                        color = Muted, modifier = Modifier.padding(top = 4.dp))
+                }
                 Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (i > 0) Pill("Hacer primero") { val l = channels.toMutableList(); l.removeAt(i); l.add(0, ch)
                         channels = l; Store.saveChannels(ctx, l) }
@@ -897,7 +956,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.4 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.5 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,
@@ -909,12 +968,15 @@ private fun RoundedField(value: String, onChange: (String) -> Unit,
                          placeholder: @Composable (() -> Unit)? = null,
                          password: Boolean = false) {
     var focused by remember { mutableStateOf(false) }
+    var showPass by remember { mutableStateOf(false) }
     OutlinedTextField(value, onChange,
         modifier.onFocusChanged { focused = it.isFocused },
         singleLine = true, label = label, placeholder = placeholder,
         shape = RoundedCornerShape(18.dp),
-        visualTransformation = if (password) PasswordVisualTransformation()
+        visualTransformation = if (password && !showPass) PasswordVisualTransformation()
             else androidx.compose.ui.text.input.VisualTransformation.None,
+        trailingIcon = if (password) ({ IconButton(onClick = { showPass = !showPass }) {
+            Text(if (showPass) "🙈" else "👁", fontSize = 20.sp) } }) else null,
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = OnBg, unfocusedTextColor = OnBg,
             focusedLabelColor = Accent, unfocusedLabelColor = Muted,

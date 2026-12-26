@@ -8,6 +8,16 @@ let channel = null, catalog = null;
 let favOnly = false, query = '', typeFilter = 'video', listFilter = null;
 let selecting = false; const selected = new Set();
 let playing = null, playQueue = [];
+const unlocked = new Set();
+function addEyes(root) {
+  (root || document).querySelectorAll('input[type="password"]').forEach(inp => {
+    if (inp.dataset.eye) return; inp.dataset.eye = '1';
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'btn eye'; b.textContent = '👁';
+    b.title = 'Mostrar u ocultar la contraseña';
+    b.onclick = () => { inp.type = inp.type === 'password' ? 'text' : 'password'; b.textContent = inp.type === 'password' ? '👁' : '🙈'; };
+    inp.after(b);
+  });
+}
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const cover = e => (e.coverNormal || e.coverSmall)
   ? 'data:image/webp;base64,' + (e.coverNormal || e.coverSmall).replace(/\s/g, '') : '';
@@ -44,6 +54,7 @@ async function promptModal(title, label, password, initial) {
     <input id="mInput" type="${password ? 'password' : 'text'}" value="${esc(initial || '')}">
     <div class="btnrow"><button class="btn primary" onclick="_modalClose(document.getElementById('mInput').value)">Aceptar</button>
     <button class="btn" onclick="_modalClose(null)">Cancelar</button></div>`);
+  if (password) addEyes($('modalBox'));
   setTimeout(() => $('mInput') && $('mInput').focus(), 50);
   return p;
 }
@@ -83,16 +94,30 @@ async function renderHome() {
       Importa tu copia cifrada .wdfotos o añade canales en Ajustes ⚙</div>`;
     return;
   }
-  main.innerHTML = '<div class="grid channels">' + S.channels.map((c, i) =>
-    `<div class="card" data-i="${i}" tabindex="0"><img id="chimg${i}" alt="">
-     <div class="cap"><b>${esc(c.customName || c.title)}</b><div class="muted" id="chcount${i}"></div></div></div>`).join('') + '</div>';
+  main.innerHTML = '<div class="grid channels">' + S.channels.map((c, i) => {
+    const locked = c.hasAccess && !unlocked.has(String(c.chatId));
+    return `<div class="card" data-i="${i}" tabindex="0">${locked
+      ? '<div class="lockcard">🔒<div>Canal protegido</div></div>' : `<img id="chimg${i}" alt="">`}
+     <div class="cap"><b>${esc(c.customName || c.title)}</b><div class="muted" id="chcount${i}">${locked ? 'Toca e introduce la contraseña' : ''}</div></div></div>`;
+  }).join('') + '</div>';
   main.querySelectorAll('.card').forEach(card => {
-    const open = () => openChannel(S.channels[+card.dataset.i]);
+    const open = async () => {
+      const c = S.channels[+card.dataset.i];
+      if (c.hasAccess && !unlocked.has(String(c.chatId))) {
+        const pass = await promptModal('🔒 ' + (c.customName || c.title),
+          'Este canal está protegido. Introduce su contraseña de acceso.', true);
+        if (pass === null) return;
+        if (!await call('checkAccess', c.chatId, pass)) { status('Contraseña incorrecta: no se ha entrado en el canal.'); return; }
+        unlocked.add(String(c.chatId));
+      }
+      openChannel(c);
+    };
     card.onclick = open;
     card.onkeydown = e => { if (e.key === 'Enter') open(); };
   });
   // Portada y nº de archivos desde el catálogo local de cada canal.
   for (let i = 0; i < S.channels.length; i++) {
+    if (S.channels[i].hasAccess && !unlocked.has(String(S.channels[i].chatId))) continue;
     try {
       const { catalog: cat } = await call('loadChannel', S.channels[i].chatId);
       const first = (cat.entries || []).find(e => cover(e));
@@ -372,7 +397,9 @@ async function renderSettings() {
     <span class="muted">${esc(c.title)}</span>
     <select class="ctype">${['video','image','audio','other','all'].map(t =>
       `<option value="${t}" ${c.typeFilter === t ? 'selected' : ''}>${{video:'Vídeos',image:'Imágenes',audio:'Audios',other:'Archivos',all:'Todo'}[t]}</option>`).join('')}</select>
-    <input class="cpass" type="password" value="${esc(c.password || '')}" placeholder="Contraseña propia (vacío = general)">
+    <input class="cpass" type="password" value="${esc(c.password || '')}" placeholder="Contraseña de cifrado propia (vacío = general)">
+    <label class="muted"><input type="checkbox" class="caccessOn" ${c.hasAccess ? 'checked' : ''} style="width:auto"> Proteger con contraseña de acceso (sin imagen en inicio)</label>
+    <input class="caccessPass" type="password" value="" placeholder="${c.hasAccess ? 'Ya tiene contraseña de acceso: escribe una nueva para cambiarla' : 'Contraseña de acceso a este canal'}">
     <button class="btn cfirst" title="Hacer primero (por defecto)">${i === 0 ? '★' : '☆'}</button>
     <button class="btn cuse">Usar</button>
     <button class="btn danger cdel">Quitar</button></div>`).join('');
@@ -410,6 +437,7 @@ async function renderSettings() {
     <div class="btnrow"><button class="btn primary" id="saveAll">Guardar ajustes</button>
       <button class="btn" id="davRestore">Restaurar wdcat desde WebDAV</button></div>
   </div>`;
+  addEyes($('main'));
   const collect = () => ({
     apiId: $('apiId').value.trim(), apiHash: $('apiHash').value.trim(), phone: $('phone').value.trim(),
     botToken: $('botToken').value.trim(), generalPassword: $('genPass').value,
@@ -420,7 +448,9 @@ async function renderSettings() {
   const collectChannels = () => [...document.querySelectorAll('.chanrow')].map(row => {
     const c = S.channels[+row.dataset.i];
     return { ...c, customName: row.querySelector('.cname').value.trim(),
-      typeFilter: row.querySelector('.ctype').value, password: row.querySelector('.cpass').value };
+      typeFilter: row.querySelector('.ctype').value, password: row.querySelector('.cpass').value,
+      accessEnabled: row.querySelector('.caccessOn').checked,
+      accessPassword: row.querySelector('.caccessPass').value };
   });
   $('saveAll').onclick = async () => { S = await call('saveSettings', { ...collect(), channels: collectChannels() }); status('Ajustes guardados'); };
   $('saveChans').onclick = async () => { S = await call('saveSettings', { channels: collectChannels() }); status('Canales guardados'); renderSettings(); };

@@ -8,6 +8,25 @@ de ytdltel.
 
 Autor: Ángel
 
+## Versión 1.0.5
+
+- **Canal protegido con contraseña de acceso**: en Ajustes, en la
+  tarjeta de cada canal, interruptor «Proteger este canal con
+  contraseña de acceso». Si está activado, en la pantalla
+  principal el canal se ve como tarjeta neutra con candado, sin
+  mostrar su imagen, y al tocarlo pide la contraseña; si es
+  correcta entra, si no avisa y no entra. Es independiente de la
+  contraseña de cifrado (puede coincidir si el usuario quiere,
+  pero son campos distintos). Nunca se guarda en claro: solo un
+  verificador PBKDF2-HMAC-SHA256 con sal, cifrado con el Android
+  Keystore, y en la copia `.wdfotos` viaja solo ese verificador
+  como clave extra `mediatel_channel_access_<chatId>` dentro de la
+  copia cifrada, que ytdltel/wdFotos ignoran.
+- **Ojo 👁/🙈** a la derecha en los campos de contraseña
+  (cifrado general, cifrado por canal, acceso, copia, 2FA y
+  demás) para mostrar u ocultar lo escrito.
+- La misma función en Linux 1.0.1 (`desktop/`).
+
 ## Versión 1.0.4
 
 - **Pantalla completa inmersiva real**: el vídeo ocupa el 100 %
@@ -169,7 +188,7 @@ credenciales en el Android Keystore.
   bloques de 1 MiB AES-256-GCM con nonce `prefijo‖u32BE(i)` y AAD
   `wdFotos-telegram-v2‖cabecera44‖u64BE(i)‖u32BE(longitud)`.
 
-## Versión Linux 1.0.0 (AppImage)
+## Versión Linux 1.0.1 (AppImage)
 
 En `desktop/` está mediatel para Linux empaquetada como AppImage
 (Electron + teleproto + electron-builder): canales como carteles,
@@ -177,7 +196,8 @@ galería Carátula/Galería/Lista/Tarjeta, ⋮/★/⇅/🔍, filtro por tipo,
 streaming por trozos cifrado y sin cifrar a pantalla completa,
 subida con troceo, sincronizar en abierto, listas, favoritos,
 continuar viendo y copia `.wdfotos` compatible en ambos sentidos.
-La sesión de Linux es MTProto propia: al importar la copia pide el
+Canal protegido con contraseña de acceso y ojo en los campos de
+contraseña, igual que en Android 1.0.5. La sesión de Linux es MTProto propia: al importar la copia pide el
 código de Telegram una vez, y los `tdlib/**` se conservan para
 reexportar sin perder la sesión Android. Detalle en
 `desktop/README.md`. Actions la compila con

@@ -58,20 +58,29 @@ Android sin perder su sesión.
   configure el usuario. Secretos cifrados con el llavero del
   sistema (safeStorage) cuando está disponible.
 
+## Versión 1.0.1
+
+Canal protegido con contraseña de acceso: en Ajustes, por canal,
+«Proteger con contraseña de acceso»; en inicio se ve sin imagen,
+con candado, y pide la contraseña al entrar. Independiente de la
+de cifrado, guardada solo como verificador PBKDF2 con sal y en la
+copia `.wdfotos` como clave extra dentro del cifrado. Ojo 👁/🙈 en
+los campos de contraseña para mostrar u ocultar lo escrito.
+
 ## Compilación
 
 ```sh
 cd desktop
 npm ci
 npm test
-npm run dist   # dist/mediatel-linux-1.0.0.AppImage
+npm run dist   # dist/mediatel-linux-1.0.1.AppImage
 ```
 
 En GitHub Actions lo hace `.github/workflows/appimage.yml`:
 pruebas de formato, compilación de la AppImage y publicación en la
 Release `appimage-latest` como `mediatel-linux-<versión>.AppImage`.
 
-Para ejecutarla en Arch: `chmod +x mediatel-linux-1.0.0.AppImage` y
-doble clic o `./mediatel-linux-1.0.0.AppImage`.
+Para ejecutarla en Arch: `chmod +x mediatel-linux-1.0.1.AppImage` y
+doble clic o `./mediatel-linux-1.0.1.AppImage`.
 
 Autor: Ángel

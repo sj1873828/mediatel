@@ -1,5 +1,5 @@
 {
-  "author": "Ángel",
+  "author": "\u00c1ngel",
   "build": {
     "appId": "com.sj1873828.mediatel",
     "files": [
@@ -14,7 +14,7 @@
       "artifactName": "mediatel-linux-${version}.AppImage",
       "category": "AudioVideo",
       "icon": "build/icon.png",
-      "synopsis": "Galería de canales de Telegram con wdcat",
+      "synopsis": "Galer\u00eda de canales de Telegram con wdcat",
       "target": [
         "AppImage"
       ]
@@ -25,7 +25,7 @@
     "adm-zip": "0.6.1",
     "teleproto": "1.237.1"
   },
-  "description": "mediatel para Linux: galería de canales de Telegram con wdcat, cifrado y streaming por trozos",
+  "description": "mediatel para Linux: galer\u00eda de canales de Telegram con wdcat, cifrado y streaming por trozos",
   "devDependencies": {
     "electron": "45.8.2",
     "electron-builder": "26.18.0"
@@ -39,5 +39,5 @@
     "test": "node --test test/formatos.test.js",
     "icon": "node scripts/make-icon.js"
   },
-  "version": "1.0.0"
+  "version": "1.0.1"
 }

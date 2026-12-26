@@ -8,9 +8,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 // Autor: Ángel
 data class Channel(val chatId: Long, val title: String, var customName: String = "", var typeFilter: String = "video") {
@@ -130,6 +134,33 @@ object Store {
     fun hasChannelPassword(c: Context, chatId: Long) = channelPassword(c, chatId).isNotEmpty()
     fun effectivePassword(c: Context, chatId: Long): String =
         channelPassword(c, chatId).ifEmpty { secret(c, "encryption_password") }
+    // Contraseña de acceso al canal (1.0.5): independiente de la
+    // de cifrado. Nunca se guarda en claro: solo un verificador
+    // PBKDF2-HMAC-SHA256 con sal, cifrado además con el Keystore.
+    fun accessVerifier(c: Context, chatId: Long) = secret(c, "channel_access_$chatId")
+    fun hasAccessPassword(c: Context, chatId: Long) = accessVerifier(c, chatId).isNotEmpty()
+    fun setAccessPassword(c: Context, chatId: Long, pass: String) {
+        if (pass.isEmpty()) { putSecret(c, "channel_access_$chatId", ""); return }
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val hash = deriveAccess(pass, salt)
+        putSecret(c, "channel_access_$chatId",
+            "v1:" + Base64.encodeToString(salt, Base64.NO_WRAP) + ":" +
+            Base64.encodeToString(hash, Base64.NO_WRAP))
+    }
+    fun putAccessVerifier(c: Context, chatId: Long, verifier: String) =
+        putSecret(c, "channel_access_$chatId", verifier)
+    fun checkAccessPassword(c: Context, chatId: Long, pass: String): Boolean {
+        val parts = accessVerifier(c, chatId).split(":")
+        if (parts.size != 3 || parts[0] != "v1") return false
+        return try {
+            val salt = Base64.decode(parts[1], Base64.NO_WRAP)
+            val expected = Base64.decode(parts[2], Base64.NO_WRAP)
+            MessageDigest.isEqual(expected, deriveAccess(pass, salt))
+        } catch (e: Exception) { false }
+    }
+    private fun deriveAccess(pass: String, salt: ByteArray): ByteArray =
+        SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(PBEKeySpec(pass.toCharArray(), salt, 120_000, 256)).encoded
     fun catalogFile(c: Context, chatId: Long) = File(c.filesDir, "catalog-$chatId.json")
     fun loadCatalog(c: Context, chatId: Long): Catalog {
         val f = catalogFile(c, chatId); return try { if (f.exists()) Catalog.parse(f.readText()) else Catalog() } catch (e: Exception) { Catalog() }

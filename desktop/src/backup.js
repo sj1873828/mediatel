@@ -52,9 +52,11 @@ function collectMeta() {
   put('mediatel_webdav_user', 's', s.webdavUser || '');
   const secure = {};
   for (const [k, v] of Object.entries(s.rawSecure || {})) {
-    if (v && !k.startsWith('mediatel_channel_password_')) secure[k] = v;
+    if (v && !k.startsWith('mediatel_channel_password_') && !k.startsWith('mediatel_channel_access_')) secure[k] = v;
   }
   for (const c of s.channels) if (c.password) secure[`mediatel_channel_password_${c.chatId}`] = c.password;
+  // Acceso: viaja solo el verificador PBKDF2, nunca la contraseña.
+  for (const c of s.channels) if (c.accessHash) secure[`mediatel_channel_access_${c.chatId}`] = c.accessHash;
   if (s.botToken) secure.telegram_bot_token = s.botToken;
   if (s.apiId) secure.telegram_api_id = String(s.apiId);
   if (s.apiHash) secure.telegram_api_hash = s.apiHash;
@@ -62,7 +64,7 @@ function collectMeta() {
   if (s.generalPassword) secure.encryption_password_secure = s.generalPassword;
   if (s.webdavPassword) secure.mediatel_webdav_password = s.webdavPassword;
   if (s.botChatId) secure.telegram_chat_id = s.botChatId;
-  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.0', prefs, secure };
+  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.1', prefs, secure };
 }
 function exportBytes(password) {
   const zip = new AdmZip();
@@ -140,6 +142,7 @@ function importBytes(data, password) {
     for (const c of savedChannels) {
       const old = s.channels.find(x => String(x.chatId) === c.chatId);
       if (old && old.password) c.password = old.password;
+      if (old && old.accessHash) c.accessHash = old.accessHash;
     }
     s.channels = savedChannels;
   } else if (targetId) {
@@ -161,6 +164,11 @@ function importBytes(data, password) {
       const id = k.slice('mediatel_channel_password_'.length);
       const ch = s.channels.find(c => String(c.chatId) === id);
       if (ch) ch.password = v;
+    }
+    if (k.startsWith('mediatel_channel_access_')) {
+      const id = k.slice('mediatel_channel_access_'.length);
+      const ch = s.channels.find(c => String(c.chatId) === id);
+      if (ch) ch.accessHash = v;
     }
   }
   store.save();

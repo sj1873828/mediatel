@@ -62,3 +62,6 @@ main { padding:8px 16px 32px; }
 .settings h2 { margin:26px 0 6px; }
 .chanrow { display:grid; grid-template-columns:1fr 1fr 150px 1fr auto auto auto; gap:8px; align-items:center; margin:8px 0; }
 .empty { text-align:center; color:#9fb3c8; padding:60px 20px; font-size:17px; }
+.lockcard{aspect-ratio:2/3;background:#1d3557;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:54px;color:#9fb3cc}
+.lockcard div{font-size:16px;font-weight:bold}
+.btn.eye{padding:6px 10px;margin-left:6px}

@@ -116,7 +116,7 @@ object WdFotosBackup {
         for (key in Store.rawSecretKeys(context)) {
             // Las contraseñas por canal se exportan desde el estado
             // actual (abajo), no desde una copia anterior.
-            if (key.startsWith("mediatel_channel_password_")) continue
+            if (key.startsWith("mediatel_channel_password_") || key.startsWith("mediatel_channel_access_")) continue
             val value = Store.secret(context, "raw_$key")
             if (value.isNotEmpty()) secure.put(key, value)
         }
@@ -125,6 +125,11 @@ object WdFotosBackup {
         for (channel in Store.channels(context)) {
             val value = Store.channelPassword(context, channel.chatId)
             if (value.isNotEmpty()) secure.put("mediatel_channel_password_${channel.chatId}", value)
+            // Contraseña de acceso: viaja solo su verificador
+            // PBKDF2 (nunca la contraseña), como clave extra
+            // dentro de la copia cifrada.
+            val access = Store.accessVerifier(context, channel.chatId)
+            if (access.isNotEmpty()) secure.put("mediatel_channel_access_${channel.chatId}", access)
         }
         for ((phoKey, storeKey) in secureMap) {
             val value = Store.secret(context, storeKey)
@@ -139,7 +144,7 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.4")
+            .put("appVersion", "mediatel-1.0.5")
             .put("prefs", prefMap)
             .put("secure", secure)
     }
@@ -350,6 +355,9 @@ object WdFotosBackup {
                     key.startsWith("mediatel_channel_password_") ->
                         key.removePrefix("mediatel_channel_password_").toLongOrNull()?.let {
                             Store.putSecret(context, "channel_password_$it", value) }
+                    key.startsWith("mediatel_channel_access_") ->
+                        key.removePrefix("mediatel_channel_access_").toLongOrNull()?.let {
+                            Store.putAccessVerifier(context, it, value) }
                     secureMap.containsKey(key) ->
                         Store.putSecret(context, secureMap[key]!!, value)
                     key == "encryption_password" ->

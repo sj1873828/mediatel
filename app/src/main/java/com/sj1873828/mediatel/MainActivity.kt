@@ -7,7 +7,10 @@ import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
 import android.widget.Toast
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -50,6 +53,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
@@ -59,7 +63,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.2 — Autor: Ángel
+// mediatel 1.0.3 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -278,7 +282,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
         }
     }
     if (playing != null) {
-        PlayerScreen(channel, cat, playing!!, onBack = { playing = null; refresh++ },
+        PlayerScreen(channel, cat, playing!!, tv, onBack = { playing = null; refresh++ },
             onNext = { val list = visibleEntries(cat, query, sort, favOnly, playlistId, typeFilter)
                 .filter { effectiveType(it) in listOf("video", "audio") }
                 val i = list.indexOfFirst { it.id == playing!!.id }; playing = list.getOrNull(i + 1) })
@@ -309,7 +313,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
                         DropdownMenuItem(text = { Text(label) }, onClick = { menuOpen = false; action() }) }
                     item("Subir") { uploadLauncher.launch(arrayOf("*/*")) }
                     item("Seleccionar") { selecting = true }
-                    listOf("Galería", "Lista", "Tarjeta").forEach { v ->
+                    listOf("Carátula", "Galería", "Lista", "Tarjeta").forEach { v ->
                         item((if (view == v) "✓ " else "") + "Vista: $v") { view = v; Store.put(ctx, "view", v) } }
                     item("Sincronizar") { run("Sincronizando canal…") {
                         if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
@@ -370,10 +374,18 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
                 "Tarjeta" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     items(entries) { e -> EntryCard(e, true, selecting, e.id in selected,
                         onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
-                else -> LazyVerticalGrid(columns = GridCells.Fixed(if (tv) 4 else 2),
-                    horizontalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 12.dp)) {
-                    items(entries) { e -> EntryPoster(e, selecting, e.id in selected,
+                "Carátula" -> LazyVerticalGrid(columns = GridCells.Fixed(if (tv) 4 else 2),
+                    horizontalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp)) {
+                    items(entries) { e -> EntryCoverOnly(e, selecting, e.id in selected,
+                        onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
+                // Galería tipo Fossify: cuadraditos solo con la
+                // imagen, pegados, aprovechando todo el ancho.
+                else -> LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = if (tv) 190.dp else 112.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(entries) { e -> EntrySquare(e, selecting, e.id in selected,
                         onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
             }
         }
@@ -409,28 +421,50 @@ private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: B
     return list
 }
 
+// Modo Carátula: cartel grande, sin texto, únicamente la imagen.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun EntryPoster(e: Entry, selecting: Boolean, selected: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
+private fun EntryCoverOnly(e: Entry, selecting: Boolean, selected: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(Card)
+    Box(Modifier.clip(RoundedCornerShape(16.dp))
         .border(if (focused) 4.dp else 0.dp, Accent, RoundedCornerShape(16.dp))
         .onFocusChanged { focused = it.isFocused }.focusable()
         .combinedClickable(onClick = onClick, onLongClick = onLong)) {
-        Box {
-            Cover(e, e.title, Modifier.fillMaxWidth().aspectRatio(2f / 3f), preferNormal = true)
-            if (selecting) Text(if (selected) "☑" else "☐", color = Color.White, fontSize = 28.sp,
-                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp))
-            if (effectiveType(e) == "audio") Text("♪ Audio", color = Color.White, fontSize = 14.sp,
-                modifier = Modifier.align(Alignment.BottomStart).background(Color(0xAA000000), RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 4.dp))
+        Cover(e, e.title, Modifier.fillMaxWidth().aspectRatio(2f / 3f), preferNormal = true)
+        if (selecting) Text(if (selected) "☑" else "☐", color = Color.White, fontSize = 30.sp,
+            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp))
+        if (e.durationSec > 0 && e.positionSec > 0) LinearProgressIndicator(
+            progress = { (e.positionSec.toFloat() / e.durationSec).coerceIn(0f, 1f) },
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth())
+    }
+}
+
+// Modo Galería tipo Fossify: cuadradito solo con la imagen y el
+// texto abreviado dentro, abajo.
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun EntrySquare(e: Entry, selecting: Boolean, selected: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(Modifier.clip(RoundedCornerShape(6.dp))
+        .border(if (focused) 4.dp else 0.dp, Accent, RoundedCornerShape(6.dp))
+        .onFocusChanged { focused = it.isFocused }.focusable()
+        .combinedClickable(onClick = onClick, onLongClick = onLong)) {
+        Cover(e, e.title, Modifier.fillMaxWidth().aspectRatio(1f))
+        if (selecting) Text(if (selected) "☑" else "☐", color = Color.White, fontSize = 26.sp,
+            modifier = Modifier.align(Alignment.TopEnd).padding(6.dp))
+        if (e.favorite) Text("★", color = Color(0xFFFFD54F), fontSize = 20.sp,
+            modifier = Modifier.align(Alignment.TopStart).padding(6.dp))
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            .background(Color(0x99000000)).padding(horizontal = 6.dp, vertical = 4.dp)) {
+            Text(e.title, color = Color.White, fontSize = 12.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            val meta = listOf(fmtDur(e.durationSec), if (effectiveType(e) == "audio") "♪ Audio" else "")
+                .filter { it.isNotEmpty() }.joinToString(" · ")
+            if (meta.isNotEmpty()) Text(meta, color = Color(0xFFD6E4F5), fontSize = 11.sp, maxLines = 1)
         }
-        Column(Modifier.padding(10.dp)) {
-            Text((if (e.favorite) "★ " else "") + e.title, color = OnBg, fontWeight = FontWeight.Bold,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(listOf(fmtDur(e.durationSec), fmtSize(e.size)).filter { it.isNotEmpty() }.joinToString(" · "), color = Muted)
-            if (e.durationSec > 0 && e.positionSec > 0) LinearProgressIndicator(
-                progress = { (e.positionSec.toFloat() / e.durationSec).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
-        }
+        if (e.durationSec > 0 && e.positionSec > 0) LinearProgressIndicator(
+            progress = { (e.positionSec.toFloat() / e.durationSec).coerceIn(0f, 1f) },
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth())
     }
 }
 
@@ -438,13 +472,13 @@ private fun EntryPoster(e: Entry, selecting: Boolean, selected: Boolean, onClick
 @Composable
 private fun EntryRow(e: Entry, selecting: Boolean, selected: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card)
+    Row(Modifier.fillMaxWidth().height(112.dp).clip(RoundedCornerShape(14.dp)).background(Card)
         .border(if (focused) 3.dp else 0.dp, Accent, RoundedCornerShape(14.dp))
         .onFocusChanged { focused = it.isFocused }.focusable()
-        .combinedClickable(onClick = onClick, onLongClick = onLong).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Cover(e, e.title, Modifier.size(96.dp, 54.dp).clip(RoundedCornerShape(10.dp)))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
+        .combinedClickable(onClick = onClick, onLongClick = onLong), verticalAlignment = Alignment.CenterVertically) {
+        // Imagen grande, ocupando todo el alto de su cuadrante.
+        Cover(e, e.title, Modifier.width(168.dp).fillMaxHeight())
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 10.dp)) {
             Text((if (e.favorite) "★ " else "") + e.title, color = OnBg, fontWeight = FontWeight.Bold, maxLines = 2)
             Text(listOf(typeLabel(effectiveType(e)).dropLast(1), fmtDur(e.durationSec), fmtSize(e.size),
                 if (e.encrypted) "cifrado" else "en claro", e.groupTitle ?: "")
@@ -544,34 +578,61 @@ private fun ImageScreen(channel: Channel, entry: Entry, onBack: () -> Unit) {
 }
 
 @Composable
-private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, onBack: () -> Unit, onNext: () -> Unit) {
+private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boolean, onBack: () -> Unit, onNext: () -> Unit) {
     val ctx = LocalContext.current; val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
+    var buffering by remember { mutableStateOf(true) }
     var ready by remember { mutableStateOf(Td.ready) }
+    // En TV/Fire TV siempre a pantalla completa en horizontal; en
+    // móvil con cabecera y botón ⛶ para pasar a pantalla completa.
+    var fullscreen by remember { mutableStateOf(tv) }
+    BackHandler { if (fullscreen && !tv) fullscreen = false else onBack() }
+    DisposableEffect(fullscreen) {
+        val act = ctx as? Activity
+        if (fullscreen) act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose { if (!tv) act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
     LaunchedEffect(entry.id) {
         if (!ready) { ready = withContext(Dispatchers.IO) { Td.ensure(ctx, 30_000) }
-            if (!ready) error = "Sin sesión de Telegram: inicia sesión en Ajustes para reproducir." }
+            if (!ready) { error = "Sin sesión de Telegram: inicia sesión en Ajustes para reproducir."; buffering = false } }
     }
     val player = remember(entry.id, ready) {
-        if (!ready) null else ExoPlayer.Builder(ctx).build().apply {
-            val factory = DataSource.Factory { EntryDataSource(channel.chatId, entry, Store.secret(ctx, "encryption_password")) }
-            val mime = entry.mimeType ?: when (entry.title.substringAfterLast('.', "").lowercase()) {
-                "mp4", "m4v" -> MimeTypes.VIDEO_MP4; "webm" -> MimeTypes.VIDEO_WEBM
-                "mkv" -> MimeTypes.VIDEO_MATROSKA; "mp3" -> MimeTypes.AUDIO_MPEG
-                "flac" -> MimeTypes.AUDIO_FLAC; "ogg", "opus" -> MimeTypes.AUDIO_OGG
-                "m4a", "aac" -> MimeTypes.AUDIO_AAC; "wav" -> MimeTypes.AUDIO_WAV
-                "ts", "m2ts" -> MimeTypes.VIDEO_MP2T; else -> null }
-            val item = MediaItem.Builder().setUri(Uri.parse("mediatel://${entry.id}"))
-                .apply { if (mime != null) setMimeType(mime) }.build()
-            setMediaSource(ProgressiveMediaSource.Factory(factory).createMediaSource(item)); prepare()
-            if (entry.positionSec > 5) seekTo(entry.positionSec * 1000)
-            playWhenReady = true
-            addListener(object : Player.Listener {
-                override fun onPlayerError(e: PlaybackException) {
-                    error = "No se pudo reproducir: ${e.message ?: e.errorCodeName}. " +
-                        "Prueba Descargar desde la pulsación larga, o revisa la contraseña de cifrado si está cifrado."
-                }
-            })
+        if (!ready) null else {
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15_000, 60_000, 1_500, 3_000).build()
+            ExoPlayer.Builder(ctx).setLoadControl(loadControl).build().apply {
+                val reader = EntryReader(channel.chatId, entry, Store.secret(ctx, "encryption_password"))
+                val factory = EntryDataSource.Factory(reader)
+                // Solo MIME de vídeo/audio conocidos: un
+                // application/octet-stream guardado en la ficha
+                // impediría que el extractor reconociera el archivo.
+                val known = entry.mimeType?.takeIf {
+                    it.startsWith("video/") || it.startsWith("audio/") }
+                val mime = known ?: when (entry.title.substringAfterLast('.', "").lowercase()) {
+                    "mp4", "m4v" -> MimeTypes.VIDEO_MP4; "webm" -> MimeTypes.VIDEO_WEBM
+                    "mkv" -> MimeTypes.VIDEO_MATROSKA; "mp3" -> MimeTypes.AUDIO_MPEG
+                    "flac" -> MimeTypes.AUDIO_FLAC; "ogg", "opus" -> MimeTypes.AUDIO_OGG
+                    "m4a", "aac" -> MimeTypes.AUDIO_AAC; "wav" -> MimeTypes.AUDIO_WAV
+                    "ts", "m2ts" -> MimeTypes.VIDEO_MP2T; else -> null }
+                val item = MediaItem.Builder().setUri(Uri.parse("mediatel://${entry.id}"))
+                    .apply { if (mime != null) setMimeType(mime) }.build()
+                setMediaSource(ProgressiveMediaSource.Factory(factory).createMediaSource(item)); prepare()
+                if (entry.positionSec > 5 &&
+                    (entry.durationSec <= 0 || entry.positionSec < entry.durationSec - 5))
+                    seekTo(entry.positionSec * 1000)
+                playWhenReady = true
+                addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(state: Int) {
+                        buffering = state == Player.STATE_BUFFERING
+                        if (state == Player.STATE_ENDED) onNext()
+                    }
+                    override fun onPlayerError(e: PlaybackException) {
+                        buffering = false
+                        error = "No se pudo reproducir: ${e.message ?: e.errorCodeName}. " +
+                            "Prueba Descargar desde la pulsación larga, o revisa la contraseña de cifrado si está cifrado."
+                    }
+                })
+            }
         }
     }
     DisposableEffect(entry.id, ready) {
@@ -586,17 +647,38 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, onBack: (
         }
     }
     Column(Modifier.fillMaxSize().background(Color.Black)) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!fullscreen) Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Pill("‹ Volver") { onBack() }; Spacer(Modifier.width(12.dp))
-            Text(entry.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
-            Pill("Siguiente") { onNext() }
+            Text(entry.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Pill("Siguiente") { onNext() }; Spacer(Modifier.width(8.dp))
+            TopIcon("⛶", "Pantalla completa") { fullscreen = true }
         }
         if (error.isNotEmpty()) Text(error, color = Color(0xFFFF8A80), modifier = Modifier.padding(12.dp))
-        if (effectiveType(entry) == "audio")
-            Cover(entry, entry.title, Modifier.fillMaxWidth().weight(1f), preferNormal = true)
-        if (player != null) AndroidView(factory = { PlayerView(it).apply { this.player = player; useController = true } },
-            modifier = Modifier.fillMaxWidth().then(if (effectiveType(entry) == "audio") Modifier.height(120.dp) else Modifier.weight(1f)))
-        else if (error.isEmpty()) Text("Conectando con Telegram…", color = Muted, modifier = Modifier.padding(12.dp))
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            if (effectiveType(entry) == "audio" && !fullscreen)
+                Cover(entry, entry.title, Modifier.fillMaxSize(), preferNormal = true)
+            if (player != null) AndroidView(
+                factory = { c -> PlayerView(c).apply {
+                    this.player = player; useController = true
+                    controllerShowTimeoutMs = if (tv) 4000 else 3000
+                    setShowNextButton(false); setShowPreviousButton(false)
+                    if (tv) requestFocus()
+                } },
+                modifier = Modifier.fillMaxSize())
+            else if (error.isEmpty()) Text("Conectando con Telegram…", color = Muted,
+                modifier = Modifier.align(Alignment.Center))
+            if (buffering && error.isEmpty()) Column(
+                Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = Accent)
+                Spacer(Modifier.height(10.dp))
+                Text("Cargando desde Telegram…", color = Color.White)
+            }
+            if (fullscreen && !tv) Box(Modifier.align(Alignment.TopEnd).padding(10.dp)) {
+                TopIcon("✕", "Salir de pantalla completa") { fullscreen = false }
+            }
+        }
     }
 }
 

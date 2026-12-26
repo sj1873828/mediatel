@@ -8,6 +8,25 @@ de ytdltel.
 
 Autor: Ángel
 
+## Versión 1.0.3
+
+- **Reproductor arreglado**: se veía la duración pero no reproducía.
+  Cada lectura pedía la cabecera del trozo y derivaba la clave
+  PBKDF2 de 120.000 iteraciones otra vez, ahogando al reproductor.
+  Ahora usa el mismo lector por bloques de ytdltel: bloques de
+  1 MiB con caché, ventana de descarga de TDLib con adelanto, clave
+  derivada una sola vez por trozo y lector compartido entre
+  aperturas. Play/pausa, seek y continuar viendo; indicador de
+  carga y error visible. En **Android TV/Fire TV pantalla completa
+  en horizontal** directamente; en **móvil** con cabecera y botón
+  **⛶** de pantalla completa.
+- **Cuatro modos de vista** en ⋮ → Vista: **Carátula** (carteles
+  grandes sin texto, únicamente la imagen, como wdmedia),
+  **Galería** tipo Fossify (cuadraditos solo con la imagen y el
+  texto abreviado dentro, aprovechando todo el ancho), **Lista**
+  (imagen de la izquierda grande, a todo el alto de su cuadrante)
+  y **Tarjeta** (como estaba).
+
 ## Versión 1.0.2
 
 - **Carátulas dentro del canal arregladas**: la galería solo miraba

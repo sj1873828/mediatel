@@ -59,7 +59,7 @@ object Td {
             val dir = File(c.filesDir, "tdlib").apply { mkdirs() }
             request(TdApi.SetTdlibParameters(false, dir.absolutePath, dir.absolutePath, ByteArray(0),
                 true, true, true, false, Store.secret(c, "api_id").toIntOrNull() ?: 0,
-                Store.secret(c, "api_hash"), "es", "Android", "", "1.0.2"))
+                Store.secret(c, "api_hash"), "es", "Android", "", "1.0.3"))
         } catch (e: Exception) { lastError = e.message ?: "$e"; authState = "error" }
     }
     fun request(f: TdApi.Function<*>): TdApi.Object {
@@ -148,6 +148,16 @@ object Td {
             progress?.invoke(cur.local?.downloadedSize ?: 0, total); done(cur)?.let { return it }
             if (cur.local?.isDownloadingActive != true && cur.local?.canBeDownloaded == true) request(TdApi.DownloadFile(fileId, 32, 0, 0, false)) }
         throw Exception("Descarga sin completar")
+    }
+    fun fileState(fileId: Int): TdApi.File = request(TdApi.GetFile(fileId)) as TdApi.File
+    // Apunta la ventana de descarga a [offset, offset+limit): TDLib
+    // mantiene una sola ventana contigua por archivo.
+    fun startDownloadRange(fileId: Int, offset: Long, limit: Long): TdApi.File =
+        request(TdApi.DownloadFile(fileId, 32, offset, limit, false)) as TdApi.File
+    fun readLocalRange(path: String, offset: Long, length: Int): ByteArray {
+        val out = ByteArray(length)
+        RandomAccessFile(path, "r").use { it.seek(offset); it.readFully(out) }
+        return out
     }
     fun fileRef(chatId: Long, messageId: Long): Pair<Int, Long> {
         val f = fileOf(message(chatId, messageId).content) ?: throw Exception("Sin archivo")

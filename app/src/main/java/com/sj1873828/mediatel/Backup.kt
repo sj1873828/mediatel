@@ -1,0 +1,409 @@
+package com.sj1873828.mediatel
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import javax.crypto.AEADBadTagException
+
+// Copia completa `.wdfotos` idéntica a la de ytdltel/wdFotos:
+// zip cifrado entero con WDF1 (AES-256-GCM + PBKDF2-HMAC-SHA256
+// 120.000 iteraciones, AAD "wdFotos-telegram-v1") con
+// meta.json {app:"wdFotos", kind:"full-backup", version:1,
+// appVersion, prefs:{k:{t,v}}, secure}, wdfotos_telegram.json
+// (histórico) y tdlib/** (sesión TDLib). Una copia de ytdltel o
+// wdFotos se importa aquí y una de mediatel se importa allí: al
+// importar se conservan además todas las claves originales
+// (prefs y secretos) para que exportar de vuelta no pierda nada.
+// Autor: Ángel
+object WdFotosBackup {
+
+    // secreto wdFotos -> secreto mediatel
+    private val secureMap = mapOf(
+        "telegram_bot_token" to "bot_token",
+        "telegram_api_id" to "api_id",
+        "telegram_api_hash" to "api_hash",
+        "telegram_phone" to "phone",
+        "encryption_password_secure" to "encryption_password"
+    )
+
+    private fun rawPrefs(context: Context) =
+        context.getSharedPreferences("pho_prefs", Context.MODE_PRIVATE)
+
+    fun exportBytes(context: Context, password: String): ByteArray {
+        val wasStarted = Td.started
+        if (wasStarted) Td.close()
+        try {
+            val zipBytes = ByteArrayOutputStream()
+            ZipOutputStream(zipBytes).use { zip ->
+                val meta = collectMeta(context).toString().toByteArray(Charsets.UTF_8)
+                zip.putNextEntry(ZipEntry("meta.json"))
+                zip.write(meta)
+                zip.closeEntry()
+
+                val history = JSONObject()
+                    .put("app", "wdFotos")
+                    .put("kind", "telegram-history")
+                    .put("version", 1)
+                    .put("entries", historyEntries(context))
+                    .toString().toByteArray(Charsets.UTF_8)
+                zip.putNextEntry(ZipEntry("wdfotos_telegram.json"))
+                zip.write(history)
+                zip.closeEntry()
+
+                val tdlibDir = File(context.filesDir, "tdlib")
+                if (tdlibDir.exists()) {
+                    tdlibDir.walkTopDown().filter { it.isFile }.forEach { file ->
+                        val rel = file.relativeTo(tdlibDir).path
+                        zip.putNextEntry(ZipEntry("tdlib/$rel"))
+                        file.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                }
+            }
+            return Crypto.encrypt1(zipBytes.toByteArray(), password)
+        } finally {
+            if (wasStarted && Store.secret(context, "api_id").isNotEmpty()) Td.start(context)
+        }
+    }
+
+    private fun collectMeta(context: Context): JSONObject {
+        val prefMap = JSONObject()
+        fun putPref(key: String, value: Any) {
+            val item = JSONObject()
+            when (value) {
+                is String -> item.put("t", "s").put("v", value)
+                is Boolean -> item.put("t", "b").put("v", value)
+                is Int -> item.put("t", "i").put("v", value)
+                is Long -> item.put("t", "i").put("v", value)
+                is Float -> item.put("t", "d").put("v", value.toDouble())
+                is Set<*> -> item.put("t", "l")
+                    .put("v", JSONArray(value.map { it.toString() }))
+                else -> return
+            }
+            prefMap.put(key, item)
+        }
+        // Claves originales de wdFotos importadas antes, tal cual.
+        for ((key, value) in rawPrefs(context).all) {
+            if (value != null) putPref(key, value)
+        }
+        // Estado actual de mediatel, en claves de wdFotos.
+        val first = Store.channels(context).firstOrNull()
+        putPref("wd_telegram_target_chat_id", first?.chatId?.toString() ?: "")
+        putPref("wd_telegram_target_chat_title", first?.title ?: "")
+        putPref("wd_telegram_topic_id", Store.get(context, "topic_id"))
+        putPref("wd_telegram_encrypt", Store.getBool(context, "encrypt", true))
+        putPref("wd_device_id", Store.get(context, "device_id"))
+        // Ajustes propios de mediatel (las demás apps los conservan
+        // como claves originales al reexportar).
+        putPref("mediatel_channels", JSONArray().apply {
+            Store.channels(context).forEach {
+                put(JSONObject().put("chatId", it.chatId).put("title", it.title))
+            }
+        }.toString())
+        putPref("mediatel_chunk_mb", Store.getInt(context, "chunk_mb", 1))
+        putPref("mediatel_capture_sec", Store.getInt(context, "capture_sec", 30))
+        putPref("mediatel_webdav_url", Store.get(context, "webdav_url"))
+        putPref("mediatel_webdav_user", Store.get(context, "webdav_user"))
+
+        val secure = JSONObject()
+        // Secretos originales conservados de una importación anterior.
+        for (key in Store.rawSecretKeys(context)) {
+            val value = Store.secret(context, "raw_$key")
+            if (value.isNotEmpty()) secure.put(key, value)
+        }
+        for ((phoKey, storeKey) in secureMap) {
+            val value = Store.secret(context, storeKey)
+            if (value.isNotEmpty()) secure.put(phoKey, value)
+        }
+        val webdavPass = Store.secret(context, "webdav_password")
+        if (webdavPass.isNotEmpty()) secure.put("mediatel_webdav_password", webdavPass)
+        val botChat = Store.get(context, "bot_chat_id")
+        if (botChat.isNotEmpty()) secure.put("telegram_chat_id", botChat)
+
+        return JSONObject()
+            .put("app", "wdFotos")
+            .put("kind", "full-backup")
+            .put("version", 1)
+            .put("appVersion", "mediatel-1.0.1")
+            .put("prefs", prefMap)
+            .put("secure", secure)
+    }
+
+    // Histórico en el formato de ytdltel/wdFotos, desde los
+    // catálogos locales de cada canal.
+    private fun historyEntries(context: Context): JSONArray {
+        val out = JSONArray()
+        for (channel in Store.channels(context)) {
+            for (e in Store.loadCatalog(context, channel.chatId).entries) {
+                out.put(JSONObject()
+                    .put("key", e.id)
+                    .put("localId", e.id)
+                    .put("name", e.title)
+                    .put("date", e.uploadedAt)
+                    .put("uploadedAt", e.uploadedAt)
+                    .put("deviceId", Store.get(context, "device_id"))
+                    .put("deviceName", "mediatel")
+                    .put("encrypted", e.encrypted)
+                    .put("topicId", JSONObject.NULL)
+                    .put("size", e.size)
+                    .put("mimeType", e.mimeType ?: JSONObject.NULL)
+                    .put("originalMessageId", if (e.originalMessageId != 0L) e.originalMessageId else JSONObject.NULL)
+                    .put("originalFileId", JSONObject.NULL)
+                    .put("originalFileUniqueId", JSONObject.NULL)
+                    .put("previewMessageId", if (e.previewMessageId != 0L) e.previewMessageId else JSONObject.NULL)
+                    .put("previewFileId", JSONObject.NULL)
+                    .put("remoteName", e.parts.firstOrNull()?.remoteName ?: JSONObject.NULL)
+                    .put("chatId", channel.chatId)
+                    .put("chatTitle", channel.title)
+                    .put("thumbFile", JSONObject.NULL)
+                    .put("viaClient", e.viaClient)
+                    .put("tags", e.tags.joinToString(","))
+                    .put("userText", e.userText)
+                    .put("format", e.format ?: JSONObject.NULL)
+                    .put("streaming", e.streaming)
+                    .put("parts", JSONArray().apply { e.parts.forEach { put(it.json()) } })
+                    .put("partSizeMb", e.chunkMb)
+                    .put("artist", e.artist ?: JSONObject.NULL)
+                    .put("durationSec", e.durationSec)
+                    .put("favorite", e.favorite)
+                    .put("positionSec", e.positionSec)
+                    .put("playlists", JSONArray(e.playlists))
+                    .put("groupId", e.groupId ?: JSONObject.NULL)
+                    .put("groupTitle", e.groupTitle ?: JSONObject.NULL))
+            }
+        }
+        return out
+    }
+
+    data class ImportResult(val channels: Int, val entries: Int, val hasSession: Boolean)
+
+    // Descifra y valida primero: si la contraseña no es o el
+    // archivo no es una copia .wdfotos, no se toca nada de la
+    // instalación actual.
+    fun importBytes(context: Context, data: ByteArray, password: String): ImportResult {
+        if (!Crypto.isWdf1(data)) {
+            throw Exception("El archivo no es una copia cifrada .wdfotos (falta la cabecera WDF1)")
+        }
+        val zip = try {
+            Crypto.decrypt1(data, password)
+        } catch (e: AEADBadTagException) {
+            throw Exception("Contraseña de la copia incorrecta: no se ha importado nada")
+        }
+        var meta: JSONObject? = null
+        var history: ByteArray? = null
+        val tdlibFiles = LinkedHashMap<String, ByteArray>()
+        try {
+            ZipInputStream(ByteArrayInputStream(zip)).use { input ->
+                var entry = input.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val bytes = input.readBytes()
+                        when {
+                            entry.name == "meta.json" ->
+                                meta = JSONObject(String(bytes, Charsets.UTF_8))
+                            entry.name == "wdfotos_telegram.json" -> history = bytes
+                            entry.name.startsWith("tdlib/") ->
+                                tdlibFiles[entry.name.substring(6)] = bytes
+                        }
+                    }
+                    entry = input.nextEntry
+                }
+            }
+        } catch (e: Exception) {
+            throw Exception("Copia dañada o no reconocida: ${e.message}")
+        }
+        val metaJson = meta ?: throw Exception("Copia no reconocida: falta meta.json")
+        val app = metaJson.optString("app")
+        if (app != "wdFotos" && app != "mediatel") {
+            throw Exception("Copia no reconocida: no es de wdFotos/ytdltel/mediatel")
+        }
+
+        Td.close()
+        try {
+            if (tdlibFiles.isNotEmpty()) {
+                val tdlibDir = File(context.filesDir, "tdlib")
+                tdlibDir.deleteRecursively()
+                tdlibDir.mkdirs()
+                val base = tdlibDir.canonicalPath
+                for ((rel, bytes) in tdlibFiles) {
+                    val target = File(tdlibDir, rel)
+                    if (!target.canonicalPath.startsWith(base)) continue
+                    target.parentFile?.mkdirs()
+                    target.writeBytes(bytes)
+                }
+            }
+            applyMeta(context, metaJson)
+            val entries = if (history != null) applyHistory(context, history) else 0
+            return ImportResult(Store.channels(context).size, entries, tdlibFiles.isNotEmpty())
+        } finally {
+            if (Store.secret(context, "api_id").isNotEmpty()) Td.start(context)
+        }
+    }
+
+    private fun applyMeta(context: Context, meta: JSONObject) {
+        val prefMap = meta.optJSONObject("prefs")
+        val raw = rawPrefs(context).edit()
+        var targetId = 0L
+        var targetTitle = ""
+        var savedChannels: List<Channel>? = null
+        if (prefMap != null) {
+            for (key in prefMap.keys()) {
+                val item = prefMap.optJSONObject(key) ?: continue
+                val value = item.opt("v")
+                // Todas las claves originales quedan guardadas tal cual.
+                when (item.optString("t")) {
+                    "s" -> raw.putString(key, value?.toString() ?: "")
+                    "b" -> raw.putBoolean(key, value == true)
+                    "i" -> raw.putInt(key, (value as? Number)?.toInt() ?: 0)
+                    "d" -> raw.putFloat(key, (value as? Number)?.toFloat() ?: 0f)
+                    "l" -> {
+                        val arr = value as? JSONArray
+                        val set = HashSet<String>()
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) set.add(arr.optString(i))
+                        }
+                        raw.putStringSet(key, set)
+                    }
+                }
+                // Y las conocidas se aplican a mediatel.
+                when (key) {
+                    "wd_telegram_target_chat_id" ->
+                        targetId = value?.toString()?.toLongOrNull() ?: 0L
+                    "wd_telegram_target_chat_title" ->
+                        targetTitle = value?.toString() ?: ""
+                    "wd_telegram_topic_id" ->
+                        Store.put(context, "topic_id", value?.toString() ?: "")
+                    "wd_telegram_encrypt" ->
+                        Store.putBool(context, "encrypt", value != false)
+                    "wd_device_id" ->
+                        Store.put(context, "device_id", value?.toString() ?: "")
+                    "mediatel_channels" -> {
+                        val text = value?.toString() ?: ""
+                        if (text.isNotEmpty()) {
+                            val a = JSONArray(text)
+                            val list = mutableListOf<Channel>()
+                            for (i in 0 until a.length()) {
+                                val o = a.getJSONObject(i)
+                                list.add(Channel(o.getLong("chatId"), o.optString("title")))
+                            }
+                            if (list.isNotEmpty()) savedChannels = list
+                        }
+                    }
+                    "mediatel_chunk_mb" ->
+                        Store.putInt(context, "chunk_mb",
+                            ((value as? Number)?.toInt() ?: 1).coerceIn(1, 1900))
+                    "mediatel_capture_sec" ->
+                        Store.putInt(context, "capture_sec",
+                            ((value as? Number)?.toInt() ?: 30).coerceIn(0, 3600))
+                    "mediatel_webdav_url" ->
+                        Store.put(context, "webdav_url", value?.toString() ?: "")
+                    "mediatel_webdav_user" ->
+                        Store.put(context, "webdav_user", value?.toString() ?: "")
+                }
+            }
+        }
+        raw.apply()
+        // Canales: los guardados de mediatel si vienen; si no, el
+        // canal destino de ytdltel/wdFotos como primero, sin perder
+        // los demás canales que ya hubiera en mediatel.
+        val current = Store.channels(context)
+        val merged = when {
+            savedChannels != null -> savedChannels!!
+            targetId != 0L -> {
+                val head = Channel(targetId, targetTitle.ifEmpty { "Canal" })
+                listOf(head) + current.filter { it.chatId != targetId }
+            }
+            else -> current
+        }
+        if (merged.isNotEmpty()) Store.saveChannels(context, merged)
+
+        val secure = meta.optJSONObject("secure")
+        if (secure != null) {
+            val rawKeys = mutableListOf<String>()
+            for (key in secure.keys()) {
+                val value = secure.optString(key)
+                if (value.isEmpty()) continue
+                // Todo secreto original se conserva para reexportar.
+                Store.putSecret(context, "raw_$key", value)
+                rawKeys.add(key)
+                when {
+                    key == "telegram_chat_id" -> Store.put(context, "bot_chat_id", value)
+                    key == "mediatel_webdav_password" ->
+                        Store.putSecret(context, "webdav_password", value)
+                    secureMap.containsKey(key) ->
+                        Store.putSecret(context, secureMap[key]!!, value)
+                    key == "encryption_password" ->
+                        Store.putSecret(context, "encryption_password", value)
+                }
+            }
+            Store.saveRawSecretKeys(context, rawKeys)
+        }
+    }
+
+    // Histórico de ytdltel/wdFotos -> catálogo local de su canal,
+    // fusionado por id sin duplicar.
+    private fun applyHistory(context: Context, history: ByteArray): Int {
+        val root = JSONObject(String(history, Charsets.UTF_8))
+        val array = root.optJSONArray("entries") ?: return 0
+        var count = 0
+        val byChat = HashMap<Long, Catalog>()
+        for (i in 0 until array.length()) {
+            val o = array.optJSONObject(i) ?: continue
+            val chatId = if (o.isNull("chatId")) 0L else o.optLong("chatId")
+            if (chatId == 0L) continue
+            val entry = Entry(
+                id = o.optString("key").ifEmpty { o.optString("localId") }
+                    .ifEmpty { "hist-${o.optLong("originalMessageId")}" },
+                title = o.optString("name").ifEmpty { o.optString("title") },
+                artist = if (o.isNull("artist")) null else o.optString("artist").ifEmpty { null },
+                type = Service.typeOf(o.optString("name"), if (o.isNull("mimeType")) null else o.optString("mimeType")),
+                durationSec = if (o.isNull("durationSec")) 0 else o.optLong("durationSec"),
+                size = o.optLong("size"),
+                uploadedAt = o.optString("uploadedAt").ifEmpty { o.optString("date") },
+                encrypted = o.optBoolean("encrypted"),
+                chunkMb = if (o.isNull("partSizeMb")) 1 else o.optInt("partSizeMb", 1),
+                mimeType = if (o.isNull("mimeType")) null else o.optString("mimeType").ifEmpty { null },
+                chatId = chatId,
+                viaClient = if (o.isNull("viaClient")) true else o.optBoolean("viaClient", true),
+                format = if (o.isNull("format")) null else o.optString("format").ifEmpty { null },
+                streaming = o.optBoolean("streaming"),
+                originalMessageId = if (o.isNull("originalMessageId")) 0 else o.optLong("originalMessageId"),
+                previewMessageId = if (o.isNull("previewMessageId")) 0 else o.optLong("previewMessageId"),
+                tags = o.optString("tags").split(",").map { it.trim() }
+                    .filter { it.isNotEmpty() }.toMutableList(),
+                userText = o.optString("userText"),
+                favorite = o.optBoolean("favorite"),
+                positionSec = o.optLong("positionSec"),
+                groupId = if (o.isNull("groupId")) null else o.optString("groupId").ifEmpty { null },
+                groupTitle = if (o.isNull("groupTitle")) null else o.optString("groupTitle").ifEmpty { null }
+            )
+            val parts = o.optJSONArray("parts")
+            if (parts != null) for (j in 0 until parts.length()) {
+                entry.parts.add(Part.from(parts.getJSONObject(j)))
+            }
+            val playlists = o.optJSONArray("playlists")
+            if (playlists != null) for (j in 0 until playlists.length()) {
+                entry.playlists.add(playlists.optString(j))
+            }
+            val catalog = byChat.getOrPut(chatId) { Store.loadCatalog(context, chatId) }
+            val existing = catalog.entries.indexOfFirst { it.id == entry.id }
+            if (existing >= 0) {
+                // No pisar portadas que mediatel ya tenga en local.
+                entry.coverSmall = catalog.entries[existing].coverSmall
+                entry.coverNormal = catalog.entries[existing].coverNormal
+                catalog.entries[existing] = entry
+            } else {
+                catalog.entries.add(entry)
+            }
+            count++
+        }
+        for ((chatId, catalog) in byChat) Store.saveCatalog(context, chatId, catalog)
+        return count
+    }
+}

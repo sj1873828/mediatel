@@ -53,7 +53,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.0 — Autor: Ángel
+// mediatel 1.0.1 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -215,9 +215,8 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
             Text(channel.title, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = OnBg, maxLines = 1)
         }
         Spacer(Modifier.height(10.dp))
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-            placeholder = { Text("Buscar por nombre, etiquetas o texto") },
-            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = OnBg, unfocusedTextColor = OnBg))
+        RoundedField(query, { query = it }, Modifier.fillMaxWidth(),
+            placeholder = { Text("Buscar por nombre, etiquetas o texto") })
         Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pill("Ordenar: $sort") { sort = when (sort) { "fecha" -> "título"; "título" -> "duración"; "duración" -> "tamaño"; else -> "fecha" }; Store.put(ctx, "sort", sort) }
             Pill("★ Favoritos", favOnly) { favOnly = !favOnly }
@@ -352,12 +351,12 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
     var rename by remember { mutableStateOf(false) }; var newTitle by remember { mutableStateOf(e.title) }
     var tags by remember { mutableStateOf(false) }; var tagText by remember { mutableStateOf(e.tags.joinToString(", ")) }
     if (rename) { AlertDialog(onDismissRequest = { rename = false }, title = { Text("Cambiar título") },
-        text = { OutlinedTextField(newTitle, { newTitle = it }, singleLine = true) },
+        text = { RoundedField(newTitle, { newTitle = it }) },
         confirmButton = { TextButton(onClick = { rename = false; e.title = newTitle
             run("Guardando título…") { Service.pushCatalog(ctx, channel.chatId, cat); "Título cambiado" }; onClose() }) { Text("Guardar") } },
         dismissButton = { TextButton(onClick = { rename = false }) { Text("Cancelar") } }); return }
     if (tags) { AlertDialog(onDismissRequest = { tags = false }, title = { Text("Etiquetas y texto") },
-        text = { OutlinedTextField(tagText, { tagText = it }, placeholder = { Text("etiqueta1, etiqueta2") }) },
+        text = { RoundedField(tagText, { tagText = it }, placeholder = { Text("etiqueta1, etiqueta2") }) },
         confirmButton = { TextButton(onClick = { tags = false
             e.tags = tagText.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
             run("Guardando etiquetas…") { Service.pushCatalog(ctx, channel.chatId, cat); "Etiquetas guardadas" }; onClose() }) { Text("Guardar") } },
@@ -446,7 +445,6 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     var webdavUrl by remember { mutableStateOf(Store.get(ctx, "webdav_url")) }
     var webdavUser by remember { mutableStateOf(Store.get(ctx, "webdav_user")) }
     var webdavPass by remember { mutableStateOf(Store.secret(ctx, "webdav_password")) }
-    var backupPass by remember { mutableStateOf("") }
     var channels by remember { mutableStateOf(Store.channels(ctx)) }
     var chatChoices by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var authTick by remember { mutableStateOf(0) }
@@ -463,17 +461,56 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Store.put(ctx, "webdav_url", webdavUrl.trim()); Store.put(ctx, "webdav_user", webdavUser.trim())
         Store.putSecret(ctx, "webdav_password", webdavPass)
     }
+    // Igual que ytdltel/wdFotos: primero se elige el archivo y
+    // después se pide la contraseña de la copia en un diálogo.
+    var pendingExport by remember { mutableStateOf<Uri?>(null) }
+    var pendingImport by remember { mutableStateOf<Uri?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        if (uri != null) run("Exportando copia cifrada…") { saveAll()
-            val bytes = Service.exportBackup(ctx, backupPass.ifEmpty { encPass })
-            ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }; "Copia .wdfotos exportada" } }
+        if (uri != null) pendingExport = uri }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) run("Importando copia cifrada…") {
-            val bytes = ctx.contentResolver.openInputStream(uri)?.readBytes() ?: throw Exception("No se pudo leer")
-            Service.importBackup(ctx, bytes, backupPass.ifEmpty { encPass })
-            scope.launch { channels = Store.channels(ctx); apiId = Store.secret(ctx, "api_id"); apiHash = Store.secret(ctx, "api_hash")
-                phone = Store.secret(ctx, "phone"); encPass = Store.secret(ctx, "encryption_password") }
-            "Copia importada: sesión y ajustes de Telegram restaurados" } }
+        if (uri != null) pendingImport = uri }
+    fun refreshFromStore() {
+        channels = Store.channels(ctx); apiId = Store.secret(ctx, "api_id"); apiHash = Store.secret(ctx, "api_hash")
+        phone = Store.secret(ctx, "phone"); botToken = Store.secret(ctx, "bot_token")
+        encPass = Store.secret(ctx, "encryption_password"); encrypt = Store.getBool(ctx, "encrypt", true)
+        chunkMb = Store.getInt(ctx, "chunk_mb", 1).toString(); captureSec = Store.getInt(ctx, "capture_sec", 30).toString()
+        webdavUrl = Store.get(ctx, "webdav_url"); webdavUser = Store.get(ctx, "webdav_user")
+        webdavPass = Store.secret(ctx, "webdav_password")
+    }
+    if (pendingExport != null || pendingImport != null) {
+        val importing = pendingImport != null
+        var pass by remember(pendingExport, pendingImport) { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { pendingExport = null; pendingImport = null },
+            title = { Text("Copia .wdfotos") },
+            text = { Column {
+                Text(if (importing) "Contraseña de la copia que vas a importar (la misma con la que se exportó en ytdltel/wdFotos)."
+                     else "Contraseña para cifrar la copia. La necesitarás para importarla en ytdltel, wdFotos o mediatel.", color = Muted)
+                RoundedField(pass, { pass = it }, Modifier.fillMaxWidth().padding(top = 10.dp),
+                    label = { Text("Contraseña de la copia .wdfotos") }, password = true)
+            } },
+            confirmButton = { TextButton(onClick = {
+                val uri = pendingImport ?: pendingExport!!; pendingExport = null; pendingImport = null
+                if (importing) run("Importando copia cifrada…") {
+                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw Exception("No se pudo leer el archivo")
+                    val result = try { WdFotosBackup.importBytes(ctx, bytes, pass) }
+                        catch (e: Exception) {
+                            // Si la dejó vacía y la copia usa la de cifrado, se prueba esa.
+                            if (pass.isEmpty() && encPass.isNotEmpty()) WdFotosBackup.importBytes(ctx, bytes, encPass) else throw e }
+                    val ready = Td.ensure(ctx, 30_000)
+                    scope.launch { refreshFromStore() }
+                    "Copia importada: ${result.channels} canal(es), ${result.entries} ficha(s) del histórico" +
+                        if (ready) " y sesión de Telegram activa, sin pedir código."
+                        else " · Estado de sesión: ${Td.authState}" +
+                            if (Td.lastError.isNotEmpty()) " (${Td.lastError})" else ""
+                } else run("Exportando copia cifrada…") { saveAll()
+                    val bytes = WdFotosBackup.exportBytes(ctx, pass.ifEmpty { encPass })
+                    ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: throw Exception("No se pudo escribir el archivo")
+                    "Copia .wdfotos exportada: se puede importar en ytdltel, wdFotos y mediatel" }
+            }) { Text("Continuar") } },
+            dismissButton = { TextButton(onClick = { pendingExport = null; pendingImport = null }) { Text("Cancelar") } })
+    }
 
     Column(Modifier.fillMaxSize().padding(if (tv) 34.dp else 16.dp).verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = Alignment.CenterVertically) { Pill("‹ Volver") { saveAll(); onBack() }
@@ -538,21 +575,43 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             "wdcat restaurado: ${cat.entries.size} fichas" } }
         Spacer(Modifier.height(16.dp))
         Text("Copia cifrada .wdfotos", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
-        Text("Compatible con ytdltel/wdFotos: sesión, canales y ajustes de Telegram.", color = Muted)
-        Field("Contraseña de la copia (vacía = la de cifrado)", backupPass, true) { backupPass = it }
+        Text("Compatible con ytdltel/wdFotos: sesión, canales y ajustes de Telegram. Al importar o exportar se pedirá la contraseña de la copia.", color = Muted)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill("Exportar copia") { exportLauncher.launch("mediatel.wdfotos") }
+            Pill("Exportar copia") { exportLauncher.launch("copia.wdfotos") }
             Pill("Importar copia") { importLauncher.launch(arrayOf("*/*")) }
         }
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.0 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.1 · Sin telemetría · Autor: Ángel", color = Muted)
     }
+}
+// Campo de texto con esquinas redondeadas en toda la app (buscador,
+// ajustes, contraseñas y diálogos), contraste y foco visible en TV.
+@Composable
+private fun RoundedField(value: String, onChange: (String) -> Unit,
+                         modifier: Modifier = Modifier,
+                         label: @Composable (() -> Unit)? = null,
+                         placeholder: @Composable (() -> Unit)? = null,
+                         password: Boolean = false) {
+    var focused by remember { mutableStateOf(false) }
+    OutlinedTextField(value, onChange,
+        modifier.onFocusChanged { focused = it.isFocused },
+        singleLine = true, label = label, placeholder = placeholder,
+        shape = RoundedCornerShape(18.dp),
+        visualTransformation = if (password) PasswordVisualTransformation()
+            else androidx.compose.ui.text.input.VisualTransformation.None,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = OnBg, unfocusedTextColor = OnBg,
+            focusedLabelColor = Accent, unfocusedLabelColor = Muted,
+            focusedPlaceholderColor = Muted, unfocusedPlaceholderColor = Muted,
+            focusedBorderColor = if (focused) Color.White else Accent,
+            unfocusedBorderColor = Muted,
+            focusedContainerColor = Card, unfocusedContainerColor = Card,
+            cursorColor = Accent))
 }
 @Composable
 private fun Field(label: String, value: String, password: Boolean = false, onChange: (String) -> Unit) {
-    OutlinedTextField(value, onChange, Modifier.fillMaxWidth().padding(vertical = 6.dp), singleLine = true,
-        label = { Text(label) }, visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
-        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = OnBg, unfocusedTextColor = OnBg))
+    RoundedField(value, onChange, Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        label = { Text(label) }, password = password)
 }

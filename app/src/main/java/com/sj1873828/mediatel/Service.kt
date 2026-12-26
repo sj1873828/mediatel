@@ -19,9 +19,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 // Servicio Telegram/wdcat compartido con ytdltel. Autor: Ángel
 object Service {
@@ -334,70 +331,5 @@ object Service {
             if (bmp != null) { e.coverSmall = coverB64(bmp, 320); e.coverNormal = coverB64(bmp, 720); return true }
         }
         return false
-    }
-
-    // Copia .wdfotos: zip cifrado WDF1 con meta.json + sesión TDLib.
-    fun exportBackup(ctx: Context, password: String): ByteArray {
-        val was = Td.started; if (was) Td.close()
-        try {
-            val zipOut = ByteArrayOutputStream()
-            ZipOutputStream(zipOut).use { zip ->
-                val prefs = JSONObject(); val secure = JSONObject()
-                fun pref(k: String, v: Any) { prefs.put(k, JSONObject().put("t", when (v) { is Boolean -> "b"; is Int, is Long -> "i"; else -> "s" }).put("v", v)) }
-                val first = Store.channels(ctx).firstOrNull()
-                pref("wd_telegram_target_chat_id", first?.chatId?.toString() ?: "")
-                pref("wd_telegram_target_chat_title", first?.title ?: "")
-                pref("wd_telegram_encrypt", Store.getBool(ctx, "encrypt", true))
-                pref("mediatel_channels", JSONArray().apply { Store.channels(ctx).forEach { put(JSONObject().put("chatId", it.chatId).put("title", it.title)) } }.toString())
-                pref("mediatel_chunk_mb", Store.getInt(ctx, "chunk_mb", 1))
-                pref("mediatel_capture_sec", Store.getInt(ctx, "capture_sec", 30))
-                for ((k, storeKey) in mapOf("telegram_bot_token" to "bot_token", "telegram_api_id" to "api_id",
-                    "telegram_api_hash" to "api_hash", "telegram_phone" to "phone", "encryption_password_secure" to "encryption_password")) {
-                    val v = Store.secret(ctx, storeKey); if (v.isNotEmpty()) secure.put(k, v) }
-                val meta = JSONObject().put("app", "mediatel").put("kind", "backup").put("version", 1)
-                    .put("appVersion", "1.0.0").put("prefs", prefs).put("secure", secure)
-                zip.putNextEntry(ZipEntry("meta.json")); zip.write(meta.toString().toByteArray()); zip.closeEntry()
-                val dir = File(ctx.filesDir, "tdlib")
-                if (dir.exists()) dir.walkTopDown().filter { it.isFile }.forEach { f ->
-                    zip.putNextEntry(ZipEntry("tdlib/" + f.relativeTo(dir).path)); f.inputStream().use { it.copyTo(zip) }; zip.closeEntry() }
-            }
-            return Crypto.encrypt1(zipOut.toByteArray(), password)
-        } finally { if (was) Td.start(ctx) }
-    }
-    fun importBackup(ctx: Context, data: ByteArray, password: String) {
-        val zipBytes = Crypto.decrypt1(data, password)
-        Td.close()
-        ZipInputStream(zipBytes.inputStream()).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                val bytes = zip.readBytes()
-                when {
-                    entry.name == "meta.json" -> {
-                        val meta = JSONObject(String(bytes, Charsets.UTF_8))
-                        val secure = meta.optJSONObject("secure")
-                        if (secure != null) for ((k, storeKey) in mapOf("telegram_bot_token" to "bot_token", "telegram_api_id" to "api_id",
-                            "telegram_api_hash" to "api_hash", "telegram_phone" to "phone", "encryption_password_secure" to "encryption_password")) {
-                            val v = secure.optString(k); if (v.isNotEmpty()) Store.putSecret(ctx, storeKey, v) }
-                        val prefs = meta.optJSONObject("prefs")
-                        if (prefs != null) {
-                            prefs.optJSONObject("wd_telegram_encrypt")?.let { Store.putBool(ctx, "encrypt", it.optBoolean("v", true)) }
-                            prefs.optJSONObject("mediatel_chunk_mb")?.let { Store.putInt(ctx, "chunk_mb", it.optInt("v", 1)) }
-                            prefs.optJSONObject("mediatel_capture_sec")?.let { Store.putInt(ctx, "capture_sec", it.optInt("v", 30)) }
-                            val chans = prefs.optJSONObject("mediatel_channels")?.optString("v")
-                            if (!chans.isNullOrEmpty()) { val a = JSONArray(chans); val list = mutableListOf<Channel>()
-                                for (i in 0 until a.length()) { val o = a.getJSONObject(i); list.add(Channel(o.getLong("chatId"), o.optString("title"))) }
-                                if (list.isNotEmpty()) Store.saveChannels(ctx, list) }
-                            else { val id = prefs.optJSONObject("wd_telegram_target_chat_id")?.optString("v")?.toLongOrNull()
-                                val title = prefs.optJSONObject("wd_telegram_target_chat_title")?.optString("v") ?: "Canal"
-                                if (id != null && id != 0L) Store.saveChannels(ctx, listOf(Channel(id, title))) }
-                        }
-                    }
-                    entry.name.startsWith("tdlib/") && !entry.isDirectory -> {
-                        val dest = File(ctx.filesDir, entry.name); dest.parentFile?.mkdirs(); dest.writeBytes(bytes) }
-                }
-                entry = zip.nextEntry
-            }
-        }
-        Td.start(ctx)
     }
 }

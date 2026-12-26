@@ -8,6 +8,27 @@ de ytdltel.
 
 Autor: Ángel
 
+## Versión 1.0.1
+
+- **Copia `.wdfotos` de verdad compatible en ambos sentidos** con
+  ytdltel/wdFotos: mismo contenedor (zip cifrado WDF1 con
+  `meta.json` `app:"wdFotos"`, `kind:"full-backup"`,
+  `wdfotos_telegram.json` y `tdlib/**`), mismas claves y conservación
+  de todas las claves originales al importar para reexportar sin
+  perder nada. En 1.0.0 la exportación se marcaba como
+  `app:"mediatel"` y ytdltel/wdFotos la rechazaban, y la contraseña
+  había que escribirla antes en un campo (vacío = contraseña de
+  cifrado, vacía en una instalación nueva): ahora, igual que en
+  ytdltel, primero se elige el archivo y después se pide la
+  contraseña en un diálogo. Contraseña incorrecta o archivo no
+  válido dan error claro en español sin tocar los ajustes actuales;
+  tras importar se restaura la sesión TDLib (sin pedir código si la
+  copia la trae), los canales y los ajustes, y se muestra el estado
+  de la sesión.
+- **Campos de texto con esquinas redondeadas** en toda la app
+  (buscador, ajustes, contraseñas y diálogos), con contraste y foco
+  visible en Android TV/Fire TV.
+
 ## Versión 1.0.0
 
 - **Inicio de canales**: cada canal guardado es una tarjeta con la
@@ -76,7 +97,7 @@ credenciales en el Android Keystore.
 
 GitHub Actions (`.github/workflows/android-apk.yml`) compila la APK
 release, la sube como artefacto y la publica en la Release
-`apk-latest` como `mediatel-1.0.0.apk`. Firma temporal de depuración:
+`apk-latest` como `mediatel-<versión>.apk`. Firma temporal de depuración:
 puede pedir desinstalar una versión anterior firmada con otra clave.
 
 Autor: Ángel

@@ -109,6 +109,12 @@ object Store {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, key())
         put(c, "sec_$k", Base64.encodeToString(cipher.iv + cipher.doFinal(v.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP))
     }
+    // Claves de secretos originales de una copia .wdfotos importada,
+    // conservadas cifradas como raw_<clave> para reexportar igual.
+    fun rawSecretKeys(c: Context): List<String> =
+        get(c, "raw_secret_keys").split("\n").filter { it.isNotEmpty() }
+    fun saveRawSecretKeys(c: Context, keys: List<String>) =
+        put(c, "raw_secret_keys", keys.joinToString("\n"))
     fun channels(c: Context): MutableList<Channel> {
         val out = mutableListOf<Channel>(); try { val a = JSONArray(get(c, "channels", "[]"))
             for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Channel(o.getLong("chatId"), o.optString("title"))) } } catch (e: Exception) { }

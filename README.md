@@ -10,6 +10,14 @@ Autor: Ángel
 
 ## Versión 1.0.4
 
+- **Pantalla completa inmersiva real**: el vídeo ocupa el 100 %
+  de la superficie en móvil y TV, sin barra de navegación
+  (multitarea, inicio, atrás) ni cortinilla de notificaciones
+  formando marco. Al tocar aparecen los controles del
+  reproductor; las barras del sistema solo salen un momento al
+  deslizar desde el borde y se ocultan solas. Al salir se
+  restauran las barras.
+
 - **Contraseña de cifrado por canal**: la general vale para todos
   los canales por igual, pero en la tarjeta de cada canal en
   Ajustes (junto al nombre y el tipo) se puede poner una

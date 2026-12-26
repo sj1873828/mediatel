@@ -14,6 +14,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -63,7 +66,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.3 — Autor: Ángel
+// mediatel 1.0.4 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -589,8 +592,31 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     BackHandler { if (fullscreen && !tv) fullscreen = false else onBack() }
     DisposableEffect(fullscreen) {
         val act = ctx as? Activity
-        if (fullscreen) act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose { if (!tv) act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        if (fullscreen) {
+            act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            // Inmersivo real: vídeo al 100 % de la superficie, sin
+            // barra de navegación ni cortinilla formando marco.
+            // Al tocar aparecen los controles del reproductor; las
+            // barras del sistema solo salen un momento al deslizar
+            // desde el borde y se vuelven a ocultar solas.
+            act?.window?.let { w ->
+                WindowCompat.setDecorFitsSystemWindows(w, false)
+                WindowCompat.getInsetsController(w, w.decorView).apply {
+                    hide(WindowInsetsCompat.Type.systemBars())
+                    systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
+            }
+        }
+        onDispose {
+            if (!tv) act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            // Al salir de pantalla completa, barras restauradas.
+            act?.window?.let { w ->
+                WindowCompat.setDecorFitsSystemWindows(w, true)
+                WindowCompat.getInsetsController(w, w.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
     }
     LaunchedEffect(entry.id) {
         if (!ready) { ready = withContext(Dispatchers.IO) { Td.ensure(ctx, 30_000) }

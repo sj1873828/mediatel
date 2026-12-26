@@ -8,6 +8,24 @@ de ytdltel.
 
 Autor: Ángel
 
+## Versión 1.0.4
+
+- **Contraseña de cifrado por canal**: la general vale para todos
+  los canales por igual, pero en la tarjeta de cada canal en
+  Ajustes (junto al nombre y el tipo) se puede poner una
+  contraseña particular; si está vacía usa la general y si tiene
+  valor manda la del canal, así cinco canales pueden tener cinco
+  contraseñas distintas. Se aplica a todo lo de ese canal:
+  descifrar su `wdcat.bin`, reproducir y descargar sus archivos
+  cifrados, subir cifrando con ella, completar portadas,
+  sincronizar y su copia wdcat en WebDAV. Guardada en el Android
+  Keystore como el resto; Ajustes dice «usa la contraseña
+  general» o «contraseña propia» sin mostrarla. En la copia
+  `.wdfotos` viajan como claves extra
+  `mediatel_channel_password_<chatId>` que ytdltel/wdFotos
+  ignoran al importar, sin romper la compatibilidad; la
+  contraseña que trae la copia sigue siendo la general.
+
 ## Versión 1.0.3
 
 - **Reproductor arreglado**: se veía la duración pero no reproducía.

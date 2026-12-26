@@ -601,7 +601,7 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(15_000, 60_000, 1_500, 3_000).build()
             ExoPlayer.Builder(ctx).setLoadControl(loadControl).build().apply {
-                val reader = EntryReader(channel.chatId, entry, Store.secret(ctx, "encryption_password"))
+                val reader = EntryReader(channel.chatId, entry, Store.effectivePassword(ctx, channel.chatId))
                 val factory = EntryDataSource.Factory(reader)
                 // Solo MIME de vídeo/audio conocidos: un
                 // application/octet-stream guardado en la ficha
@@ -774,8 +774,9 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         // Canales primero y claros: nombre editable y tipo por canal.
         Spacer(Modifier.height(10.dp))
         Text("Canales de la pantalla principal", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = OnBg)
-        Text("El primero es el canal por defecto. Puedes renombrar cada canal (se mostrará tu nombre) " +
-            "y elegir qué tipo de archivos contiene: al entrar se mostrará ese tipo.", color = Muted)
+        Text("El primero es el canal por defecto. Puedes renombrar cada canal (se mostrará tu nombre), " +
+            "elegir qué tipo de archivos contiene y ponerle una contraseña de cifrado propia: " +
+            "si la dejas vacía usará la general, y si pones una, esa será la de ese canal.", color = Muted)
         channels.forEachIndexed { i, ch ->
             var name by remember(ch.chatId) { mutableStateOf(ch.customName) }
             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(16.dp))
@@ -795,6 +796,14 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                             channels = Store.channels(ctx); status = "${ch.displayName}: se mostrarán ${typeLabel(t).lowercase()}" }
                     }
                 }
+                var chPass by remember(ch.chatId) { mutableStateOf(Store.channelPassword(ctx, ch.chatId)) }
+                RoundedField(chPass, { chPass = it; Store.putSecret(ctx, "channel_password_${ch.chatId}", it) },
+                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    label = { Text("Contraseña de cifrado de este canal") },
+                    placeholder = { Text("Vacío = usa la contraseña general") }, password = true)
+                Text(if (chPass.isEmpty()) "Este canal usa la contraseña general."
+                     else "Este canal usa su contraseña propia, distinta de la general.",
+                    color = Muted, modifier = Modifier.padding(top = 4.dp))
                 Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (i > 0) Pill("Hacer primero") { val l = channels.toMutableList(); l.removeAt(i); l.add(0, ch)
                         channels = l; Store.saveChannels(ctx, l) }
@@ -840,7 +849,8 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(16.dp))
         Text("Cifrado y subida", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
         Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(encrypt, { encrypt = it }); Text("Cifrar al subir (AES-256-GCM)", color = OnBg) }
-        Field("Contraseña de cifrado", encPass, true) { encPass = it }
+        Field("Contraseña de cifrado general", encPass, true) { encPass = it }
+        Text("La general vale para todos los canales sin contraseña propia. Cada canal puede tener la suya arriba, en su tarjeta.", color = Muted)
         Field("Tamaño de troceo (MB)", chunkMb) { chunkMb = it.filter { c -> c.isDigit() } }
         Text("Previsualización de vídeo", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
         Field("Segundo de captura", captureSec) { captureSec = it.filter { c -> c.isDigit() } }
@@ -861,7 +871,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.2 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.4 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

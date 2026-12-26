@@ -114,8 +114,17 @@ object WdFotosBackup {
         val secure = JSONObject()
         // Secretos originales conservados de una importación anterior.
         for (key in Store.rawSecretKeys(context)) {
+            // Las contraseñas por canal se exportan desde el estado
+            // actual (abajo), no desde una copia anterior.
+            if (key.startsWith("mediatel_channel_password_")) continue
             val value = Store.secret(context, "raw_$key")
             if (value.isNotEmpty()) secure.put(key, value)
+        }
+        // Contraseñas propias por canal, como claves extra que
+        // ytdltel/wdFotos ignoran al importar (compatibilidad intacta).
+        for (channel in Store.channels(context)) {
+            val value = Store.channelPassword(context, channel.chatId)
+            if (value.isNotEmpty()) secure.put("mediatel_channel_password_${channel.chatId}", value)
         }
         for ((phoKey, storeKey) in secureMap) {
             val value = Store.secret(context, storeKey)
@@ -130,7 +139,7 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.2")
+            .put("appVersion", "mediatel-1.0.4")
             .put("prefs", prefMap)
             .put("secure", secure)
     }
@@ -338,6 +347,9 @@ object WdFotosBackup {
                     key == "telegram_chat_id" -> Store.put(context, "bot_chat_id", value)
                     key == "mediatel_webdav_password" ->
                         Store.putSecret(context, "webdav_password", value)
+                    key.startsWith("mediatel_channel_password_") ->
+                        key.removePrefix("mediatel_channel_password_").toLongOrNull()?.let {
+                            Store.putSecret(context, "channel_password_$it", value) }
                     secureMap.containsKey(key) ->
                         Store.putSecret(context, secureMap[key]!!, value)
                     key == "encryption_password" ->

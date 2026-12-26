@@ -52,7 +52,7 @@ object Service {
     @Volatile var lastCatalogError = ""
     // Busca wdcat.bin en el historial y devuelve el de mayor revisión.
     fun fetchCatalog(ctx: Context, chatId: Long): Catalog? {
-        val password = Store.secret(ctx, "encryption_password")
+        val password = Store.effectivePassword(ctx, chatId)
         var best: Catalog? = null; var from = 0L; var scanned = 0; var found = 0
         lastCatalogError = ""
         while (scanned < 2000) {
@@ -68,8 +68,8 @@ object Service {
                             (cat.revision == best!!.revision && cat.updatedAt > best!!.updatedAt)) best = cat
                     } catch (e: Exception) {
                         lastCatalogError = if (password.isEmpty())
-                            "Hay wdcat.bin en el canal pero falta la contraseña de cifrado en Ajustes"
-                        else "No se pudo descifrar wdcat.bin: revisa la contraseña de cifrado (${e.message})"
+                            "Hay wdcat.bin en el canal pero falta la contraseña de cifrado (la propia del canal o la general) en Ajustes"
+                        else "No se pudo descifrar wdcat.bin: revisa la contraseña de este canal en Ajustes (${e.message})"
                     }
                 }
             }
@@ -107,7 +107,7 @@ object Service {
     // Sube wdcat.bin nuevo, borra versiones anteriores y copia a WebDAV si está configurado.
     fun pushCatalog(ctx: Context, chatId: Long, cat: Catalog) {
         cat.revision += 1; cat.updatedAt = nowIso()
-        val password = Store.secret(ctx, "encryption_password")
+        val password = Store.effectivePassword(ctx, chatId)
         val bytes = Crypto.wdcatEncode(cat.json(), password)
         val tmp = File(ctx.cacheDir, "wdcat.bin"); tmp.writeBytes(bytes)
         val oldIds = mutableListOf<Long>(); var from = 0L; var scanned = 0
@@ -139,7 +139,7 @@ object Service {
         val c = webdavConn(ctx, webdavName(ctx, chatId), "GET") ?: return null
         if (c.responseCode !in 200..299) return null
         val bytes = c.inputStream.readBytes(); c.disconnect()
-        val cat = Catalog.parse(Crypto.wdcatDecode(bytes, Store.secret(ctx, "encryption_password")))
+        val cat = Catalog.parse(Crypto.wdcatDecode(bytes, Store.effectivePassword(ctx, chatId)))
         Store.saveCatalog(ctx, chatId, cat); return cat
     }
 
@@ -191,8 +191,8 @@ object Service {
                progress: (String) -> Unit): Entry {
         val type = typeOf(displayName, mime)
         val encrypt = Store.getBool(ctx, "encrypt", true)
-        val password = Store.secret(ctx, "encryption_password")
-        require(!encrypt || password.isNotEmpty()) { "Falta la contraseña de cifrado en Ajustes" }
+        val password = Store.effectivePassword(ctx, chatId)
+        require(!encrypt || password.isNotEmpty()) { "Falta la contraseña de cifrado de este canal (propia o general) en Ajustes" }
         val chunkMb = Store.getInt(ctx, "chunk_mb", 1).coerceIn(1, 1900)
         val chunkBytes = chunkMb.toLong() * 1024 * 1024
         val captureSec = Store.getInt(ctx, "capture_sec", 30)
@@ -259,7 +259,7 @@ object Service {
     // Reconstruye el archivo completo en destino.
     fun downloadEntry(ctx: Context, chatId: Long, e: Entry, destDir: File, progress: (String) -> Unit): File {
         destDir.mkdirs(); val dest = File(destDir, e.title.replace(Regex("[/\\\\]"), "_"))
-        val password = Store.secret(ctx, "encryption_password")
+        val password = Store.effectivePassword(ctx, chatId)
         dest.outputStream().use { out ->
             if (e.parts.isEmpty()) {
                 val f = Td.downloadWhole(chatId, e.originalMessageId) { a, b -> progress("Descargando ${e.title}: $a/$b") }
@@ -345,7 +345,7 @@ object Service {
     // mensaje original/primer trozo o la propia foto. Sin descargar
     // el vídeo entero; sirve para completar la galería al abrir.
     fun fetchPreviewCheap(ctx: Context, chatId: Long, e: Entry): Boolean {
-        val password = Store.secret(ctx, "encryption_password")
+        val password = Store.effectivePassword(ctx, chatId)
         fun applyBmp(bmp: Bitmap?): Boolean {
             if (bmp == null) return false
             e.coverSmall = coverB64(bmp, 320); e.coverNormal = coverB64(bmp, 720); return true

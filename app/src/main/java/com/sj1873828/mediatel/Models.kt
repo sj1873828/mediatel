@@ -124,6 +124,12 @@ object Store {
     }
     fun saveChannels(c: Context, list: List<Channel>) =
         put(c, "channels", JSONArray().apply { list.forEach { put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter)) } }.toString())
+    // Contraseña de cifrado por canal: la propia si el usuario
+    // puso una en Ajustes; si está vacía, la general para todos.
+    fun channelPassword(c: Context, chatId: Long) = secret(c, "channel_password_$chatId")
+    fun hasChannelPassword(c: Context, chatId: Long) = channelPassword(c, chatId).isNotEmpty()
+    fun effectivePassword(c: Context, chatId: Long): String =
+        channelPassword(c, chatId).ifEmpty { secret(c, "encryption_password") }
     fun catalogFile(c: Context, chatId: Long) = File(c.filesDir, "catalog-$chatId.json")
     fun loadCatalog(c: Context, chatId: Long): Catalog {
         val f = catalogFile(c, chatId); return try { if (f.exists()) Catalog.parse(f.readText()) else Catalog() } catch (e: Exception) { Catalog() }

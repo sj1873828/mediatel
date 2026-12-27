@@ -212,12 +212,25 @@ async function openChannel(c) {
 // reproducido (lastPlayedAt; si no hay, la posición guardada).
 const episodeNumber = t => { const m = String(t || '').match(/^(\d+)_/); return m ? parseInt(m[1], 10) : 0; };
 const cleanEpisodeTitle = t => String(t || '').replace(/^\d+_/, '').replace(/\.[^/.]+$/, '');
-const isCoverImage = e => e.type === 'image' ||
-  /\.(jpg|jpeg|png|gif|webp|bmp|heic|heif)$/i.test(e.title || '') ||
-  String(e.mimeType || '').startsWith('image/');
+const isCoverImage = e => {
+  if (e.type === 'image') return true;
+  if (e.type === 'video' || e.type === 'audio') return false;
+  const remote = e.parts && e.parts[0] && e.parts[0].remoteName;
+  return /\.(jpg|jpeg|png|gif|webp|bmp|heic|heif)$/i.test(remote || e.title || '') ||
+    String(e.mimeType || '').startsWith('image/');
+};
+// Posición real en el canal: mensaje original; en fichas
+// cifradas sin él, el trozo más antiguo.
+const channelOrderKey = e => {
+  if (e.originalMessageId) return e.originalMessageId;
+  const ids = (e.parts || []).map(x => x.messageId).filter(Boolean);
+  return ids.length ? Math.min(...ids) : Infinity;
+};
 const fmtSize = b => !b ? '' : b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB'
   : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : b >= 1e3 ? Math.round(b / 1e3) + ' KB' : b + ' B';
 function sortEpisodes(content) {
+  if (!(content.length > 1 && content.every(e => /^\d+_/.test(e.title || ''))))
+    return [...content];
   return [...content].map((e, i) => [e, i])
     .sort((a, b) => episodeNumber(a[0].title) - episodeNumber(b[0].title) || a[1] - b[1])
     .map(x => x[0]);
@@ -228,12 +241,12 @@ function multimediaGroups(entries) {
     list = list.map((e, i) => [e, i])
       .sort((a, b) => episodeNumber(a[0].title) - episodeNumber(b[0].title) || a[1] - b[1])
       .map(x => x[0]);
-  } else if (list.some(e => e.originalMessageId)) {
+  } else if (list.some(e => channelOrderKey(e) !== Infinity)) {
     // Secuencia real del canal: las tandas llegan de nuevo a
-    // viejo; manda el mensaje original, imagen primero.
+    // viejo; manda el message_id, imagen primero.
     list = list.map((e, i) => [e, i])
-      .sort((a, b) => ((a[0].originalMessageId || Infinity) -
-        (b[0].originalMessageId || Infinity)) || a[1] - b[1])
+      .sort((a, b) => (channelOrderKey(a[0]) - channelOrderKey(b[0])) ||
+        a[1] - b[1])
       .map(x => x[0]);
   }
   const groups = new Map(); let current = null, currentIsImage = false;
@@ -293,6 +306,7 @@ function visibleEntries() {
     if (pl) { const byId = new Map(list.map(e => [e.id, e]));
       list = pl.entryIds.map(id => byId.get(id)).filter(Boolean); }
   }
+  const multimediaGallery = typeFilter === 'multimedia' && !openGroup && !listFilter;
   if (typeFilter === 'multimedia' && !openGroup) {
     // Galería solo portadas: una tarjeta por grupo. La imagen que
     // abre el grupo es la portada, no contenido: con un solo
@@ -320,7 +334,11 @@ function visibleEntries() {
       .toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(q));
   }
   const sort = S.sort || 'recent';
-  if (!listFilter) list.sort((a, b) =>
+  // Portadas Multimedia: descendente en recientes y ascendente
+  // en antiguos por orden del canal, sin depender de uploadedAt.
+  if (multimediaGallery && sort === 'recent') list.reverse();
+  else if (multimediaGallery && sort === 'oldest') { /* ya ascendente */ }
+  else if (!listFilter) list.sort((a, b) =>
     sort === 'name' ? a.title.localeCompare(b.title, 'es')
     : sort === 'oldest' ? String(a.uploadedAt).localeCompare(String(b.uploadedAt))
     : sort === 'duration' ? (b.durationSec || 0) - (a.durationSec || 0)

@@ -6,6 +6,24 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
+## Versión 1.0.19
+
+- **Multimedia, orden del canal de verdad**: la primera imagen
+  por orden de canal/message_id es la portada y todos los
+  archivos no-imagen siguientes quedan dentro hasta la próxima
+  imagen, cifrado y sin cifrar. En fichas cifradas de wdcat sin
+  `originalMessageId` manda el primer trozo (antes se agrupaba
+  por el orden del catálogo, que puede venir de nuevo a viejo);
+  una imagen guardada como «other» con título sin extensión se
+  reconoce por el nombre real del trozo. Galería de portadas en
+  orden descendente en «recientes» y ascendente en «antiguos»
+  por orden del canal, interior ascendente; el número inicial
+  «NNN_» solo ordena si todos los archivos lo llevan. Un solo
+  archivo dentro se reproduce directo y varios abren el detalle.
+  Android equivalente: 1.0.20 (allí además se corrige el cierre
+  al reproducir de la 1.0.19: faltaba el permiso `WAKE_LOCK`
+  para `WAKE_MODE_NETWORK` y se retira la extensión FFmpeg).
+
 ## Versión 1.0.18
 
 - **Audio y pistas**: botones «🎧 Audio» y «💬 Subtítulos» en el

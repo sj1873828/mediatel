@@ -157,7 +157,7 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.19")
+            .put("appVersion", "mediatel-1.0.20")
             .put("prefs", prefMap)
             .put("secure", secure)
     }

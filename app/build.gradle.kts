@@ -9,8 +9,8 @@ android {
         applicationId = "com.sj1873828.mediatel"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10019
-        versionName = "1.0.19"
+        versionCode = 10020
+        versionName = "1.0.20"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         resourceConfigurations += listOf("es", "en")
     }
@@ -36,12 +36,12 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
-    // Decodificador de audio por software (FFmpeg) de la extensión
-    // de Media3, publicado por Jellyfin para Media3 1.5.x (Google
-    // no publica el artefacto): AC-3/E-AC-3/DTS/TrueHD sin depender
-    // del hardware ni del passthrough HDMI. Sin telemetría.
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
+    // Sin extensión FFmpeg (la 1.0.19 la prefería en Fire TV):
+    // Media3 estándar como wdmedia-Android, que reproduce sin
+    // cierres; el cierre de 1.0.19 era WAKE_MODE_NETWORK sin
+    // permiso WAKE_LOCK, corregido en el manifiesto.
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("io.github.tdlib-android:core:0.1.6")
+    testImplementation("junit:junit:4.13.2")
 }

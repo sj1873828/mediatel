@@ -238,3 +238,45 @@ test('multimedia sin cifrar no colapsa aunque compartan groupId guardado', () =>
   assert.deepEqual(groups.map(g => g.content.length), [2, 2, 1]);
   assert.equal(groups[2].action, 'reproducir');
 });
+
+test('multimedia: cifrado sin originalMessageId manda el primer trozo', () => {
+  const groups = service.multimediaGroups([
+    { id: '2', title: 'video2.mp4', type: 'video', encrypted: true,
+      parts: [{ messageId: 300 }] },
+    { id: '0', title: 'portada.jpg', type: 'image', encrypted: true,
+      parts: [{ messageId: 100 }] },
+    { id: '3', title: 'archivo.png', type: 'image', encrypted: true,
+      parts: [{ messageId: 400 }] },
+    { id: '1', title: 'video1.mp4', type: 'video', encrypted: true,
+      parts: [{ messageId: 200 }] },
+    { id: '4', title: 'vide1.mkv', type: 'video', encrypted: true,
+      parts: [{ messageId: 500 }] },
+  ]);
+  assert.deepEqual(groups.map(g => g.title), ['portada', 'archivo']);
+  assert.deepEqual(groups[0].content.map(e => e.title),
+    ['video1.mp4', 'video2.mp4']);
+  assert.deepEqual(groups[1].content.map(e => e.title), ['vide1.mkv']);
+  assert.equal(groups[1].action, 'reproducir');
+});
+
+test('multimedia: desordenado por message_id e imagen other por trozo', () => {
+  const groups = service.multimediaGroups([
+    { id: '5', title: 'v2.mkv', type: 'video', originalMessageId: 60 },
+    { id: '0', title: 'Portada', type: 'other', originalMessageId: 10,
+      parts: [{ messageId: 10, remoteName: 'portada.jpg' }] },
+    { id: '1', title: 'video1.mp4', type: 'video', originalMessageId: 20 },
+    { id: '2', title: 'video2.mp4', type: 'video', originalMessageId: 30 },
+  ]);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].title, 'Portada');
+  assert.deepEqual(groups[0].content.map(e => e.title),
+    ['video1.mp4', 'video2.mp4', 'v2.mkv']);
+  // Mezclados con/sin número: manda el canal, no salta el extra.
+  const mezclados = service.multimediaGroups([
+    { id: '0', title: 'portada.jpg', type: 'image', originalMessageId: 10 },
+    { id: '1', title: '002_Dos.mp4', type: 'video', originalMessageId: 20 },
+    { id: '2', title: 'extra.mp4', type: 'video', originalMessageId: 30 },
+  ]);
+  assert.deepEqual(mezclados[0].content.map(e => e.title),
+    ['002_Dos.mp4', 'extra.mp4']);
+});

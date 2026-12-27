@@ -38,7 +38,19 @@ function cleanEpisodeTitle(title) {
   return String(title || '').replace(/^\d+_/, '').replace(/\.[^/.]+$/, '');
 }
 function isCoverImage(e) {
-  return e.type === 'image' || typeOf(e.title || '', e.mimeType) === 'image';
+  if (e.type === 'image') return true;
+  if (e.type === 'video' || e.type === 'audio') return false;
+  // Ficha «other» con título sin extensión: manda el MIME o el
+  // nombre real del archivo en el primer trozo.
+  const remote = e.parts && e.parts[0] && e.parts[0].remoteName;
+  return typeOf(remote || e.title || '', e.mimeType) === 'image';
+}
+// Posición real en el canal: mensaje original; en fichas
+// cifradas de wdcat que no lo traen, el trozo más antiguo.
+function channelOrderKey(e) {
+  if (e.originalMessageId) return e.originalMessageId;
+  const ids = (e.parts || []).map(x => x.messageId).filter(Boolean);
+  return ids.length ? Math.min(...ids) : Infinity;
 }
 function seriesOrder(entries) {
   const list = [...(entries || [])];
@@ -49,16 +61,20 @@ function seriesOrder(entries) {
   }
   // Secuencia real del canal (cifrado y sin cifrar igual): las
   // tandas de sincronización llegan de nuevo a viejo y el orden
-  // del catálogo no es el del canal; manda el mensaje original.
-  if (list.some(e => e.originalMessageId)) {
+  // del catálogo no es el del canal; manda el message_id.
+  if (list.some(e => channelOrderKey(e) !== Infinity)) {
     return list.map((e, i) => [e, i])
-      .sort((a, b) => ((a[0].originalMessageId || Infinity) -
-        (b[0].originalMessageId || Infinity)) || a[1] - b[1])
+      .sort((a, b) => (channelOrderKey(a[0]) - channelOrderKey(b[0])) ||
+        a[1] - b[1])
       .map(x => x[0]);
   }
   return list;
 }
 function sortEpisodes(content) {
+  // Solo manda el número si TODOS lo llevan; mezclados, el orden
+  // del canal (antes un archivo sin número saltaba al principio).
+  if (!(content.length > 1 && content.every(e => /^\d+_/.test(e.title || ''))))
+    return [...content];
   return [...content].map((e, i) => [e, i])
     .sort((a, b) => episodeNumber(a[0].title) - episodeNumber(b[0].title) || a[1] - b[1])
     .map(x => x[0]);

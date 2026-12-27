@@ -10,7 +10,6 @@ import android.util.Base64
 import android.widget.Toast
 import android.app.Activity
 import android.os.Build
-import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
 import android.content.pm.ActivityInfo
@@ -68,10 +67,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DataSource
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
@@ -82,7 +80,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.19 — Autor: Ángel
+// mediatel 1.0.20 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -112,89 +110,6 @@ private fun effectiveType(e: Entry): String {
         else if (e.streaming) "video" else e.type.ifEmpty { "other" }
 }
 
-
-// Multimedia tipo Series/Películas (misma lógica que Linux,
-// probada allí): cada imagen abre grupo y es la portada, los
-// archivos siguientes son su contenido hasta la próxima imagen;
-// el groupId de wdcat (subida cifrada o sincronizar en abierto)
-// manda y sin él se agrupa por la secuencia del catálogo. Si
-// todos los nombres llevan número inicial «NNN_», la secuencia se
-// ordena por ese número antes de agrupar, como wdMedia.
-// Episodios ordenados por ese número, título sin prefijo ni
-// extensión y secciones según el último reproducido
-// (lastPlayedAt; en catálogos anteriores, la posición guardada).
-private fun episodeNumber(title: String): Int =
-    Regex("^(\\d+)_").find(title)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-private fun cleanEpisodeTitle(title: String): String =
-    title.replace(Regex("^\\d+_"), "").replace(Regex("\\.[^/.]+$"), "")
-private fun isCoverImage(e: Entry): Boolean = effectiveType(e) == "image"
-private fun sortEpisodes(content: List<Entry>): List<Entry> =
-    content.withIndex().sortedWith(compareBy({ episodeNumber(it.value.title) }, { it.index }))
-        .map { it.value }
-private data class MultimediaGroup(val key: String, val head: Entry, val title: String,
-                                   val members: List<Entry>, val content: List<Entry>)
-private fun multimediaGroups(entries: List<Entry>): List<MultimediaGroup> {
-    var list = entries
-    if (list.size > 1 && list.all { Regex("^\\d+_").containsMatchIn(it.title) })
-        list = list.withIndex()
-            .sortedWith(compareBy({ episodeNumber(it.value.title) }, { it.index }))
-            .map { it.value }
-    else if (list.any { it.originalMessageId != 0L })
-        // Secuencia real del canal (cifrado y sin cifrar igual):
-        // las tandas de sincronización llegan de nuevo a viejo y
-        // el orden del catálogo no es el del canal; manda el
-        // mensaje original, imagen primero y resto detrás.
-        list = list.withIndex().sortedWith(compareBy(
-            { if (it.value.originalMessageId == 0L) Long.MAX_VALUE
-              else it.value.originalMessageId }, { it.index })).map { it.value }
-    val groups = LinkedHashMap<String, MutableList<Entry>>()
-    var current: String? = null; var currentIsImage = false
-    for (e in list) {
-        when {
-            // Cada imagen abre SU grupo, siempre: en canales sin
-            // cifrar las fichas podían compartir el mismo groupId
-            // guardado y todo colapsaba en la primera portada.
-            // Manda la secuencia del canal (igual cifrado y sin
-            // cifrar): imagen abre, vídeos siguientes dentro
-            // hasta la próxima imagen.
-            isCoverImage(e) -> { current = "portada-" + e.id; currentIsImage = true
-                groups.getOrPut(current!!) { mutableListOf() }.add(e) }
-            current != null && currentIsImage ->
-                groups.getOrPut(current!!) { mutableListOf() }.add(e)
-            // Sin imagen previa (portada tragada al sincronizar en
-            // versiones antiguas): manda el groupId guardado, y
-            // cada groupId distinto es su grupo.
-            e.groupId != null -> { current = e.groupId; currentIsImage = false
-                groups.getOrPut(current!!) { mutableListOf() }.add(e) }
-            current != null -> groups.getOrPut(current!!) { mutableListOf() }.add(e)
-            else -> groups.getOrPut("solo-" + e.id) { mutableListOf() }.add(e)
-        }
-    }
-    return groups.map { (key, members) ->
-        val head = members.firstOrNull { isCoverImage(it) } ?: members.first()
-        val rawTitle = if (isCoverImage(head)) head.title else head.groupTitle ?: members.first().groupTitle ?: head.title
-        MultimediaGroup(key, head, cleanEpisodeTitle(rawTitle).ifEmpty { rawTitle },
-            members, sortEpisodes(members.filter { !isCoverImage(it) }))
-    }
-}
-private data class GroupSections(val ordered: List<Entry>, val continuar: List<Entry>,
-    val pendientes: List<Entry>, val vistos: List<Entry>) {
-    val total get() = ordered.size
-    val vistosCount get() = vistos.size
-    val pendientesCount get() = ordered.size - vistos.size
-    val focus get() = continuar.firstOrNull() ?: pendientes.firstOrNull() ?: vistos.firstOrNull()
-}
-private fun groupSections(content: List<Entry>): GroupSections {
-    val ordered = sortEpisodes(content)
-    var lastIndex = -1; var best = ""
-    ordered.forEachIndexed { i, e ->
-        if (e.lastPlayedAt.isNotEmpty() && e.lastPlayedAt > best) { best = e.lastPlayedAt; lastIndex = i } }
-    if (lastIndex < 0) ordered.forEachIndexed { i, e -> if (e.positionSec > 0) lastIndex = i }
-    return GroupSections(ordered,
-        if (lastIndex >= 0) listOf(ordered[lastIndex]) else emptyList(),
-        if (lastIndex >= 0) ordered.drop(lastIndex + 1) else ordered,
-        if (lastIndex > 0) ordered.take(lastIndex) else emptyList())
-}
 
 @Composable
 private fun Pill(text: String, selected: Boolean = false, onClick: () -> Unit) {
@@ -766,13 +681,19 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
 private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: Boolean,
                            playlistId: String?, typeFilter: String): List<Entry> {
     var list = cat.entries.toList()
+    var multimediaGallery = false
     if (playlistId != null) { val ids = cat.playlists.find { it.id == playlistId }?.entryIds ?: emptyList()
         val byId = list.associateBy { it.id }
         list = ids.mapNotNull { byId[it] } }
     else if (typeFilter == "multimedia") {
+        multimediaGallery = true
         // Galería solo portadas: una tarjeta por grupo (imagen que
-        // abre + archivos siguientes). Con un solo archivo dentro,
-        // la tarjeta es ese archivo y se reproduce directo.
+        // abre + archivos siguientes), en orden ascendente del
+        // canal; abajo se invierte para «recientes» (portadas
+        // descendente, como wdmedia) sin depender de uploadedAt,
+        // que puede venir vacío o igual en todo el grupo. Con un
+        // solo archivo dentro, la tarjeta es ese archivo y se
+        // reproduce directo.
         list = multimediaGroups(list).map { g ->
             val base = if (g.content.size == 1) g.content[0] else g.head
             base.copy(title = g.title, groupId = g.key, groupTitle = g.title,
@@ -797,10 +718,12 @@ private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: B
         // comparación: con miles de archivos se notaba.
         "nombre", "título" -> list.map { it.title.lowercase() to it }
             .sortedBy { it.first }.map { it.second }
-        "antiguos" -> list.sortedBy { it.uploadedAt }
+        "antiguos" -> if (multimediaGallery) list
+            else list.sortedBy { it.uploadedAt }
         "duración" -> list.sortedByDescending { it.durationSec }
         "tamaño" -> list.sortedByDescending { it.size }
-        else -> list.sortedByDescending { it.uploadedAt }
+        else -> if (multimediaGallery) list.reversed()
+            else list.sortedByDescending { it.uploadedAt }
     }
     return list
 }
@@ -1071,45 +994,6 @@ private fun ImageScreen(channel: Channel, entry: Entry, onBack: () -> Unit) {
     }
 }
 
-// Ruta de vídeo para Fire TV (solo cuando en Ajustes el tipo de
-// dispositivo seleccionado es «Fire TV», no por detección del
-// hardware): en Fire TV se oía el audio pero no se veía la imagen,
-// mientras en el móvil el mismo vídeo se veía. Causas típicas: el
-// decodificador hardware acepta el códec/perfil (HEVC 10 bits/HDR,
-// AV1, VP9…) pero no pinta, se elige un decodificador «secure»
-// sobre una superficie no segura (imagen negra con audio), o la
-// SurfaceView no compone en Fire OS. Sin error del reproductor, el
-// audio sigue y la pantalla queda negra.
-// Arreglo en tres intentos, conservando la posición:
-//  0) SurfaceView, decodificador hardware no «secure», sin
-//     tunneling y con fallback de decodificador activado.
-//  1) TextureView con el mismo decodificador.
-//  2) TextureView prefiriendo el decodificador por software
-//     (c2.android/OMX.google) y extensiones si las hubiera.
-// Se pasa de intento si el audio avanza sin renderizarse el primer
-// fotograma, si la pista de vídeo no es soportada o si el
-// decodificador da error. Si ni así se ve, mensaje claro con el
-// códec y botón de reproductor externo. Móvil y Android TV siguen
-// con el reproductor de siempre, sin esta ruta.
-private fun fireTvDecoderSelector(preferSoftware: Boolean): MediaCodecSelector =
-    MediaCodecSelector { mimeType, requiresSecureDecoder, _ ->
-        // Nunca tunneling: en Fire TV puede dejar la superficie
-        // negra con el audio sonando.
-        val all = MediaCodecSelector.DEFAULT
-            .getDecoderInfos(mimeType, requiresSecureDecoder, false)
-        // Sin DRM no hace falta decodificador «secure»; sobre una
-        // superficie normal pinta negro, así que fuera de la lista.
-        val visible = if (requiresSecureDecoder) all
-            else all.filter { !it.name.lowercase().contains("secure") }
-        val base = visible.ifEmpty { all }
-        if (!preferSoftware) base
-        else base.sortedByDescending { d ->
-            val n = d.name.lowercase()
-            n.startsWith("c2.android.") || n.startsWith("omx.google.") ||
-                ".android." in n
-        }
-    }
-
 private fun codecLabel(f: Format?): String {
     if (f == null) return "desconocido"
     val name = when (f.sampleMimeType) {
@@ -1137,26 +1021,22 @@ private fun codecLabel(f: Format?): String {
     return "$name$profile$size$fps$raw"
 }
 
-private fun isDecoderError(e: PlaybackException): Boolean =
-    e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-        e.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
-        e.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
-        e.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
-        e.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
-
 // --- Pistas de audio y subtítulos (archivos multiidioma) ---
-// Audio en Fire TV: ahora se ve la imagen pero no se oye. Causa
-// típica: la pista es AC-3/E-AC-3/DTS/TrueHD y Fire OS la deja en
-// passthrough HDMI hacia una tele que no la decodifica (silencio
-// sin error, la posición avanza), o no hay decodificador hardware
-// para ese códec y Media3 ni selecciona la pista. Arreglo: la
-// extensión FFmpeg de Media3 (decodifica a PCM en el propio Fire
-// TV, sin passthrough) va PREFERIDA solo cuando el selector de
-// dispositivo es Fire TV; en móvil/Android TV va detrás del
-// hardware como fallback para códecs no soportados (DTS y
-// compañía), sin cambiar lo que ya sonaba. Si aun así la pista
-// elegida no es soportada y hay otra compatible (AAC/MP3/Opus…),
-// se cambia sola a la compatible.
+// Reproductor estándar de Media3 1.5.1, como wdmedia-Android
+// (que reproduce perfecto también en Fire TV): renderers de
+// serie con fallback de decodificador, PlayerView por defecto
+// en FIT y buffer por defecto. El cierre al dar reproducir en
+// 1.0.19 era setWakeMode(WAKE_MODE_NETWORK) sin permiso
+// WAKE_LOCK (SecurityException al crear el player; corregido en
+// el manifiesto). La extensión FFmpeg de Jellyfin que esa
+// versión prefería en Fire TV se retira igualmente: no está en
+// wdmedia, es código nativo extra y sin ella el audio no
+// soportado avisa y ofrece el reproductor externo en vez de
+// arriesgar otro cierre.
+// Si la pista de audio elegida no es soportada y hay otra
+// compatible (AAC/MP3/Opus…), se cambia sola a la compatible;
+// si no hay ninguna, aviso visible en español y botón de
+// reproductor externo, nunca cierre silencioso.
 private fun langName(code: String?): String {
     if (code.isNullOrBlank() || code == "und") return "Idioma sin indicar"
     val name = try { java.util.Locale.forLanguageTag(code)
@@ -1213,36 +1093,14 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     var error by remember { mutableStateOf("") }
     var buffering by remember { mutableStateOf(true) }
     var ready by remember { mutableStateOf(Td.ready) }
-    // Estado de la ruta Fire TV: intento actual, posición a la que
-    // volver al cambiar de configuración y diagnóstico del códec.
-    var attempt by remember(entry.id) { mutableStateOf(0) }
-    var resumeMs by remember(entry.id) { mutableStateOf(-1L) }
     var status by remember(entry.id) { mutableStateOf("") }
     var codecInfo by remember(entry.id) { mutableStateOf("") }
-    var hasVideoTrack by remember(entry.id, attempt) { mutableStateOf(false) }
-    var firstFrame by remember(entry.id, attempt) { mutableStateOf(false) }
     var currentPlayer by remember(entry.id) { mutableStateOf<ExoPlayer?>(null) }
-    var suppressSave by remember(entry.id) { mutableStateOf(false) }
     // Pistas disponibles y menú de audio/subtítulos abierto.
-    val tracksState = remember(entry.id, attempt) { mutableStateOf<Tracks?>(null) }
-    val audioInfoState = remember(entry.id, attempt) { mutableStateOf("") }
-    val savedAppliedState = remember(entry.id, attempt) { mutableStateOf(false) }
+    val tracksState = remember(entry.id) { mutableStateOf<Tracks?>(null) }
+    val audioInfoState = remember(entry.id) { mutableStateOf("") }
+    val savedAppliedState = remember(entry.id) { mutableStateOf(false) }
     var trackMenu by remember(entry.id) { mutableStateOf("") }
-    fun retryFireTv(next: Int, reason: String) {
-        if (!fireTv || next <= attempt || next > 2) return
-        resumeMs = currentPlayer?.currentPosition
-            ?: if (entry.positionSec > 0) entry.positionSec * 1000 else resumeMs
-        suppressSave = true; buffering = true; status = reason; attempt = next
-    }
-    fun failFireTvNoVideo() {
-        currentPlayer?.pause(); buffering = false; status = ""
-        error = "Se escucha pero no se ve la imagen en este Fire TV, ni cambiando " +
-            "la superficie de vídeo ni con el decodificador por software. " +
-            "Códec del vídeo: ${codecInfo.ifEmpty { "desconocido" }}. " +
-            "Ese códec o perfil no se puede mostrar en este Fire TV con el " +
-            "reproductor interno: prueba el reproductor externo (por ejemplo " +
-            "VLC para Fire TV) o convierte el vídeo a H.264 o HEVC compatible."
-    }
     // En TV/Fire TV siempre a pantalla completa en horizontal; en
     // móvil con cabecera y botón ⛶ para pasar a pantalla completa.
     var fullscreen by remember { mutableStateOf(tv) }
@@ -1345,28 +1203,18 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
         if (!ready) { ready = withContext(Dispatchers.IO) { Td.ensure(ctx, 30_000) }
             if (!ready) { error = "Sin sesión de Telegram: inicia sesión en Ajustes para reproducir."; buffering = false } }
     }
-    val player = remember(entry.id, ready, attempt, fireTv) {
-        if (!ready) null else {
-            val thisAttempt = attempt
-            val loadControl = DefaultLoadControl.Builder()
-                // Buffer amplio para trozos de Telegram: arranca
-                // en cuanto hay 2,5 s y guarda hasta 2 minutos por
-                // delante, para que un bache de red no pare el vídeo.
-                .setBufferDurationsMs(30_000, 120_000, 2_500, 5_000)
-                .setPrioritizeTimeOverSizeThresholds(true).build()
-            val builder = ExoPlayer.Builder(ctx).setLoadControl(loadControl)
-            // FFmpeg (audio por software): preferido en Fire TV
-            // para decodificar AC-3/E-AC-3/DTS/TrueHD a PCM sin
-            // passthrough HDMI silencioso; en móvil/Android TV,
-            // detrás del hardware como fallback. La ruta de vídeo
-            // Fire TV (superficie/decodificador) no cambia.
+    val player = remember(entry.id, ready) {
+        if (!ready) null else try {
+            // Como wdmedia-Android: DefaultRenderersFactory de
+            // serie, fallback de decodificador y buffer por
+            // defecto (sin LoadControl propio). Extensiones
+            // apagadas del todo: ninguna librería nativa extra
+            // puede tumbar la app al dar reproducir.
+            val builder = ExoPlayer.Builder(ctx)
             builder.setRenderersFactory(DefaultRenderersFactory(ctx)
                 .setEnableDecoderFallback(true)
                 .setExtensionRendererMode(
-                    if (fireTv) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-                    else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-                .apply { if (fireTv) setMediaCodecSelector(
-                    fireTvDecoderSelector(preferSoftware = thisAttempt >= 2)) })
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF))
             // Idioma preferido recordado (defecto español) y
             // subtítulos según la última elección; sin tunneling.
             builder.setTrackSelector(DefaultTrackSelector(ctx).apply {
@@ -1380,6 +1228,10 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                     }
                     .setTunnelingEnabled(false).build())
             })
+            // WAKE_MODE_NETWORK como wdmedia, con su permiso
+            // WAKE_LOCK en el manifiesto: en 1.0.19 faltaba el
+            // permiso y esto lanzaba SecurityException al crear
+            // el player (cierre al dar reproducir).
             builder.setWakeMode(C.WAKE_MODE_NETWORK)
             builder.build().apply {
                 if (entry.parts.isEmpty() && entry.originalMessageId == 0L) {
@@ -1412,22 +1264,18 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                 val item = MediaItem.Builder().setUri(Uri.parse("mediatel://${entry.id}"))
                     .apply { if (mime != null) setMimeType(mime) }.build()
                 setMediaSource(ProgressiveMediaSource.Factory(factory).createMediaSource(item)); prepare()
-                if (resumeMs > 0) seekTo(resumeMs)
-                else if (entry.positionSec > 5 &&
+                if (entry.positionSec > 5 &&
                     (entry.durationSec <= 0 || entry.positionSec < entry.durationSec - 5))
                     seekTo(entry.positionSec * 1000)
                 playWhenReady = true
-                var unsupportedHandled = false
                 addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
                         buffering = state == Player.STATE_BUFFERING
                         if (state == Player.STATE_ENDED) onNext()
                     }
-                    override fun onRenderedFirstFrame() {
-                        firstFrame = true
-                        if (fireTv) status = ""
-                    }
+                    override fun onRenderedFirstFrame() { status = "" }
                     override fun onTracksChanged(tracks: Tracks) {
+                      try {
                         tracksState.value = tracks
                         val playerRef = this@apply
                         // Elección guardada para este archivo (o
@@ -1444,6 +1292,7 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                                     val hit = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
                                         .firstNotNullOfOrNull { g ->
                                             (0 until g.length).firstOrNull {
+                                                g.isTrackSupported(it) &&
                                                 trackKey(g.getTrackFormat(it)) == savedAudio }
                                                 ?.let { g to it } }
                                     if (hit != null) { params = params
@@ -1459,6 +1308,7 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                                     val hit = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
                                         .firstNotNullOfOrNull { g ->
                                             (0 until g.length).firstOrNull {
+                                                g.isTrackSupported(it) &&
                                                 trackKey(g.getTrackFormat(it)) == savedText }
                                                 ?.let { g to it } }
                                     if (hit != null) { params = params
@@ -1478,8 +1328,7 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                             (0 until g.length).firstOrNull { g.isTrackSelected(it) }
                                 ?.let { Triple(g, it, g.getTrackFormat(it)) } }
                         audioInfoState.value = selectedAudio?.let {
-                            trackLabel(it.third, it.second, true) +
-                                if (fireTv) " · decodificado en el Fire TV (sin passthrough)" else ""
+                            trackLabel(it.third, it.second, true)
                         } ?: if (audioGroups.isEmpty()) "Este archivo no trae pista de audio"
                             else "Sin pista de audio seleccionada"
                         val selectedUnsupported = selectedAudio != null &&
@@ -1507,125 +1356,67 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                                     status = "Audio cambiado a una pista compatible: " +
                                         trackLabel(best.third, best.second, true)
                                 } catch (x: Exception) { }
-                            } else if (fireTv && selectedAudio == null) {
-                                status = "Este Fire TV no puede decodificar el audio de este " +
-                                    "archivo y no hay otra pista compatible: prueba el " +
-                                    "reproductor externo (VLC para Fire TV)."
+                            } else if (selectedAudio == null) {
+                                status = "Este dispositivo no puede decodificar el audio de " +
+                                    "este archivo y no hay otra pista compatible: se ve sin " +
+                                    "sonido; prueba el reproductor externo."
                             }
                         }
-                        val videoGroupsAll = tracks.groups
-                            .filter { it.type == C.TRACK_TYPE_VIDEO }
-                        if (!fireTv && videoGroupsAll.isNotEmpty() &&
-                            videoGroupsAll.none { g -> (0 until g.length)
-                                .any { g.isTrackSelected(it) } } &&
-                            videoGroupsAll.none { g -> (0 until g.length)
-                                .any { g.isTrackSupported(it) } }) {
-                            val f = videoGroupsAll[0].getTrackFormat(0)
-                            error = "Este dispositivo no puede reproducir el vídeo de este " +
-                                "archivo: códec ${codecLabel(f)}. El contenedor " +
-                                "(${(entry.parts.firstOrNull()?.remoteName ?: entry.title)
-                                    .substringAfterLast('.', "desconocido").uppercase()}) se lee, " +
-                                "pero ese códec/perfil no lo decodifica este aparato. " +
-                                "Prueba el reproductor externo o convierte el vídeo a " +
-                                "H.264 o HEVC compatible."
-                            buffering = false
-                        }
-                        if (!fireTv) return
                         val videoGroups = tracks.groups
                             .filter { it.type == C.TRACK_TYPE_VIDEO }
-                        if (videoGroups.isEmpty()) return
-                        hasVideoTrack = true
-                        val selected = videoGroups.firstNotNullOfOrNull { g ->
-                            (0 until g.length).firstOrNull { g.isTrackSelected(it) }
-                                ?.let { g.getTrackFormat(it) } }
-                        codecInfo = codecLabel(selected ?: videoGroups[0]
-                            .getTrackFormat(0))
-                        // Pista de vídeo presente pero ninguna
-                        // soportada ni seleccionada: el hardware no
-                        // acepta ese códec/perfil, directo a software.
-                        val anySupported = videoGroups.any { g ->
-                            (0 until g.length).any { g.isTrackSupported(it) } }
-                        if (!unsupportedHandled && selected == null &&
-                            !anySupported && effectiveType(entry) == "video") {
-                            unsupportedHandled = true
-                            if (thisAttempt < 2) retryFireTv(2,
-                                "Este Fire TV no acepta ese códec por hardware " +
-                                    "(${codecInfo}): probando el decodificador " +
-                                    "por software…")
-                            else failFireTvNoVideo()
+                        if (videoGroups.isNotEmpty()) {
+                            val selected = videoGroups.firstNotNullOfOrNull { g ->
+                                (0 until g.length).firstOrNull { g.isTrackSelected(it) }
+                                    ?.let { g.getTrackFormat(it) } }
+                            codecInfo = codecLabel(selected ?: videoGroups[0]
+                                .getTrackFormat(0))
+                            if (selected == null && effectiveType(entry) == "video" &&
+                                videoGroups.none { g -> (0 until g.length)
+                                    .any { g.isTrackSupported(it) } }) {
+                                error = "Este dispositivo no puede reproducir el vídeo " +
+                                    "de este archivo: códec ${codecInfo}. El contenedor " +
+                                    "(${(entry.parts.firstOrNull()?.remoteName ?: entry.title)
+                                        .substringAfterLast('.', "desconocido").uppercase()}) se lee, " +
+                                    "pero ese códec/perfil no lo decodifica este aparato. " +
+                                    "Prueba el reproductor externo o convierte el vídeo a " +
+                                    "H.264 o HEVC compatible."
+                                buffering = false
+                            }
                         }
+                      } catch (x: Exception) {
+                        status = "No se pudieron leer las pistas de este archivo: ${x.message}"
+                      }
                     }
                     override fun onPlayerError(e: PlaybackException) {
-                        if (fireTv && isDecoderError(e) && thisAttempt < 2) {
-                            retryFireTv(thisAttempt + 1,
-                                "El decodificador de este Fire TV ha fallado: " +
-                                    "probando otra configuración de vídeo…")
-                            return
-                        }
                         buffering = false; status = ""
-                        error = if (fireTv && effectiveType(entry) == "video")
-                            "No se pudo reproducir en este Fire TV: " +
-                                "${e.message ?: e.errorCodeName}. " +
-                                "Códec del vídeo: ${codecInfo.ifEmpty { "desconocido" }}. " +
-                                "Prueba el reproductor externo (por ejemplo VLC " +
-                                "para Fire TV), o revisa la contraseña de cifrado " +
-                                "si está cifrado."
-                        else "No se pudo reproducir: ${e.message ?: e.errorCodeName}. " +
-                            "Prueba Descargar desde la pulsación larga, o revisa la contraseña de cifrado si está cifrado."
+                        error = "No se pudo reproducir: ${e.message ?: e.errorCodeName}." +
+                            if (codecInfo.isNotEmpty())
+                                " Códec del vídeo: $codecInfo." else "" +
+                            " Prueba el reproductor externo, Descargar desde la " +
+                            "pulsación larga, o revisa la contraseña de cifrado " +
+                            "si está cifrado."
                     }
                 })
             }
+        } catch (x: Exception) {
+            error = "No se pudo iniciar el reproductor: ${x.message}. " +
+                "Prueba el reproductor externo o Descargar el archivo."
+            buffering = false
+            null
         }
     }
-    // Vigilancia Fire TV: si está reproduciendo (audio avanzando)
-    // varios segundos y no se ha renderizado ni el primer
-    // fotograma, la imagen está negra aunque no haya error: se
-    // reintenta con la siguiente configuración en la misma
-    // posición. En pausa o cargando no cuenta, para no disparar
-    // con la red lenta de Telegram.
-    val firstFrameState = rememberUpdatedState(firstFrame)
-    val hasVideoState = rememberUpdatedState(hasVideoTrack)
-    val errorState = rememberUpdatedState(error)
-    LaunchedEffect(player, attempt, fireTv) {
-        val p = player ?: return@LaunchedEffect
-        if (!fireTv || effectiveType(entry) != "video") return@LaunchedEffect
-        val startPos = p.currentPosition
-        var playingMs = 0L
-        while (true) {
-            delay(400)
-            if (firstFrameState.value || errorState.value.isNotEmpty()) break
-            if (p.playbackState == Player.STATE_READY && p.isPlaying) {
-                playingMs += 400
-                if (hasVideoState.value && playingMs >= 3_500 &&
-                    p.currentPosition - startPos >= 2_000) {
-                    if (attempt < 2) retryFireTv(attempt + 1,
-                        if (attempt == 0)
-                            "Se escucha pero no se ve la imagen: cambiando " +
-                                "la superficie de vídeo para este Fire TV…"
-                        else "Sigue sin verse la imagen: probando el " +
-                            "decodificador por software…")
-                    else failFireTvNoVideo()
-                    break
-                }
-            }
-        }
-    }
-    DisposableEffect(entry.id, ready, attempt) {
+    DisposableEffect(entry.id, ready) {
         currentPlayer = player
-        suppressSave = false
         onDispose {
             val p = player ?: return@onDispose
             if (currentPlayer == p) currentPlayer = null
             val pos = p.currentPosition / 1000; val dur = p.duration / 1000
             entry.positionSec = if (dur > 0 && pos >= dur - 5) 0 else pos
             // Último reproducido para Continuar/Vistos del grupo.
-            if (!suppressSave && pos > 0) entry.lastPlayedAt = Service.nowIso()
+            if (pos > 0) entry.lastPlayedAt = Service.nowIso()
             if (dur > 0) entry.durationSec = dur
             p.release()
-            // Al reintentar en Fire TV no se sube el catálogo en
-            // cada intento; solo al salir de verdad.
-            if (!suppressSave)
-                scope.launch(Dispatchers.IO) { try { Store.saveCatalog(ctx, channel.chatId, cat)
+            scope.launch(Dispatchers.IO) { try { Store.saveCatalog(ctx, channel.chatId, cat)
                     if (Td.ready) Service.pushCatalog(ctx, channel.chatId, cat) } catch (e: Exception) { } }
         }
     }
@@ -1633,38 +1424,56 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     // preferido para los siguientes.
     fun selectAudio(group: Tracks.Group, index: Int) {
         val p = currentPlayer ?: player ?: return
-        val f = group.getTrackFormat(index)
-        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
-            .apply { f.language?.takeIf { it.isNotBlank() && it != "und" }
-                ?.let { setPreferredAudioLanguage(it) } }
-            .build()
-        Store.put(ctx, "track_audio_" + entry.id, trackKey(f))
-        f.language?.takeIf { it.isNotBlank() && it != "und" }
-            ?.let { Store.put(ctx, "pref_audio_lang", it) }
-        status = "Audio: " + trackLabel(f, index, true); trackMenu = ""
+        if (index !in 0 until group.length || !group.isTrackSupported(index)) {
+            status = "Esa pista de audio no es soportada en este dispositivo."
+            trackMenu = ""; return
+        }
+        try {
+            val f = group.getTrackFormat(index)
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+                .apply { f.language?.takeIf { it.isNotBlank() && it != "und" }
+                    ?.let { setPreferredAudioLanguage(it) } }
+                .build()
+            Store.put(ctx, "track_audio_" + entry.id, trackKey(f))
+            f.language?.takeIf { it.isNotBlank() && it != "und" }
+                ?.let { Store.put(ctx, "pref_audio_lang", it) }
+            status = "Audio: " + trackLabel(f, index, true)
+        } catch (x: Exception) {
+            status = "No se pudo cambiar la pista de audio: ${x.message}"
+        }
+        trackMenu = ""
     }
     fun selectText(group: Tracks.Group?, index: Int) {
         val p = currentPlayer ?: player ?: return
-        if (group == null) {
-            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
-            Store.put(ctx, "track_text_" + entry.id, "off")
-            Store.put(ctx, "pref_text_lang", "off")
-            status = "Subtítulos desactivados"
-        } else {
-            val f = group.getTrackFormat(index)
-            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
-                .apply { f.language?.takeIf { it.isNotBlank() && it != "und" }
-                    ?.let { setPreferredTextLanguage(it) } }
-                .build()
-            Store.put(ctx, "track_text_" + entry.id, trackKey(f))
-            f.language?.takeIf { it.isNotBlank() && it != "und" }
-                ?.let { Store.put(ctx, "pref_text_lang", it) }
-            status = "Subtítulos: " + trackLabel(f, index, false)
+        if (group != null && (index !in 0 until group.length ||
+                !group.isTrackSupported(index))) {
+            status = "Esa pista de subtítulos no es soportada en este dispositivo."
+            trackMenu = ""; return
+        }
+        try {
+            if (group == null) {
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                Store.put(ctx, "track_text_" + entry.id, "off")
+                Store.put(ctx, "pref_text_lang", "off")
+                status = "Subtítulos desactivados"
+            } else {
+                val f = group.getTrackFormat(index)
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+                    .apply { f.language?.takeIf { it.isNotBlank() && it != "und" }
+                        ?.let { setPreferredTextLanguage(it) } }
+                    .build()
+                Store.put(ctx, "track_text_" + entry.id, trackKey(f))
+                f.language?.takeIf { it.isNotBlank() && it != "und" }
+                    ?.let { Store.put(ctx, "pref_text_lang", it) }
+                status = "Subtítulos: " + trackLabel(f, index, false)
+            }
+        } catch (x: Exception) {
+            status = "No se pudieron cambiar los subtítulos: ${x.message}"
         }
         trackMenu = ""
     }
@@ -1689,28 +1498,16 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
         Box(Modifier.fillMaxWidth().weight(1f)) {
             if (effectiveType(entry) == "audio" && !fullscreen)
                 Cover(entry, entry.title, Modifier.fillMaxSize(), preferNormal = true)
-            if (player != null) key(attempt, fireTv, entry.id) { AndroidView(
+            if (player != null) key(entry.id) { AndroidView(
                 factory = { c ->
-                    // Fire TV: superficie según el intento
-                    // (SurfaceView y luego TextureView, que solo se
-                    // puede elegir al inflar PlayerView). El resto,
-                    // PlayerView de siempre.
-                    val view = if (fireTv) LayoutInflater.from(c).inflate(
-                        if (attempt > 0) R.layout.player_texture
-                        else R.layout.player_surface, null) as PlayerView
-                    else PlayerView(c)
-                    view.apply {
+                    // PlayerView por defecto, como wdmedia: sin
+                    // superficies especiales por dispositivo.
+                    PlayerView(c).apply {
                         this.player = player; useController = true
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                         controllerShowTimeoutMs = if (tv) 4000 else 3000
                         setShowNextButton(false); setShowPreviousButton(false)
-                        if (fireTv) {
-                            // Obturador transparente: si en Fire OS no
-                            // se retira al llegar el primer fotograma,
-                            // no tapa la imagen con negro.
-                            setShutterBackgroundColor(
-                                android.graphics.Color.TRANSPARENT)
-                            setKeepScreenOn(true)
-                        }
+                        setKeepScreenOn(true)
                         if (tv) requestFocus()
                     }
                 },
@@ -2117,7 +1914,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.19 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.20 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

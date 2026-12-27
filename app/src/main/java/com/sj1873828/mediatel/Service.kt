@@ -626,6 +626,36 @@ object Service {
         }
         return out
     }
+    data class EncryptedCount(val scanned: Int, val limit: Int, val encryptedEntries: Int,
+        val encryptedChunks: Int, val unloadedChunks: Int, val plainFiles: Int, val reachedEnd: Boolean)
+    // «Saber el número de archivos»: escaneo por tandas (como
+    // máximo «Número máximo de sincronizados» mensajes, para no
+    // arriesgar un baneo) que cuenta los trozos cifrados del canal
+    // y cuántos no están cargados en el wdcat. No modifica nada:
+    // cargar/sincronizar es el paso siguiente, si Ángel quiere.
+    fun countEncrypted(ctx: Context, chatId: Long, cat: Catalog, progress: (String) -> Unit): EncryptedCount {
+        val refs = cat.entries.flatMap { e -> e.parts.map { it.messageId } + listOf(e.originalMessageId, e.previewMessageId) }.toSet()
+        val limit = maxSync(ctx, chatId)
+        var from = 0L; var scanned = 0; var chunks = 0; var unloaded = 0; var plain = 0
+        var reachedEnd = false
+        while (scanned < limit) {
+            val batch = Td.history(chatId, from, minOf(100, limit - scanned))
+            if (batch.isEmpty()) { reachedEnd = true; break }
+            for (m in batch) {
+                if (m.id == from) continue
+                scanned++; from = m.id
+                val name = docName(m.content)
+                if (name == "wdcat.bin" || caption(m.content).trim().lowercase() == "wdcat.bin") continue
+                if (Td.fileOf(m.content) == null) continue
+                if (isDeadName(name)) { chunks++; if (m.id !in refs) unloaded++ }
+                else plain++
+            }
+            progress("Escaneando canal: $scanned mensajes revisados, $chunks trozos cifrados")
+            if (batch.size < 100) { reachedEnd = true; break }
+        }
+        return EncryptedCount(scanned, limit, cat.entries.count { it.encrypted },
+            chunks, unloaded, plain, reachedEnd)
+    }
     fun deleteDead(ctx: Context, chatId: Long, cat: Catalog, ids: List<Long>): Int {
         // Nunca nada referenciado por el wdcat ni el propio wdcat:
         // se comprueba otra vez justo antes de borrar.

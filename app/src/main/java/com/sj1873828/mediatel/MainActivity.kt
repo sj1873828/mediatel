@@ -345,6 +345,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     var viewing by remember(channel.chatId) { mutableStateOf<Entry?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var deadList by remember { mutableStateOf<List<Service.DeadFile>?>(null) }
+    var countResult by remember { mutableStateOf<Service.EncryptedCount?>(null) }
     var firstCover by remember { mutableStateOf(Store.getBool(ctx, "first_cover", false)) }
     var externalPlayer by remember { mutableStateOf(Store.getBool(ctx, "external_player", false)) }
     fun playExternal(e: Entry) {
@@ -566,6 +567,11 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                         Service.lastSyncInfo.ifEmpty { "Sincronizado: $n archivos nuevos en wdcat" } } }
                     item((if (firstCover) "✓ " else "") + "La primera imagen es la portada") {
                         firstCover = !firstCover; Store.putBool(ctx, "first_cover", firstCover) }
+                    item("Saber el número de archivos") { run("Escaneando el canal…") {
+                        if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                        val r = Service.countEncrypted(ctx, channel.chatId, cat) { st -> scope.launch { status = st } }
+                        scope.launch { countResult = r }
+                        "Escaneo terminado: ${r.encryptedChunks} trozos cifrados en ${r.scanned} mensajes revisados" } }
                     item("Buscar archivos muertos") { run("Buscando archivos muertos…") {
                         if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
                         val dead = Service.findDead(ctx, channel.chatId, cat) { s -> scope.launch { status = s } }
@@ -670,6 +676,35 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
         onPlay = { menuFor = null; if (effectiveType(e) == "image") viewing = e else playing = e },
         onExternal = { menuFor = null; playExternal(e) },
         onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
+    countResult?.let { r ->
+        AlertDialog(onDismissRequest = { countResult = null },
+            title = { Text("Archivos del canal") },
+            text = { Column {
+                Text("Mensajes revisados: ${r.scanned} de un máximo de ${r.limit} por tanda" +
+                    if (r.reachedEnd) " (canal revisado entero)." else " (quedan mensajes más antiguos: sincroniza por tandas para seguir).", color = Muted)
+                Spacer(Modifier.height(10.dp))
+                Text("• Archivos cifrados en el wdcat: ${r.encryptedEntries}", color = OnBg)
+                Text("• Trozos cifrados en el canal: ${r.encryptedChunks}", color = OnBg)
+                Text("• Trozos cifrados aún no cargados en el wdcat: ${r.unloadedChunks}", color = OnBg)
+                Text("• Archivos sin cifrar: ${r.plainFiles}", color = OnBg)
+                Spacer(Modifier.height(10.dp))
+                Text("«Cargar esos archivos» relee el wdcat y sincroniza la siguiente tanda, " +
+                    "descargando también las imágenes/portadas y guardándolo todo en el wdcat.", color = Muted)
+            } },
+            confirmButton = { TextButton(onClick = { countResult = null
+                run("Cargando archivos y sincronizando portadas…") {
+                    if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                    try { Service.refreshChannel(ctx, channel.chatId) } catch (e: Exception) { }
+                    val cat2 = Store.loadCatalog(ctx, channel.chatId)
+                    val n = Service.syncOpen(ctx, channel.chatId, cat2, firstCover) { st -> scope.launch { status = st } }
+                    var ok = 0
+                    for (e in cat2.entries.filter { it.coverSmall == null && it.coverNormal == null }) {
+                        try { if (Service.fetchPreviewCheap(ctx, channel.chatId, e)) ok++ } catch (x: Exception) { } }
+                    if (ok > 0) Service.pushCatalog(ctx, channel.chatId, cat2)
+                    Service.lastSyncInfo.ifEmpty { "Cargados: $n archivos nuevos, $ok portadas descargadas" } +
+                        " Portadas nuevas: $ok." } }) { Text("Cargar esos archivos") } },
+            dismissButton = { TextButton(onClick = { countResult = null }) { Text("Cerrar") } })
+    }
     deadList?.let { dead ->
         AlertDialog(onDismissRequest = { deadList = null },
             title = { Text("Archivos muertos (${dead.size})") },

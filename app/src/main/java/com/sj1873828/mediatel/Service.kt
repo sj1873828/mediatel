@@ -352,7 +352,7 @@ object Service {
             added++; progress("Sincronizando: $added añadidos")
         }
         // Sincronizar también crea el wdcat si el canal era nuevo.
-        if (added > 0 || cat.revision == 0) pushCatalog(ctx, chatId, cat)
+        if (added > 0 || cat.revision == 0L) pushCatalog(ctx, chatId, cat)
         return added
     }
 

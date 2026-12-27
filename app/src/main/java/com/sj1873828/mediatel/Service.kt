@@ -101,6 +101,12 @@ object Service {
             }
             return local
         }
+        val merged = mergeCatalogs(local, remote)
+        Store.saveCatalog(ctx, chatId, merged); return merged
+    }
+    // Fusión wdcat: manda el remoto; se conservan fichas solo
+    // locales, portadas, favoritos y posición de ambos lados.
+    fun mergeCatalogs(local: Catalog, remote: Catalog): Catalog {
         val byId = LinkedHashMap<String, Entry>()
         for (e in local.entries) byId[e.id] = e
         for (e in remote.entries) {
@@ -113,10 +119,27 @@ object Service {
             }
             byId[e.id] = e
         }
-        val merged = Catalog(maxOf(remote.revision, local.revision),
+        return Catalog(maxOf(remote.revision, local.revision),
             maxOf(remote.updatedAt, local.updatedAt), byId.values.toMutableList(),
             if (remote.playlists.isNotEmpty()) remote.playlists else local.playlists)
-        Store.saveCatalog(ctx, chatId, merged); return merged
+    }
+    // «Actualizar»: relee wdcat.bin remoto ignorando la caché local
+    // (p. ej. tras subir desde otro dispositivo), fusiona sin perder
+    // favoritos/posición y repinta. Si no hay wdcat o no descifra,
+    // error claro y el catálogo local queda intacto (no se crea nada).
+    fun refreshChannel(ctx: Context, chatId: Long): String {
+        val local = Store.loadCatalog(ctx, chatId)
+        val before = local.entries.map { it.id }.toSet()
+        val remote = try { fetchCatalog(ctx, chatId) } catch (e: Exception) {
+            throw Exception("No se pudo leer wdcat.bin del canal: ${e.message}. Se mantiene la galería local.") }
+        if (remote == null) throw Exception(
+            if (lastCatalogFound == 0) "Este canal aún no tiene wdcat.bin: sube un archivo o sincroniza para crearlo. Se mantiene la galería local."
+            else (lastCatalogError.ifEmpty { "No se pudo descifrar wdcat.bin: revisa la contraseña de este canal en Ajustes" }) +
+                ". Se mantiene la galería local.")
+        val merged = mergeCatalogs(local, remote)
+        Store.saveCatalog(ctx, chatId, merged)
+        val nuevas = remote.entries.count { it.id !in before }
+        return "Actualizado desde wdcat.bin: ${merged.entries.size} fichas en total, $nuevas nueva(s)."
     }
     // Botón de Ajustes «Crear wdcat vacío»: solo si no existe;
     // si ya hay uno, no lo pisa y lo dice.

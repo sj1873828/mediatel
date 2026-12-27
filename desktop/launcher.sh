@@ -9,7 +9,7 @@ BIN="$DIR/mediatel-bin"
 for arg in "$@"; do
   case "$arg" in
     --no-sandbox|--ozone-platform=*|--disable-gpu) continue ;;
-    subir|canales|estado|iniciar-sesion|sincronizar|crear-wdcat|ayuda|help|version|--help|-h|--version|-v)
+    subir|canales|estado|iniciar-sesion|sincronizar|actualizar|crear-wdcat|ayuda|help|version|--help|-h|--version|-v)
       # AppRun puede anteponer --no-sandbox: fuera antes de la CLI
       shift_count=0
       for a in "$@"; do case "$a" in --no-sandbox|--disable-gpu) shift_count=$((shift_count+1));; *) break;; esac; done

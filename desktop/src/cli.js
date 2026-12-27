@@ -16,6 +16,8 @@ Uso:
                                         Sube sin abrir la ventana
   mediatel sincronizar --canal <número|nombre|id>
                                         Cataloga lo que ya hay en el canal
+  mediatel actualizar --canal <número|nombre|id>
+                                        Relee wdcat.bin y refresca el catálogo local
   mediatel crear-wdcat --canal <número|nombre|id>
                                         Crea wdcat.bin vacío si no existe
   mediatel ayuda                        Esta ayuda
@@ -40,13 +42,14 @@ Datos en ~/.config/mediatel, los mismos en gráfica y terminal.
 Por SSH funciona igual: la terminal no necesita pantalla (DISPLAY).
 
 Ejemplos:
-  ./mediatel-linux-1.0.7.AppImage canales
-  ./mediatel-linux-1.0.7.AppImage estado
-  ./mediatel-linux-1.0.7.AppImage iniciar-sesion
-  ./mediatel-linux-1.0.7.AppImage subir pelicula.mp4 --canal 2
-  ./mediatel-linux-1.0.7.AppImage subir *.mp4 --canal "Videoclips"
-  MEDIATEL_CANAL=2 ./mediatel-linux-1.0.7.AppImage subir video.mp4
-  ./mediatel-linux-1.0.7.AppImage sincronizar --canal 1
+  ./mediatel-linux-1.0.8.AppImage canales
+  ./mediatel-linux-1.0.8.AppImage estado
+  ./mediatel-linux-1.0.8.AppImage iniciar-sesion
+  ./mediatel-linux-1.0.8.AppImage subir pelicula.mp4 --canal 2
+  ./mediatel-linux-1.0.8.AppImage subir *.mp4 --canal "Videoclips"
+  MEDIATEL_CANAL=2 ./mediatel-linux-1.0.8.AppImage subir video.mp4
+  ./mediatel-linux-1.0.8.AppImage sincronizar --canal 1
+  ./mediatel-linux-1.0.8.AppImage actualizar --canal 1
 
 La subida hace lo mismo que la interfaz: preview primero, troceo,
 cifrado del canal o general, portada y ficha en wdcat.bin.
@@ -67,7 +70,7 @@ function parseArgs(argv, env) {
   if (['version', '--version', '-v'].includes(first)) { out.cmd = 'version'; return out; }
   if (first === 'canales') { out.cmd = 'canales'; return out; }
   if (first === 'estado') { out.cmd = 'estado'; return out; }
-  if (!['subir', 'sincronizar', 'crear-wdcat', 'iniciar-sesion'].includes(first)) {
+  if (!['subir', 'sincronizar', 'actualizar', 'crear-wdcat', 'iniciar-sesion'].includes(first)) {
     out.error = `Comando no conocido: ${first}. Prueba «mediatel ayuda».`; return out; }
   out.cmd = first;
   for (let i = 1; i < args.length; i++) {
@@ -228,6 +231,10 @@ async function run(argv, deps) {
     try { const r = await service.createWdcatIfMissing(channel.chatId); log(r.message); return 0; }
     catch (e) { error('Error creando wdcat: ' + e.message); return 1; }
   }
+  if (opts.cmd === 'actualizar') {
+    try { const r = await service.refreshChannel(channel.chatId); log(r.message); return 0; }
+    catch (e) { error(e.message); return 1; }
+  }
   const loaded = await service.loadChannel(channel.chatId, { create: true });
   const catalog = loaded.catalog;
   if (loaded.created) log('Canal nuevo: wdcat.bin creado vacío; se irá llenando.');
@@ -284,6 +291,6 @@ async function run(argv, deps) {
 }
 const isCli = argv => {
   const first = argv.find(a => !a.startsWith('--ozone') && !a.startsWith('--no-sandbox'));
-  return !!first && ['subir', 'canales', 'estado', 'iniciar-sesion', 'sincronizar', 'crear-wdcat', 'ayuda', '--help', '-h', 'help', 'version', '--version', '-v'].includes(first);
+  return !!first && ['subir', 'canales', 'estado', 'iniciar-sesion', 'sincronizar', 'actualizar', 'crear-wdcat', 'ayuda', '--help', '-h', 'help', 'version', '--version', '-v'].includes(first);
 };
 module.exports = { AYUDA, parseArgs, resolveChannel, listChannels, run, isCli, visibleName };

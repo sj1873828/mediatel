@@ -103,6 +103,7 @@ const handlers = {
   listChats: async limit => tg.listChats(limit || 200),
   checkAccess: async (chatId, pass) => store.checkAccess(chatId, pass),
   loadChannel: async (chatId, create) => service.loadChannel(chatId, { create: create !== false }),
+  refreshChannel: async chatId => service.refreshChannel(chatId),
   pushCatalog: async (chatId, cat) => service.pushCatalog(chatId, cat),
   createWdcat: async chatId => service.createWdcatIfMissing(chatId),
   saveCatalogLocal: async (chatId, cat) => { store.saveCatalog(chatId, cat); return true; },

@@ -71,6 +71,13 @@ async function loadChannel(chatId, options) {
     }
     return { catalog: local, error: lastCatalogError, created: false };
   }
+  const merged = mergeCatalogs(local, remote);
+  store.saveCatalog(chatId, merged);
+  return { catalog: merged, error: '' };
+}
+// Fusión wdcat: manda el remoto; se conservan fichas solo locales,
+// portadas, favoritos y posición de ambos lados.
+function mergeCatalogs(local, remote) {
   const byId = new Map();
   for (const e of local.entries || []) byId.set(e.id, e);
   for (const e of remote.entries || []) {
@@ -83,15 +90,33 @@ async function loadChannel(chatId, options) {
     }
     byId.set(e.id, e);
   }
-  const merged = {
+  return {
     format: 'wdcat', version: 1,
     revision: Math.max(remote.revision || 0, local.revision || 0),
     updatedAt: [remote.updatedAt || '', local.updatedAt || ''].sort().pop(),
     entries: [...byId.values()],
     playlists: (remote.playlists && remote.playlists.length) ? remote.playlists : (local.playlists || []),
   };
+}
+// «Actualizar»: relee wdcat.bin remoto ignorando la caché local
+// (p. ej. tras subir desde otro dispositivo), fusiona sin perder
+// favoritos/posición. Si no hay wdcat o no descifra, error claro
+// y el catálogo local queda intacto (no se crea nada).
+async function refreshChannel(chatId) {
+  const local = store.loadCatalog(chatId);
+  const before = new Set((local.entries || []).map(e => e.id));
+  let remote = null;
+  try { remote = await fetchCatalog(chatId); }
+  catch (e) { throw new Error(`No se pudo leer wdcat.bin del canal: ${e.message}. Se mantiene la galería local.`); }
+  if (!remote) throw new Error((lastCatalogFound === 0
+    ? 'Este canal aún no tiene wdcat.bin: sube un archivo o sincroniza para crearlo.'
+    : (lastCatalogError || 'No se pudo descifrar wdcat.bin: revisa la contraseña de este canal en Ajustes')) +
+    ' Se mantiene la galería local.');
+  const merged = mergeCatalogs(local, remote);
   store.saveCatalog(chatId, merged);
-  return { catalog: merged, error: '' };
+  const nuevas = (remote.entries || []).filter(e => !before.has(e.id)).length;
+  return { catalog: merged, total: merged.entries.length, nuevas,
+    message: `Actualizado desde wdcat.bin: ${merged.entries.length} fichas en total, ${nuevas} nueva(s).` };
 }
 function webdavName(chatId) {
   const first = store.get().channels[0];
@@ -375,4 +400,4 @@ async function fetchPreview(chatId, entry) {
   }
   return false;
 }
-module.exports = { typeOf, loadChannel, createWdcatIfMissing, catalogCreated: () => lastCatalogCreated, pushCatalog, webdavRestore, readEntryRange, downloadEntry, downloadGroup, upload, deleteEntries, syncOpen, fetchPreview, lastError: () => lastCatalogError };
+module.exports = { typeOf, loadChannel, refreshChannel, mergeCatalogs, createWdcatIfMissing, catalogCreated: () => lastCatalogCreated, pushCatalog, webdavRestore, readEntryRange, downloadEntry, downloadGroup, upload, deleteEntries, syncOpen, fetchPreview, lastError: () => lastCatalogError };

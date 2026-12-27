@@ -160,3 +160,18 @@ test('store: secreto enc: ilegible no se pisa al guardar', () => {
   assert.equal(raw.sec_session, enc);
   assert.equal(raw.channels[0].sec_password, enc);
 });
+
+test('actualizar relee wdcat y dice fichas/nuevas', async () => {
+  const a = deps({ channels, apiId: '1', apiHash: 'h', session: 's' });
+  a.deps.service.refreshChannel = async chatId => {
+    assert.equal(chatId, '-100222');
+    return { total: 7, nuevas: 2, message: 'Actualizado desde wdcat.bin: 7 fichas en total, 2 nueva(s).' };
+  };
+  assert.equal(cli.isCli(['actualizar', '--canal', '2']), true);
+  assert.equal(await cli.run(['actualizar', '--canal', '2'], a.deps), 0);
+  assert.match(a.lines.join('\n'), /7 fichas en total, 2 nueva/);
+  const b = deps({ channels, apiId: '1', apiHash: 'h', session: 's' });
+  b.deps.service.refreshChannel = async () => { throw new Error('Este canal aún no tiene wdcat.bin. Se mantiene la galería local.'); };
+  assert.equal(await cli.run(['actualizar', '--canal', '1'], b.deps), 1);
+  assert.match(b.errors.join('\n'), /Se mantiene la galería local/);
+});

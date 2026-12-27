@@ -406,6 +406,11 @@ $('menuBtn').onclick = () => {
   const viewName = { caratula: 'Carátula', galeria: 'Galería', lista: 'Lista', tarjeta: 'Tarjeta' }[S.view || 'caratula'];
   const typeName = { video: 'Vídeo', image: 'Imagen', audio: 'Audio', other: 'Archivos', all: 'Todo' }[typeFilter];
   showMenu([
+    { label: '↻ Actualizar', fn: async () => {
+        status('Leyendo wdcat.bin del canal…');
+        try { const r = await call('refreshChannel', channel.chatId);
+          catalog = r.catalog; status(r.message); renderGallery(); }
+        catch (e) { status(e.message); } } },
     { label: '⬆ Subir', fn: uploadFiles },
     { label: selecting ? `☑ Borrar seleccionados (${selected.size})` : '☑ Seleccionar', fn: async () => {
         if (!selecting) { selecting = true; selected.clear(); renderGallery(); status('Toca los archivos y vuelve a ⋮'); return; }

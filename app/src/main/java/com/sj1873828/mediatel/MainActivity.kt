@@ -368,6 +368,9 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
                 DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
                     @Composable fun item(label: String, action: () -> Unit) {
                         DropdownMenuItem(text = { Text(label) }, onClick = { menuOpen = false; action() }) }
+                    item("Actualizar") { run("Leyendo wdcat.bin del canal…") {
+                        if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes para actualizar")
+                        Service.refreshChannel(ctx, channel.chatId) } }
                     item("Subir") { uploadLauncher.launch(arrayOf("*/*")) }
                     item("Seleccionar") { selecting = true }
                     item((if (externalPlayer) "✓ " else "") + "Reproductor externo") {

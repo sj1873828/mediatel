@@ -8,6 +8,17 @@ de ytdltel.
 
 Autor: Ángel
 
+## Versión 1.0.9
+
+- **«Actualizar» en el ⋮ del canal**: relee `wdcat.bin` remoto
+  ignorando la caché local (p. ej. tras subir desde otro
+  dispositivo), fusiona sin perder favoritos ni posición,
+  repinta la galería y dice cuántas fichas hay y cuántas son
+  nuevas. Si no hay wdcat o no descifra con la contraseña,
+  avisa con claridad y la galería local queda intacta.
+  Linux equivalente: 1.0.8, también con comando `actualizar`
+  en terminal.
+
 ## Versión 1.0.8
 
 - Cliente TDLib cerrado o en error con sesión guardada se

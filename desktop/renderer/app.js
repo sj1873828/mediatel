@@ -91,7 +91,7 @@ async function renderHome() {
   const main = $('main');
   if (!S.channels.length) {
     main.innerHTML = `<div class="empty">Todavía no hay canales.<br><br>
-      Importa tu copia cifrada .wdfotos o añade canales en Ajustes ⚙</div>`;
+      Importa tu copia cifrada mediatel (.mediatel/.wdfotos) o añade canales en Ajustes ⚙</div>`;
     return;
   }
   main.innerHTML = '<div class="grid channels">' + S.channels.map((c, i) => {
@@ -119,7 +119,7 @@ async function renderHome() {
   for (let i = 0; i < S.channels.length; i++) {
     if (S.channels[i].hasAccess && !unlocked.has(String(S.channels[i].chatId))) continue;
     try {
-      const { catalog: cat } = await call('loadChannel', S.channels[i].chatId);
+      const { catalog: cat } = await call('loadChannel', S.channels[i].chatId, false);
       const first = (cat.entries || []).find(e => cover(e));
       const img = $('chimg' + i), count = $('chcount' + i);
       if (img && first) img.src = cover(first);
@@ -133,9 +133,9 @@ async function openChannel(c) {
   typeFilter = c.typeFilter || 'video';
   header(); status('Cargando wdcat.bin…');
   try {
-    const r = await call('loadChannel', c.chatId);
+    const r = await call('loadChannel', c.chatId, true);
     catalog = r.catalog;
-    status(r.error || `${(catalog.entries || []).length} archivos`);
+    status(r.error || r.info || `${(catalog.entries || []).length} archivos`);
   } catch (e) { catalog = { entries: [], playlists: [] }; status(e.message); }
   renderGallery();
 }
@@ -496,8 +496,10 @@ async function renderSettings() {
     <div class="btnrow"><button class="btn primary" id="loginBtn">Iniciar sesión</button>
       <button class="btn" id="connectBtn">Conectar</button>
       <button class="btn danger" id="logoutBtn">Cerrar sesión</button></div>
-    <h2>Copia cifrada .wdfotos</h2>
-    <p class="muted">Compatible con ytdltel, wdFotos y mediatel Android. Al importar se aplican
+    <h2>Copia cifrada mediatel (.mediatel)</h2>
+    <p class="muted">Archivo .mediatel, compatible con las copias .wdfotos de ytdltel/wdFotos
+      (por dentro sigue el mismo formato, con app wdFotos, para poder importarla allí).
+      Al importar se aplican
       cuenta, canales y ajustes; en Linux la sesión es propia, así que la primera vez te pedirá
       el código de Telegram una vez.</p>
     <div class="btnrow"><button class="btn primary" id="importBtn">Importar copia</button>
@@ -576,7 +578,12 @@ async function renderSettings() {
       if (S.channels.some(x => String(x.chatId) === String(c.chatId))) { status('Ese canal ya está guardado'); return; }
       S = await call('saveSettings', { channels: [...collectChannels(),
         { chatId: String(c.chatId), title: c.title, customName: '', typeFilter: 'video', password: '' }] });
-      status('Canal añadido'); renderSettings();
+      try {
+        const r = await call('loadChannel', String(c.chatId), true);
+        status(r.created ? 'Canal añadido: era nuevo y se ha creado su wdcat.bin vacío'
+          : r.error || 'Canal añadido');
+      } catch (e) { status('Canal añadido (wdcat se creará al entrar, sincronizar o subir)'); }
+      renderSettings();
     } catch (e) { status(e.message); }
   };
   document.querySelectorAll('.chanrow').forEach(row => {

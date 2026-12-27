@@ -6,6 +6,24 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
+## Versión 1.0.6
+
+- **Canal nuevo sin `wdcat.bin`**: no da error ni bloquea. Al
+  añadirlo o entrar se crea el catálogo vacío; sincronizar y
+  subir lo van llenando. En terminal, `subir` y el nuevo
+  `sincronizar` a un canal nuevo crean el wdcat igual.
+- **Sesión compartida gráfica/terminal**: datos fijos en
+  `~/.config/mediatel` (o `$XDG_CONFIG_HOME/mediatel`), lance la
+  AppImage desde donde se lance, con migración desde la carpeta
+  anterior. Nuevos comandos `estado` e `iniciar-sesion` (código y
+  2FA en la propia terminal); si falta sesión al subir y hay
+  api/teléfono, se inicia ahí mismo. Ayuda con ejemplos, progreso
+  por archivo/trozo/porcentaje y errores con la solución.
+- **Copia `mediatel.mediatel`** en lugar de `.wdfotos` en el
+  nombre visible; por dentro el mismo formato compatible
+  (`app:"wdFotos"`), e importa igual las copias `.wdfotos`.
+  Android equivalente: 1.0.7.
+
 ## Versión 1.0.5
 
 - **Compatibilidad cruzada con Android arreglada**: el cifrado era
@@ -75,13 +93,13 @@ Android sin perder su sesión.
 Sin abrir la interfaz gráfica, desde un terminal:
 
 ```sh
-./mediatel-linux-1.0.4.AppImage canales
-./mediatel-linux-1.0.4.AppImage subir pelicula.mp4 --canal 2
-./mediatel-linux-1.0.4.AppImage subir *.mp4 --canal "Videoclips"
-MEDIATEL_CANAL=2 ./mediatel-linux-1.0.4.AppImage subir video.mp4
+./mediatel-linux-1.0.6.AppImage canales
+./mediatel-linux-1.0.6.AppImage subir pelicula.mp4 --canal 2
+./mediatel-linux-1.0.6.AppImage subir *.mp4 --canal "Videoclips"
+MEDIATEL_CANAL=2 ./mediatel-linux-1.0.6.AppImage subir video.mp4
 ffmpeg -i entrada.mkv -c copy salida.mp4 && \
-  ./mediatel-linux-1.0.4.AppImage subir salida.mp4 --canal 1
-./mediatel-linux-1.0.4.AppImage ayuda
+  ./mediatel-linux-1.0.6.AppImage subir salida.mp4 --canal 1
+./mediatel-linux-1.0.6.AppImage ayuda
 ```
 
 - `canales` lista número, nombre e id de los canales guardados.
@@ -159,14 +177,14 @@ local por rangos, descifrando al vuelo sin bajar el archivo entero.
 cd desktop
 npm ci
 npm test
-npm run dist   # dist/mediatel-linux-1.0.4.AppImage
+npm run dist   # dist/mediatel-linux-1.0.6.AppImage
 ```
 
 En GitHub Actions lo hace `.github/workflows/appimage.yml`:
 pruebas de formato, compilación de la AppImage y publicación en la
 Release `appimage-latest` como `mediatel-linux-<versión>.AppImage`.
 
-Para ejecutarla en Arch: `chmod +x mediatel-linux-1.0.4.AppImage` y
-doble clic o `./mediatel-linux-1.0.4.AppImage`.
+Para ejecutarla en Arch: `chmod +x mediatel-linux-1.0.6.AppImage` y
+doble clic o `./mediatel-linux-1.0.6.AppImage`.
 
 Autor: Ángel

@@ -11,7 +11,8 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.crypto.AEADBadTagException
 
-// Copia completa `.wdfotos` idéntica a la de ytdltel/wdFotos:
+// Copia completa mediatel (`.mediatel`; antes `.wdfotos`),
+// idéntica por dentro a la de ytdltel/wdFotos:
 // zip cifrado entero con WDF1 (AES-256-GCM + PBKDF2-HMAC-SHA256
 // 120.000 iteraciones, AAD "wdFotos-telegram-v1") con
 // meta.json {app:"wdFotos", kind:"full-backup", version:1,
@@ -144,7 +145,7 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.6")
+            .put("appVersion", "mediatel-1.0.7")
             .put("prefs", prefMap)
             .put("secure", secure)
     }
@@ -204,7 +205,7 @@ object WdFotosBackup {
     // instalación actual.
     fun importBytes(context: Context, data: ByteArray, password: String): ImportResult {
         if (!Crypto.isWdf1(data)) {
-            throw Exception("El archivo no es una copia cifrada .wdfotos (falta la cabecera WDF1)")
+            throw Exception("El archivo no es una copia cifrada mediatel/.wdfotos (falta la cabecera WDF1)")
         }
         val zip = try {
             Crypto.decrypt1(data, password)
@@ -223,7 +224,7 @@ object WdFotosBackup {
                         when {
                             entry.name == "meta.json" ->
                                 meta = JSONObject(String(bytes, Charsets.UTF_8))
-                            entry.name == "wdfotos_telegram.json" -> history = bytes
+                            entry.name == "wdfotos_telegram.json" || entry.name == "mediatel_telegram.json" -> history = bytes
                             entry.name.startsWith("tdlib/") ->
                                 tdlibFiles[entry.name.substring(6)] = bytes
                         }

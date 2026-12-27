@@ -55,7 +55,7 @@ test('ayuda y canales sin sesión', async () => {
   assert.match(a.lines.join('\n'), /--canal/);
   const b = deps({ channels });
   assert.equal(await cli.run(['canales'], b.deps), 0);
-  assert.match(b.lines[0], /^1\. Música \(original: Videoclips\) — id -100111$/);
+  assert.match(b.lines[0], /1\. ★ Música \(original: Videoclips\) — id -100111 · vídeos/);
   const c = deps({ channels: [] });
   assert.equal(await cli.run(['canales'], c.deps), 3);
 });
@@ -67,5 +67,31 @@ test('subir sin sesión: error claro código 3', async () => {
   fs.writeFileSync(f, 'x');
   assert.equal(await cli.run(['subir', f, '--canal', '2'], a.deps), 3);
   assert.match(a.errors.join('\n'), /sesión de Telegram/);
+  fs.unlinkSync(f);
+});
+
+test('estado e iniciar-sesion sin datos: mensajes con solución', async () => {
+  const a = deps({ channels, apiId: '', apiHash: '', session: '' });
+  a.deps.store.dataDir = () => '/home/angel/.config/mediatel';
+  assert.equal(await cli.run(['estado'], a.deps), 3);
+  assert.match(a.lines.join('\n'), /\.config\/mediatel/);
+  assert.match(a.lines.join('\n'), /iniciar-sesion/);
+  const b = deps({ channels, apiId: '', apiHash: '', session: '' });
+  assert.equal(await cli.run(['iniciar-sesion'], b.deps), 3);
+  assert.match(b.errors.join('\n'), /--telefono/);
+});
+
+test('subir a canal nuevo: wdcat creado y progreso', async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const f = path.join(os.tmpdir(), 'mediatel-cli-nuevo.mp4');
+  fs.writeFileSync(f, 'x');
+  const a = deps({ channels, apiId: '1', apiHash: 'h', session: 's', chunkMb: 1, captureSec: 30 });
+  a.deps.service.loadChannel = async () => ({ catalog: { entries: [] }, error: '', created: true });
+  a.deps.service.upload = async (chatId, cat, file, cover, dur, progress) => {
+    progress('Subiendo x: trozo 1 de 1 (0 %)'); return { parts: [1] };
+  };
+  assert.equal(await cli.run(['subir', f, '--canal', '2'], a.deps), 0);
+  assert.match(a.lines.join('\n'), /wdcat\.bin creado/);
+  assert.match(a.lines.join('\n'), /✓ Subido/);
   fs.unlinkSync(f);
 });

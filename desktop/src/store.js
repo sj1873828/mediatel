@@ -14,11 +14,30 @@ const defaults = () => ({
   rawPrefs: {}, rawSecure: {},
 });
 let settings = defaults();
+let secretUnreadable = false;
 const SECRET_KEYS = ['apiHash', 'botToken', 'session', 'generalPassword', 'webdavPassword'];
 
-function init(userDataDir, electronSafeStorage) {
+function init(userDataDir, electronSafeStorage, legacyDirs) {
   dir = userDataDir; safeStorage = electronSafeStorage;
   fs.mkdirSync(dir, { recursive: true });
+  // Migración: si los datos estaban en otra carpeta (userData de
+  // Electron según nombre/versión de la AppImage), se traen aquí
+  // para que gráfica y terminal compartan siempre la sesión.
+  if (!fs.existsSync(path.join(dir, 'settings.json')) && legacyDirs) {
+    for (const legacy of legacyDirs) {
+      try {
+        if (!legacy || legacy === dir || !fs.existsSync(path.join(legacy, 'settings.json'))) continue;
+        for (const name of fs.readdirSync(legacy)) {
+          if (name === 'settings.json' || /^catalog-.*\.json$/.test(name)) {
+            fs.copyFileSync(path.join(legacy, name), path.join(dir, name));
+          }
+        }
+        const td = path.join(legacy, 'tdlib-preserved');
+        if (fs.existsSync(td)) fs.cpSync(td, path.join(dir, 'tdlib-preserved'), { recursive: true });
+        break;
+      } catch (e) {}
+    }
+  }
   const f = path.join(dir, 'settings.json');
   if (fs.existsSync(f)) {
     try {
@@ -42,7 +61,8 @@ function unprotect(v) {
   try {
     if (v.startsWith('enc:')) return safeStorage.decryptString(Buffer.from(v.slice(4), 'base64'));
     if (v.startsWith('b64:')) return Buffer.from(v.slice(4), 'base64').toString('utf8');
-  } catch (e) { return ''; }
+  } catch (e) { secretUnreadable = true; return ''; }
+  if (v.startsWith('enc:')) secretUnreadable = true;
   return '';
 }
 function save() {
@@ -94,4 +114,4 @@ function loadCatalog(chatId) {
 }
 function saveCatalog(chatId, cat) { fs.writeFileSync(catalogFile(chatId), JSON.stringify(normalizeCatalog(cat))); }
 function tdlibPreservedDir() { return path.join(dir, 'tdlib-preserved'); }
-module.exports = { init, get, update, save, effectivePassword, checkAccess, hashAccess, loadCatalog, saveCatalog, tdlibPreservedDir, dataDir: () => dir };
+module.exports = { init, get, secretUnreadable: () => secretUnreadable, update, save, effectivePassword, checkAccess, hashAccess, loadCatalog, saveCatalog, tdlibPreservedDir, dataDir: () => dir };

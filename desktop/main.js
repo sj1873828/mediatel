@@ -102,7 +102,7 @@ const handlers = {
   tgLogout: async () => { await tg.logout(); return true; },
   listChats: async limit => tg.listChats(limit || 200),
   checkAccess: async (chatId, pass) => store.checkAccess(chatId, pass),
-  loadChannel: async chatId => service.loadChannel(chatId),
+  loadChannel: async (chatId, create) => service.loadChannel(chatId, { create: create !== false }),
   pushCatalog: async (chatId, cat) => service.pushCatalog(chatId, cat),
   saveCatalogLocal: async (chatId, cat) => { store.saveCatalog(chatId, cat); return true; },
   syncOpen: async (chatId, cat, firstImageCover) => service.syncOpen(chatId, cat, firstImageCover, progress),
@@ -170,12 +170,12 @@ const handlers = {
     return service.downloadGroup(chatId, cat, groupId, r.filePaths[0], progress);
   },
   pickBackup: async () => {
-    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Copia cifrada', extensions: ['wdfotos'] }, { name: 'Todos', extensions: ['*'] }] });
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Copia mediatel', extensions: ['mediatel', 'wdfotos'] }, { name: 'Todos', extensions: ['*'] }] });
     return r.canceled ? null : r.filePaths[0];
   },
   importBackup: async (filePath, password) => backup.importBytes(fs.readFileSync(filePath), password),
   exportBackup: async password => {
-    const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), 'mediatel.wdfotos') });
+    const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), 'mediatel.mediatel') });
     if (r.canceled) return null;
     fs.writeFileSync(r.filePath, backup.exportBytes(password));
     return r.filePath;
@@ -190,7 +190,16 @@ const handlers = {
   openExternal: async url => { await shell.openExternal(url); return true; },
 };
 app.whenReady().then(async () => {
-  store.init(process.env.MEDIATEL_DATOS || app.getPath('userData'), safeStorage);
+  // Directorio de datos fijo, igual en gráfica y terminal lance
+  // desde donde se lance la AppImage: ~/.config/mediatel (o
+  // $XDG_CONFIG_HOME/mediatel). Antes era el userData de Electron,
+  // que puede variar con el nombre de la AppImage, y la terminal
+  // no encontraba la sesión guardada por la gráfica.
+  const configHome = process.env.XDG_CONFIG_HOME || path.join(app.getPath('home'), '.config');
+  const dataDir = process.env.MEDIATEL_DATOS || path.join(configHome, 'mediatel');
+  const legacyDirs = [app.getPath('userData'),
+    path.join(configHome, 'Mediatel'), path.join(configHome, 'com.sj1873828.mediatel')];
+  store.init(dataDir, safeStorage, legacyDirs);
   if (cliMode) {
     let code = 1;
     try {

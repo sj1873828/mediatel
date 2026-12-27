@@ -18,10 +18,12 @@ function typeOf(name, mime) {
   return 'other';
 }
 let lastCatalogError = '';
+let lastCatalogFound = 0;
+let lastCatalogCreated = false;
 async function fetchCatalog(chatId) {
   const password = store.effectivePassword(chatId);
   let best = null, offsetId = 0, scanned = 0, found = 0;
-  lastCatalogError = '';
+  lastCatalogError = ''; lastCatalogCreated = false;
   while (scanned < 2000) {
     const msgs = await tg.history(chatId, offsetId, 100);
     if (!msgs.length) break;
@@ -43,15 +45,32 @@ async function fetchCatalog(chatId) {
     }
     if (msgs.length < 100) break;
   }
-  if (!best && !found) lastCatalogError = 'No se encontró wdcat.bin en este canal todavía';
+  lastCatalogFound = found;
   return best;
 }
-async function loadChannel(chatId) {
+async function loadChannel(chatId, options) {
   const local = store.loadCatalog(chatId);
   let remote = null;
   try { remote = await fetchCatalog(chatId); }
   catch (e) { lastCatalogError = 'Error buscando wdcat.bin: ' + e.message; }
-  if (!remote) return { catalog: local, error: lastCatalogError };
+  if (!remote) {
+    // Canal nuevo sin wdcat.bin: no es un error ni un impedimento.
+    // Al entrar (no al listar en inicio) se crea el catálogo y al
+    // sincronizar/subir se va modificando.
+    const create = !options || options.create !== false;
+    if (create && lastCatalogFound === 0 && !lastCatalogError) {
+      try {
+        const cat = await pushCatalog(chatId, local);
+        lastCatalogCreated = true;
+        return { catalog: cat, error: '', created: true,
+          info: 'Canal nuevo: wdcat.bin creado. Sincroniza o sube archivos y se irá llenando.' };
+      } catch (e) {
+        return { catalog: local, created: false,
+          error: `Canal nuevo sin wdcat.bin todavía (no se pudo crear: ${e.message}). Puedes sincronizar o subir archivos igualmente.` };
+      }
+    }
+    return { catalog: local, error: lastCatalogError, created: false };
+  }
   const byId = new Map();
   for (const e of local.entries || []) byId.set(e.id, e);
   for (const e of remote.entries || []) {
@@ -228,7 +247,7 @@ async function upload(chatId, cat, filePath, coverB64, durationSec, progress, op
     const partsCount = data.length <= chunkBytes ? 1 : Math.ceil(data.length / chunkBytes);
     entry.format = partsCount > 1 ? 'PARTS' : encrypt && entry.streaming ? 'WDF2' : encrypt ? 'WDF1' : null;
     for (let idx = 0; idx < partsCount; idx++) {
-      if (progress) progress(`Subiendo ${name}: trozo ${idx + 1} de ${partsCount}`);
+      if (progress) progress(`Subiendo ${name}: trozo ${idx + 1} de ${partsCount} (${Math.round(idx / partsCount * 100)} %)`);
       const plain = data.subarray(idx * chunkBytes, Math.min(data.length, (idx + 1) * chunkBytes));
       let toSend, remoteName, fmt;
       if (encrypt) {
@@ -308,7 +327,7 @@ async function syncOpen(chatId, cat, firstImageCover, progress) {
     added++;
     if (progress) progress(`Sincronizando: ${added} añadidos`);
   }
-  if (added) await pushCatalog(chatId, cat);
+  if (added || !cat.revision) await pushCatalog(chatId, cat); // sincronizar crea el wdcat si era nuevo
   return added;
 }
 async function fetchPreview(chatId, entry) {
@@ -330,4 +349,4 @@ async function fetchPreview(chatId, entry) {
   }
   return false;
 }
-module.exports = { typeOf, loadChannel, pushCatalog, webdavRestore, readEntryRange, downloadEntry, downloadGroup, upload, deleteEntries, syncOpen, fetchPreview, lastError: () => lastCatalogError };
+module.exports = { typeOf, loadChannel, catalogCreated: () => lastCatalogCreated, pushCatalog, webdavRestore, readEntryRange, downloadEntry, downloadGroup, upload, deleteEntries, syncOpen, fetchPreview, lastError: () => lastCatalogError };

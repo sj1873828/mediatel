@@ -8,6 +8,18 @@ de ytdltel.
 
 Autor: Ángel
 
+## Versión 1.0.7
+
+- **Canal nuevo sin `wdcat.bin`**: ya no da error ni es un
+  impedimento. Al añadir o entrar en el canal se crea el catálogo
+  vacío, y al sincronizar o subir archivos se va modificando.
+- **Copia `mediatel.mediatel`**: el archivo exportado se llama e
+  identifica como mediatel (`.mediatel`) en lugar de `.wdfotos`.
+  Por dentro sigue el mismo formato (WDF1, `meta.json` con
+  `app:"wdFotos"`, histórico y sesión), así que se sigue pudiendo
+  importar en ytdltel/wdFotos, y mediatel importa igual las copias
+  antiguas `.wdfotos`. Linux equivalente: 1.0.6.
+
 ## Versión 1.0.6
 
 - **Compatibilidad cruzada con Linux arreglada**: el cifrado era

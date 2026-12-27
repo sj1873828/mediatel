@@ -72,7 +72,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.6 — Autor: Ángel
+// mediatel 1.0.7 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -892,12 +892,12 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         val importing = pendingImport != null
         var pass by remember(pendingExport, pendingImport) { mutableStateOf("") }
         AlertDialog(onDismissRequest = { pendingExport = null; pendingImport = null },
-            title = { Text("Copia .wdfotos") },
+            title = { Text("Copia mediatel") },
             text = { Column {
                 Text(if (importing) "Contraseña de la copia que vas a importar (la misma con la que se exportó en ytdltel/wdFotos)."
                      else "Contraseña para cifrar la copia. La necesitarás para importarla en ytdltel, wdFotos o mediatel.", color = Muted)
                 RoundedField(pass, { pass = it }, Modifier.fillMaxWidth().padding(top = 10.dp),
-                    label = { Text("Contraseña de la copia .wdfotos") }, password = true)
+                    label = { Text("Contraseña de la copia mediatel") }, password = true)
             } },
             confirmButton = { TextButton(onClick = {
                 val uri = pendingImport ?: pendingExport!!; pendingExport = null; pendingImport = null
@@ -917,7 +917,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                     val bytes = WdFotosBackup.exportBytes(ctx, pass.ifEmpty { encPass })
                     ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
                         ?: throw Exception("No se pudo escribir el archivo")
-                    "Copia .wdfotos exportada: se puede importar en ytdltel, wdFotos y mediatel" }
+                    "Copia mediatel (.mediatel) exportada: se puede importar en mediatel, ytdltel y wdFotos" }
             }) { Text("Continuar") } },
             dismissButton = { TextButton(onClick = { pendingExport = null; pendingImport = null }) { Text("Cancelar") } })
     }
@@ -1000,7 +1000,12 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             Text("＋ ${ch.title}", color = Accent, fontSize = 17.sp,
                 modifier = Modifier.fillMaxWidth().clickable {
                     channels = (channels + Channel(ch.chatId, ch.title)).toMutableList()
-                    Store.saveChannels(ctx, channels); status = "Canal añadido: ${ch.title}. Ponle nombre y tipo arriba."
+                    Store.saveChannels(ctx, channels)
+                    run("Canal añadido: creando wdcat.bin si es nuevo…") {
+                        if (Td.ensure(ctx)) Service.loadChannel(ctx, ch.chatId)
+                        "Canal añadido: ${ch.title}. " +
+                            if (Service.lastCatalogCreated) "Era nuevo: wdcat.bin creado vacío; al sincronizar o subir se irá llenando."
+                            else "Ponle nombre y tipo arriba." }
                 }.padding(vertical = 8.dp))
         }
 
@@ -1041,16 +1046,16 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             val cat = Service.webdavRestore(ctx, first.chatId) ?: throw Exception("No hay copia en WebDAV")
             "wdcat restaurado: ${cat.entries.size} fichas" } }
         Spacer(Modifier.height(16.dp))
-        Text("Copia cifrada .wdfotos", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
-        Text("Compatible con ytdltel/wdFotos: sesión, canales y ajustes de Telegram. Al importar o exportar se pedirá la contraseña de la copia.", color = Muted)
+        Text("Copia cifrada mediatel (.mediatel)", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
+        Text("Archivo .mediatel, compatible con las copias .wdfotos de ytdltel/wdFotos (por dentro sigue el mismo formato, con app wdFotos, para que se pueda importar allí). Sesión, canales y ajustes de Telegram.", color = Muted)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill("Exportar copia") { exportLauncher.launch("copia.wdfotos") }
+            Pill("Exportar copia") { exportLauncher.launch("mediatel.mediatel") }
             Pill("Importar copia") { importLauncher.launch(arrayOf("*/*")) }
         }
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.6 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.7 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

@@ -50,11 +50,13 @@ object Service {
     // Último error al buscar wdcat.bin, para mostrarlo en pantalla
     // en lugar de fallar en silencio con el catálogo local sin portadas.
     @Volatile var lastCatalogError = ""
+    @Volatile var lastCatalogFound = 0
+    @Volatile var lastCatalogCreated = false
     // Busca wdcat.bin en el historial y devuelve el de mayor revisión.
     fun fetchCatalog(ctx: Context, chatId: Long): Catalog? {
         val password = Store.effectivePassword(ctx, chatId)
         var best: Catalog? = null; var from = 0L; var scanned = 0; var found = 0
-        lastCatalogError = ""
+        lastCatalogError = ""; lastCatalogCreated = false
         while (scanned < 2000) {
             val msgs = Td.history(chatId, from, 100); if (msgs.isEmpty()) break
             for (m in msgs) {
@@ -75,18 +77,30 @@ object Service {
             }
             if (msgs.size < 100) break
         }
-        if (best == null && found == 0) lastCatalogError = "No se encontró wdcat.bin en este canal todavía"
+        lastCatalogFound = found
         return best
     }
     // Fusiona el wdcat remoto con el catálogo local (p. ej. el
-    // histórico importado de la copia .wdfotos, que no trae
+    // histórico importado de la copia mediatel/.wdfotos, que no trae
     // portadas): manda el remoto, se conservan fichas solo locales
     // y las portadas/favoritos/posición se completan de ambos lados.
     fun loadChannel(ctx: Context, chatId: Long): Catalog {
         val local = Store.loadCatalog(ctx, chatId)
         val remote = try { fetchCatalog(ctx, chatId) } catch (e: Exception) {
             lastCatalogError = "Error buscando wdcat.bin: ${e.message}"; null }
-        if (remote == null) return local
+        if (remote == null) {
+            // Canal nuevo sin wdcat.bin: no es un error. Se crea el
+            // catálogo (vacío, o con las fichas locales que hubiera)
+            // y al sincronizar/subir se irá modificando.
+            if (lastCatalogFound == 0 && lastCatalogError.isEmpty()) {
+                try { pushCatalog(ctx, chatId, local); lastCatalogCreated = true
+                    lastCatalogError = "Canal nuevo: wdcat.bin creado. Sincroniza o sube archivos y se irá llenando."
+                } catch (e: Exception) {
+                    lastCatalogError = "Canal nuevo sin wdcat.bin todavía (no se pudo crear: ${e.message}). " +
+                        "Puedes sincronizar o subir archivos igualmente." }
+            }
+            return local
+        }
         val byId = LinkedHashMap<String, Entry>()
         for (e in local.entries) byId[e.id] = e
         for (e in remote.entries) {
@@ -337,7 +351,8 @@ object Service {
                 groupId = if (firstImageCover) groupId else null, groupTitle = if (firstImageCover) groupTitle else null))
             added++; progress("Sincronizando: $added añadidos")
         }
-        if (added > 0) pushCatalog(ctx, chatId, cat)
+        // Sincronizar también crea el wdcat si el canal era nuevo.
+        if (added > 0 || cat.revision == 0) pushCatalog(ctx, chatId, cat)
         return added
     }
 

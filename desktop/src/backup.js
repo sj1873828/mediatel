@@ -1,5 +1,6 @@
 'use strict';
-// Copia .wdfotos idéntica a ytdltel/wdFotos/mediatel Android:
+// Copia mediatel (.mediatel; antes .wdfotos), idéntica por
+// dentro a ytdltel/wdFotos/mediatel Android:
 // zip cifrado entero WDF1 con meta.json, wdfotos_telegram.json y
 // tdlib/**. En Linux la sesión es MTProto propia, pero los tdlib/**
 // importados se conservan tal cual para reexportar sin perder la
@@ -65,7 +66,7 @@ function collectMeta() {
   if (s.generalPassword) secure.encryption_password_secure = s.generalPassword;
   if (s.webdavPassword) secure.mediatel_webdav_password = s.webdavPassword;
   if (s.botChatId) secure.telegram_chat_id = s.botChatId;
-  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.5', prefs, secure };
+  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.6', prefs, secure };
 }
 function exportBytes(password) {
   const zip = new AdmZip();
@@ -87,7 +88,7 @@ function exportBytes(password) {
   return C.encrypt1(zip.toBuffer(), password);
 }
 function importBytes(data, password) {
-  if (!C.isWdf1(data)) throw new Error('El archivo no es una copia cifrada .wdfotos (falta la cabecera WDF1)');
+  if (!C.isWdf1(data)) throw new Error('El archivo no es una copia cifrada mediatel/.wdfotos (falta la cabecera WDF1)');
   let zipBuf;
   try { zipBuf = C.decrypt1(data, password); }
   catch (e) { throw new Error('Contraseña de la copia incorrecta: no se ha importado nada'); }
@@ -98,7 +99,7 @@ function importBytes(data, password) {
     for (const entry of zip.getEntries()) {
       if (entry.isDirectory) continue;
       if (entry.entryName === 'meta.json') meta = JSON.parse(entry.getData().toString('utf8'));
-      else if (entry.entryName === 'wdfotos_telegram.json') history = JSON.parse(entry.getData().toString('utf8'));
+      else if (entry.entryName === 'wdfotos_telegram.json' || entry.entryName === 'mediatel_telegram.json') history = JSON.parse(entry.getData().toString('utf8'));
       else if (entry.entryName.startsWith('tdlib/')) tdlibFiles.push([entry.entryName.slice(6), entry.getData()]);
     }
   } catch (e) { throw new Error('Copia dañada o no reconocida: ' + e.message); }

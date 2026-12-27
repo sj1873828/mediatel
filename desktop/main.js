@@ -9,6 +9,22 @@ const store = require('./src/store');
 const tg = require('./src/telegram');
 const service = require('./src/service');
 const backup = require('./src/backup');
+const cli = require('./src/cli');
+const cover = require('./src/cover');
+
+// Modo terminal: «subir», «canales», «ayuda» sin abrir ventana.
+let cliArgs = process.argv.slice(app.isPackaged ? 1 : 2);
+if (!app.isPackaged && cliArgs.length && (cliArgs[0] === '.' || cliArgs[0].endsWith('.js'))) cliArgs = cliArgs.slice(1);
+cliArgs = cliArgs.filter(a => a !== '--no-sandbox');
+const cliMode = cli.isCli(cliArgs);
+if (cliMode) {
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('disable-gpu');
+  // Sin servidor gráfico también funciona: la CLI no abre ventana.
+  if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    app.commandLine.appendSwitch('ozone-platform', 'headless');
+  }
+}
 
 let win = null;
 const streams = new Map(); // token -> {chatId, entry}
@@ -148,8 +164,18 @@ const handlers = {
   },
   openExternal: async url => { await shell.openExternal(url); return true; },
 };
-app.whenReady().then(() => {
-  store.init(app.getPath('userData'), safeStorage);
+app.whenReady().then(async () => {
+  store.init(process.env.MEDIATEL_DATOS || app.getPath('userData'), safeStorage);
+  if (cliMode) {
+    let code = 1;
+    try {
+      code = await cli.run(cliArgs, { store, tg, service, cover,
+        log: t => console.log(t), error: t => console.error(t),
+        version: app.getVersion(), env: process.env });
+    } catch (e) { console.error('Error: ' + (e.message || e)); }
+    app.exit(code === null ? 0 : code);
+    return;
+  }
   startServer();
   for (const [name, fn] of Object.entries(handlers)) {
     ipcMain.handle(name, async (_e, ...args) => {

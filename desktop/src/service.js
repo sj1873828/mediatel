@@ -189,15 +189,15 @@ async function downloadGroup(chatId, cat, groupId, destBase, progress) {
   return dir;
 }
 
-async function upload(chatId, cat, filePath, coverB64, durationSec, progress) {
+async function upload(chatId, cat, filePath, coverB64, durationSec, progress, options) {
   const s = store.get();
   const name = path.basename(filePath);
   const data = fs.readFileSync(filePath);
   const type = typeOf(name, null);
-  const encrypt = !!s.encrypt;
+  const encrypt = options && options.encrypt !== undefined ? !!options.encrypt : !!s.encrypt;
   const password = store.effectivePassword(chatId);
   if (encrypt && !password) throw new Error('Falta la contraseña de cifrado de este canal (propia o general) en Ajustes');
-  const chunkMb = Math.min(1900, Math.max(1, s.chunkMb || 1));
+  const chunkMb = Math.min(1900, Math.max(1, (options && options.chunkMb) || s.chunkMb || 1));
   const chunkBytes = chunkMb * 1024 * 1024;
   const entry = {
     id: crypto.randomUUID(), title: name, artist: null, type, durationSec: durationSec || 0,

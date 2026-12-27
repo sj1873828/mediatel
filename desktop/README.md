@@ -58,6 +58,42 @@ Android sin perder su sesión.
   configure el usuario. Secretos cifrados con el llavero del
   sistema (safeStorage) cuando está disponible.
 
+## Terminal (CLI), versión 1.0.2
+
+Sin abrir la interfaz gráfica, desde un terminal:
+
+```sh
+./mediatel-linux-1.0.2.AppImage canales
+./mediatel-linux-1.0.2.AppImage subir pelicula.mp4 --canal 2
+./mediatel-linux-1.0.2.AppImage subir *.mp4 --canal "Videoclips"
+MEDIATEL_CANAL=2 ./mediatel-linux-1.0.2.AppImage subir video.mp4
+ffmpeg -i entrada.mkv -c copy salida.mp4 && \
+  ./mediatel-linux-1.0.2.AppImage subir salida.mp4 --canal 1
+./mediatel-linux-1.0.2.AppImage ayuda
+```
+
+- `canales` lista número, nombre e id de los canales guardados.
+- `--canal` es obligatorio si hay varios canales (si solo hay uno
+  puede omitirse) y acepta el número de esa lista, el nombre
+  visible, el nombre original o el id; si un nombre coincide con
+  varios, da error listando los candidatos con su id.
+- La subida hace exactamente lo mismo que la interfaz: preview
+  primero, troceo configurable, cifrado con la contraseña del
+  canal o la general, portada capturada en el segundo configurado
+  (30 por defecto, con FFmpeg si está instalado; sin FFmpeg sube
+  sin portada y avisa, no hay que instalar nada), ficha en el
+  `wdcat.bin` del canal y copia en WebDAV si está configurada.
+- Opciones: `--troceo-mb N`, `--segundo-captura N`, `--sin-cifrar`,
+  `--cifrar`, `--clave-acceso` para canales protegidos, y las
+  variables equivalentes `MEDIATEL_CANAL`, `MEDIATEL_TROCEO_MB`,
+  `MEDIATEL_SEGUNDO_CAPTURA`, `MEDIATEL_SIN_CIFRAR=1`,
+  `MEDIATEL_CLAVE_ACCESO`.
+- Usa la sesión y los ajustes ya guardados por la aplicación
+  gráfica (mismo directorio de datos). Si falta sesión o canal,
+  error claro y código de salida 3; 0 bien, 1 fallo de subida,
+  2 uso incorrecto. En cron o sin pantalla gráfica, envolver con
+  `xvfb-run -a`.
+
 ## Versión 1.0.1
 
 Canal protegido con contraseña de acceso: en Ajustes, por canal,
@@ -73,14 +109,14 @@ los campos de contraseña para mostrar u ocultar lo escrito.
 cd desktop
 npm ci
 npm test
-npm run dist   # dist/mediatel-linux-1.0.1.AppImage
+npm run dist   # dist/mediatel-linux-1.0.2.AppImage
 ```
 
 En GitHub Actions lo hace `.github/workflows/appimage.yml`:
 pruebas de formato, compilación de la AppImage y publicación en la
 Release `appimage-latest` como `mediatel-linux-<versión>.AppImage`.
 
-Para ejecutarla en Arch: `chmod +x mediatel-linux-1.0.1.AppImage` y
-doble clic o `./mediatel-linux-1.0.1.AppImage`.
+Para ejecutarla en Arch: `chmod +x mediatel-linux-1.0.2.AppImage` y
+doble clic o `./mediatel-linux-1.0.2.AppImage`.
 
 Autor: Ángel

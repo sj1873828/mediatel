@@ -157,7 +157,7 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.17")
+            .put("appVersion", "mediatel-1.0.18")
             .put("prefs", prefMap)
             .put("secure", secure)
     }
@@ -200,6 +200,7 @@ object WdFotosBackup {
                     .put("durationSec", e.durationSec)
                     .put("favorite", e.favorite)
                     .put("positionSec", e.positionSec)
+                    .put("lastPlayedAt", e.lastPlayedAt)
                     .put("playlists", JSONArray(e.playlists))
                     .put("groupId", e.groupId ?: JSONObject.NULL)
                     .put("groupTitle", e.groupTitle ?: JSONObject.NULL)
@@ -468,6 +469,7 @@ object WdFotosBackup {
                 userText = o.optString("userText"),
                 favorite = o.optBoolean("favorite"),
                 positionSec = o.optLong("positionSec"),
+                lastPlayedAt = o.optString("lastPlayedAt"),
                 groupId = if (o.isNull("groupId")) null else o.optString("groupId").ifEmpty { null },
                 groupTitle = if (o.isNull("groupTitle")) null else o.optString("groupTitle").ifEmpty { null },
                 coverSmall = if (o.isNull("coverSmall")) null else o.optString("coverSmall").ifEmpty { null },

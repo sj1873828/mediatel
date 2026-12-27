@@ -182,6 +182,70 @@ async function openChannel(c) {
   } catch (e) { catalog = { entries: [], playlists: [] }; status(e.message); }
   renderGallery();
 }
+
+// Multimedia tipo Series/Películas (misma lógica que
+// src/service.js, probada allí): cada imagen abre grupo y es la
+// portada, los archivos siguientes son su contenido hasta la
+// próxima imagen; groupId de wdcat manda y sin él se agrupa por
+// la secuencia. Episodios ordenados por número inicial «NNN_»,
+// título sin ese prefijo ni extensión, secciones según el último
+// reproducido (lastPlayedAt; si no hay, la posición guardada).
+const episodeNumber = t => { const m = String(t || '').match(/^(\d+)_/); return m ? parseInt(m[1], 10) : 0; };
+const cleanEpisodeTitle = t => String(t || '').replace(/^\d+_/, '').replace(/\.[^/.]+$/, '');
+const isCoverImage = e => e.type === 'image' ||
+  /\.(jpg|jpeg|png|gif|webp|bmp|heic|heif)$/i.test(e.title || '') ||
+  String(e.mimeType || '').startsWith('image/');
+const fmtSize = b => !b ? '' : b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB'
+  : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : b >= 1e3 ? Math.round(b / 1e3) + ' KB' : b + ' B';
+function sortEpisodes(content) {
+  return [...content].map((e, i) => [e, i])
+    .sort((a, b) => episodeNumber(a[0].title) - episodeNumber(b[0].title) || a[1] - b[1])
+    .map(x => x[0]);
+}
+function multimediaGroups(entries) {
+  let list = [...(entries || [])];
+  if (list.length > 1 && list.every(e => /^\d+_/.test(e.title || ''))) {
+    list = list.map((e, i) => [e, i])
+      .sort((a, b) => episodeNumber(a[0].title) - episodeNumber(b[0].title) || a[1] - b[1])
+      .map(x => x[0]);
+  }
+  const groups = new Map(); let current = null;
+  const groupFor = (key, head) => {
+    if (!groups.has(key)) groups.set(key, { key, head, members: [] });
+    return groups.get(key);
+  };
+  for (const e of list) {
+    if (isCoverImage(e)) { current = groupFor(e.groupId || ('portada-' + e.id), e); current.members.push(e); }
+    else if (e.groupId) { current = groupFor(e.groupId, e); current.members.push(e); }
+    else if (current) current.members.push(e);
+    else groupFor('solo-' + e.id, e).members.push(e);
+  }
+  return [...groups.values()].map(g => {
+    const head = g.members.find(isCoverImage) || g.members[0];
+    const content = sortEpisodes(g.members.filter(e => !isCoverImage(e)));
+    const rawTitle = head.groupTitle || g.members[0].groupTitle || head.title;
+    return { groupId: g.key, key: g.key, head,
+      title: cleanEpisodeTitle(rawTitle) || rawTitle,
+      members: g.members, content,
+      action: content.length > 1 ? 'grupo' : 'reproducir',
+      entry: content.length === 1 ? content[0] : head };
+  });
+}
+function groupSections(content) {
+  const ordered = sortEpisodes(content || []);
+  let lastIndex = -1, best = '';
+  ordered.forEach((e, i) => {
+    if (e.lastPlayedAt && e.lastPlayedAt > best) { best = e.lastPlayedAt; lastIndex = i; }
+  });
+  if (lastIndex < 0) ordered.forEach((e, i) => { if ((e.positionSec || 0) > 0) lastIndex = i; });
+  const vistos = lastIndex > 0 ? ordered.slice(0, lastIndex) : [];
+  const continuar = lastIndex >= 0 ? [ordered[lastIndex]] : [];
+  const pendientes = lastIndex >= 0 ? ordered.slice(lastIndex + 1) : ordered;
+  return { ordered, continuar, pendientes, vistos, lastIndex,
+    total: ordered.length, vistosCount: vistos.length,
+    pendientesCount: ordered.length - vistos.length,
+    focus: continuar[0] || pendientes[0] || vistos[0] || null };
+}
 function visibleEntries() {
   let list = [...(catalog.entries || [])];
   if (listFilter) {
@@ -189,25 +253,21 @@ function visibleEntries() {
     if (pl) list = pl.entryIds.map(id => list.find(e => e.id === id)).filter(Boolean);
   }
   if (typeFilter === 'multimedia' && !openGroup) {
-    // Una portada por grupo; sin grupo, el archivo mismo.
-    const groups = new Map();
-    for (const e of list) {
-      const k = e.groupId || ('solo-' + e.id);
-      if (!groups.has(k)) groups.set(k, []);
-      groups.get(k).push(e);
-    }
-    list = [...groups.values()].map(members => {
-      // La imagen que abre el grupo es la portada, no contenido:
-      // con un solo archivo dentro se reproduce directamente.
-      const content = members.filter(e => e.type !== 'image');
-      const base = content.length === 1 ? content[0] : members[0];
-      return { ...base, title: members[0].groupTitle || members[0].title,
-        coverSmall: members[0].coverSmall || base.coverSmall,
-        coverNormal: members[0].coverNormal || base.coverNormal,
-        favorite: members.some(e => e.favorite),
-        uploadedAt: members.map(e => e.uploadedAt).sort().pop(),
-        size: content.reduce((a, e) => a + (e.size || 0), 0),
-        _members: content.length };
+    // Galería solo portadas: una tarjeta por grupo. La imagen que
+    // abre el grupo es la portada, no contenido: con un solo
+    // archivo dentro se reproduce directamente.
+    list = multimediaGroups(list).map(g => {
+      const base = g.content.length === 1 ? g.content[0] : g.head;
+      return { ...base, title: g.title, groupId: g.key, _groupKey: g.key,
+        coverSmall: g.head.coverSmall || base.coverSmall,
+        coverNormal: g.head.coverNormal || base.coverNormal,
+        favorite: g.members.some(e => e.favorite),
+        uploadedAt: g.members.map(e => e.uploadedAt).sort().pop(),
+        size: g.content.reduce((a, e) => a + (e.size || 0), 0),
+        durationSec: g.content.length === 1 ? base.durationSec : 0,
+        positionSec: g.content.length === 1 ? base.positionSec : 0,
+        _search: g.members.map(e => e.title).join(' '),
+        _members: g.content.length };
     });
   } else if (typeFilter !== 'all' && typeFilter !== 'multimedia') {
     list = list.filter(e => typeFilter === 'other' ? e.type === 'other' : e.type === typeFilter);
@@ -215,7 +275,7 @@ function visibleEntries() {
   if (favOnly) list = list.filter(e => e.favorite);
   if (query) {
     const q = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    list = list.filter(e => (e.title + ' ' + (e.tags || []).join(' ') + ' ' + (e.userText || ''))
+    list = list.filter(e => (e.title + ' ' + (e._search || '') + ' ' + (e.tags || []).join(' ') + ' ' + (e.userText || ''))
       .toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(q));
   }
   const sort = S.sort || 'recent';
@@ -231,22 +291,52 @@ function renderGallery() {
   header();
   const main0 = $('main');
   if (openGroup) {
-    const members = (catalog.entries || []).filter(e => e.groupId === openGroup && e.type !== 'image');
-    const head = (catalog.entries || []).find(e => e.groupId === openGroup) || members[0];
-    main0.innerHTML = `<div class="grouphead">
-        ${head && cover(head) ? `<img src="${cover(head)}" alt="">` : ''}
-        <h2>${esc(head ? (head.groupTitle || head.title) : 'Grupo')}</h2>
-        <p class="muted">${members.length} archivo(s) en esta portada</p></div>
-      <div class="list">` + members.map(e => `<div class="row" data-id="${e.id}" tabindex="0">
-        ${cover(e) ? `<img src="${cover(e)}" alt="">` : '<img alt="">'}
-        <div class="cap"><b>${esc(e.title)}</b>
-        <div class="muted">${esc({video:'Vídeo',image:'Imagen',audio:'Audio',other:'Archivo'}[e.type] || e.type)} ${esc(fmtDur(e.durationSec))} ${e.favorite ? '★' : ''}</div></div></div>`).join('') + '</div>';
+    // Detalle tipo Series/Películas: portada de fondo y póster,
+    // contador Total | Vistos | Pendientes y secciones Continuar
+    // viendo / Pendientes / Vistos según el último reproducido.
+    // Miniatura de cada episodio = la portada del grupo.
+    const group = multimediaGroups(catalog.entries || []).find(g => g.key === openGroup);
+    const head = group ? group.head : null;
+    const sec = groupSections(group ? group.content : []);
+    const members = sec.ordered;
+    const thumb = head && cover(head) ? cover(head) : '';
+    const row = (e, visto) => {
+      const pct = e.durationSec && e.positionSec
+        ? Math.min(100, e.positionSec / e.durationSec * 100) : 0;
+      const meta = [{video:'Vídeo',image:'Imagen',audio:'Audio',other:'Archivo'}[e.type] || e.type,
+        fmtDur(e.durationSec), fmtSize(e.size), e.favorite ? '★' : '', visto ? '✓ Visto' : '']
+        .filter(Boolean).join(' · ');
+      return `<div class="row episode${visto ? ' visto' : ''}" data-id="${e.id}" tabindex="0">
+        ${thumb || cover(e) ? `<img src="${thumb || cover(e)}" alt="">` : '<img alt="">'}
+        <div class="cap"><b>${esc(cleanEpisodeTitle(e.title) || e.title)}</b>
+        <div class="muted">${esc(meta)}</div>
+        ${pct ? `<div class="epprogress"><div style="width:${pct}%"></div></div>` : ''}</div></div>`;
+    };
+    const section = (title, items, visto) => items.length
+      ? `<h3 class="sectiontitle">${title}</h3><div class="list">` +
+        items.map(e => row(e, visto)).join('') + '</div>' : '';
+    main0.innerHTML = `<div class="grouphero">
+        ${thumb ? `<img class="backdrop" src="${thumb}" alt="">` : ''}
+        <div class="grouphero-in">
+          ${thumb ? `<img class="poster" src="${thumb}" alt="">` : ''}
+          <div><h2>${esc(group ? group.title : 'Grupo')}</h2>
+          <p class="muted">Total: ${sec.total} | Vistos: ${sec.vistosCount} | Pendientes: ${sec.pendientesCount}</p>
+          <p class="muted">${members.length} archivo(s) en esta portada</p></div>
+        </div></div>` +
+      section('▶ Continuar viendo', sec.continuar, false) +
+      section('Pendientes', sec.pendientes, false) +
+      section('✓ Vistos', sec.vistos, true);
     main0.querySelectorAll('[data-id]').forEach(el => {
       const e = members.find(x => x.id === el.dataset.id);
       el.onclick = () => playEntry(e, members);
       el.oncontextmenu = ev => { ev.preventDefault(); entryMenu(e); };
       el.onkeydown = ev => { if (ev.key === 'Enter') el.click(); };
     });
+    // Foco en «Continuar viendo» o, si no hay, en el primero.
+    if (sec.focus) setTimeout(() => {
+      const el = main0.querySelector(`[data-id="${CSS.escape(sec.focus.id)}"]`);
+      if (el) el.focus();
+    }, 50);
     return;
   }
   const view = S.view || 'caratula';
@@ -277,7 +367,7 @@ function renderGallery() {
     const e = list.find(x => x.id === el.dataset.id);
     el.onclick = () => {
       if (selecting) { selected.has(e.id) ? selected.delete(e.id) : selected.add(e.id); renderGallery(); return; }
-      if (typeFilter === 'multimedia' && e.groupId && e._members > 1) { openGroup = e.groupId; renderGallery(); return; }
+      if (typeFilter === 'multimedia' && e._groupKey && e._members > 1) { openGroup = e._groupKey; renderGallery(); return; }
       playEntry(e, list);
     };
     el.oncontextmenu = ev => { ev.preventDefault(); entryMenu(e); };
@@ -289,7 +379,8 @@ async function pushAndRender(msg) {
   catch (e) { status('Error guardando wdcat: ' + e.message); }
   renderGallery();
 }
-function entryMenu(e) {
+function entryMenu(e0) {
+  const e = (catalog.entries || []).find(x => x.id === e0.id) || e0;
   const items = [
     { label: '▶ Reproducir', fn: () => playEntry(e, visibleEntries()) },
     { label: '🖥 Reproductor externo', fn: async () => { try { status('Abriendo en ' + await call('externalPlayer', channel.chatId, e) + '…'); } catch (x) { status(x.message); } } },
@@ -304,8 +395,10 @@ function entryMenu(e) {
     { label: '🏷 Etiquetas', fn: async () => { const t = await promptModal('Etiquetas', 'Separadas por comas', false, (e.tags || []).join(', '));
         if (t !== null) { e.tags = t.split(',').map(x => x.trim()).filter(Boolean); pushAndRender('Etiquetas guardadas'); } } },
   ];
-  if (e.groupId) items.push({ label: '⬇ Descargar grupo', fn: async () => {
-    try { const p = await call('downloadGroup', channel.chatId, catalog, e.groupId); if (p) status('Grupo descargado en ' + p); }
+  const groupKey = (multimediaGroups(catalog.entries || [])
+    .find(g => g.members.some(x => x.id === e.id) && g.content.length > 1) || {}).key || e.groupId;
+  if (groupKey) items.push({ label: '⬇ Descargar grupo', fn: async () => {
+    try { const p = await call('downloadGroup', channel.chatId, catalog, groupKey); if (p) status('Grupo descargado en ' + p); }
     catch (x) { status(x.message); } } });
   items.push({ label: '🗑 Eliminar', fn: async () => {
     if (await confirmModal('Eliminar', `Se borrarán «${e.title}», sus trozos, preview y ficha del wdcat en Telegram.`)) {
@@ -371,7 +464,9 @@ async function changeCover(e) {
       return c.toDataURL('image/webp', 0.8).split(',')[1];
     };
     const small = make(320), normal = make(720);
-    const targets = e.groupId ? catalog.entries.filter(x => x.groupId === e.groupId) : [e];
+    const grp = multimediaGroups(catalog.entries || []).find(g => g.members.some(x => x.id === e.id));
+    const targets = grp ? grp.members
+      : e.groupId ? catalog.entries.filter(x => x.groupId === e.groupId) : [e];
     for (const t of (targets.length ? targets : [e])) { t.coverSmall = small; t.coverNormal = normal; }
     await pushAndRender('Portada cambiada y guardada en wdcat: se verá en el otro dispositivo tras Actualizar');
   } catch (x) { status('No se pudo guardar la portada: ' + x.message); }
@@ -436,6 +531,7 @@ async function showDiagnostics() {
 }
 async function playEntry(e, queue) {
   playing = e; playQueue = queue || [];
+  if (e.type === 'video' || e.type === 'audio') e.lastPlayedAt = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
   $('player').classList.remove('hidden');
   $('playerTitle').textContent = e.title;
   const video = $('video'), audio = $('audio'), photo = $('photo');
@@ -493,7 +589,7 @@ async function playEntry(e, queue) {
 function nextInQueue() {
   const i = playQueue.findIndex(e => playing && e.id === playing.id);
   const next = playQueue.slice(i + 1).find(e => e.type === 'video' || e.type === 'audio');
-  if (next && listFilter) playEntry(next, playQueue);
+  if (next && (listFilter || openGroup)) playEntry(next, playQueue);
 }
 async function savePosition() {
   if (!channel || !catalog) return;

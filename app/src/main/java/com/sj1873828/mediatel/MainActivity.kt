@@ -81,7 +81,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.17 — Autor: Ángel
+// mediatel 1.0.18 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -101,6 +101,71 @@ private fun typeLabel(t: String) = when (t) { "video" -> "Vídeos"; "image" -> "
 private fun typeIcon(t: String) = when (t) { "video" -> "▶"; "image" -> "🖼"; "audio" -> "♪"; else -> "🗎" }
 private fun effectiveType(e: Entry): String =
     if (e.type in listOf("video", "image", "audio", "other")) e.type else Service.typeOf(e.title, e.mimeType)
+
+
+// Multimedia tipo Series/Películas (misma lógica que Linux,
+// probada allí): cada imagen abre grupo y es la portada, los
+// archivos siguientes son su contenido hasta la próxima imagen;
+// el groupId de wdcat (subida cifrada o sincronizar en abierto)
+// manda y sin él se agrupa por la secuencia del catálogo. Si
+// todos los nombres llevan número inicial «NNN_», la secuencia se
+// ordena por ese número antes de agrupar, como wdMedia.
+// Episodios ordenados por ese número, título sin prefijo ni
+// extensión y secciones según el último reproducido
+// (lastPlayedAt; en catálogos anteriores, la posición guardada).
+private fun episodeNumber(title: String): Int =
+    Regex("^(\\d+)_").find(title)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+private fun cleanEpisodeTitle(title: String): String =
+    title.replace(Regex("^\\d+_"), "").replace(Regex("\\.[^/.]+$"), "")
+private fun isCoverImage(e: Entry): Boolean = effectiveType(e) == "image"
+private fun sortEpisodes(content: List<Entry>): List<Entry> =
+    content.withIndex().sortedWith(compareBy({ episodeNumber(it.value.title) }, { it.index }))
+        .map { it.value }
+private data class MultimediaGroup(val key: String, val head: Entry, val title: String,
+                                   val members: List<Entry>, val content: List<Entry>)
+private fun multimediaGroups(entries: List<Entry>): List<MultimediaGroup> {
+    var list = entries
+    if (list.size > 1 && list.all { Regex("^\\d+_").containsMatchIn(it.title) })
+        list = list.withIndex()
+            .sortedWith(compareBy({ episodeNumber(it.value.title) }, { it.index }))
+            .map { it.value }
+    val groups = LinkedHashMap<String, MutableList<Entry>>()
+    var current: String? = null
+    for (e in list) {
+        when {
+            isCoverImage(e) -> { current = e.groupId ?: ("portada-" + e.id)
+                groups.getOrPut(current!!) { mutableListOf() }.add(e) }
+            e.groupId != null -> { current = e.groupId
+                groups.getOrPut(current!!) { mutableListOf() }.add(e) }
+            current != null -> groups.getOrPut(current!!) { mutableListOf() }.add(e)
+            else -> groups.getOrPut("solo-" + e.id) { mutableListOf() }.add(e)
+        }
+    }
+    return groups.map { (key, members) ->
+        val head = members.firstOrNull { isCoverImage(it) } ?: members.first()
+        val rawTitle = head.groupTitle ?: members.first().groupTitle ?: head.title
+        MultimediaGroup(key, head, cleanEpisodeTitle(rawTitle).ifEmpty { rawTitle },
+            members, sortEpisodes(members.filter { !isCoverImage(it) }))
+    }
+}
+private data class GroupSections(val ordered: List<Entry>, val continuar: List<Entry>,
+    val pendientes: List<Entry>, val vistos: List<Entry>) {
+    val total get() = ordered.size
+    val vistosCount get() = vistos.size
+    val pendientesCount get() = ordered.size - vistos.size
+    val focus get() = continuar.firstOrNull() ?: pendientes.firstOrNull() ?: vistos.firstOrNull()
+}
+private fun groupSections(content: List<Entry>): GroupSections {
+    val ordered = sortEpisodes(content)
+    var lastIndex = -1; var best = ""
+    ordered.forEachIndexed { i, e ->
+        if (e.lastPlayedAt.isNotEmpty() && e.lastPlayedAt > best) { best = e.lastPlayedAt; lastIndex = i } }
+    if (lastIndex < 0) ordered.forEachIndexed { i, e -> if (e.positionSec > 0) lastIndex = i }
+    return GroupSections(ordered,
+        if (lastIndex >= 0) listOf(ordered[lastIndex]) else emptyList(),
+        if (lastIndex >= 0) ordered.drop(lastIndex + 1) else ordered,
+        if (lastIndex > 0) ordered.take(lastIndex) else emptyList())
+}
 
 @Composable
 private fun Pill(text: String, selected: Boolean = false, onClick: () -> Unit) {
@@ -295,6 +360,9 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             val ready = withContext(Dispatchers.IO) { Td.ensure(ctx, 30_000) }
             if (!ready) { status = "Sin sesión de Telegram: inicia sesión en Ajustes para reproducir."; return@launch }
             val problem = ExternalPlayer.play(ctx, channel, e)
+            if (problem == null) { e.lastPlayedAt = Service.nowIso()
+                withContext(Dispatchers.IO) { try { Store.saveCatalog(ctx, channel.chatId, cat)
+                    Service.pushCatalog(ctx, channel.chatId, cat) } catch (x: Exception) { } } }
             status = problem ?: "Reproduciendo en el reproductor externo (servido desde 127.0.0.1, sin descargar el archivo entero). " +
                 "Si ese reproductor no acepta http local, usa el interno o Descargar."
         }
@@ -315,10 +383,13 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
         // siguientes son su contenido. Con varios dentro, tocar la
         // portada abre la pantalla del grupo; con uno solo se
         // reproduce directamente, sin pantalla intermedia.
-        if (typeFilter == "multimedia" && openGroup == null && e.groupId != null) {
-            val content = cat.entries.filter { it.groupId == e.groupId && effectiveType(it) != "image" }
-            if (content.size > 1) { openGroup = e.groupId; return }
-            if (content.size == 1 && content[0].id != e.id) { openEntry(content[0]); return }
+        if (typeFilter == "multimedia" && openGroup == null) {
+            val group = multimediaGroups(cat.entries).firstOrNull { g ->
+                g.key == e.groupId || g.head.id == e.id ||
+                    (g.content.size == 1 && g.content[0].id == e.id && g.members.size > 1) }
+            if (group != null && group.content.size > 1) { openGroup = group.key; return }
+            if (group != null && group.content.size == 1 && group.content[0].id != e.id) {
+                openEntry(group.content[0]); return }
         }
         when (effectiveType(e)) { "image" -> viewing = e; "other" -> menuFor = e
             else -> if (externalPlayer) playExternal(e) else playing = e }
@@ -360,8 +431,10 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     }
     if (playing != null) {
         PlayerScreen(channel, cat, playing!!, tv, fireTv, onBack = { playing = null; refresh++ },
-            onNext = { val list = (if (playing!!.groupId != null && typeFilter == "multimedia")
-                    cat.entries.filter { it.groupId == playing!!.groupId }
+            onNext = { val list = (if (typeFilter == "multimedia")
+                    multimediaGroups(cat.entries)
+                        .firstOrNull { g -> g.content.any { it.id == playing!!.id } }?.content
+                        ?: visibleEntries(cat, query, sort, favOnly, playlistId, typeFilter)
                     else visibleEntries(cat, query, sort, favOnly, playlistId, typeFilter))
                 .filter { effectiveType(it) in listOf("video", "audio") }
                 val i = list.indexOfFirst { it.id == playing!!.id }; playing = list.getOrNull(i + 1) })
@@ -369,24 +442,62 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     }
     if (viewing != null) { ImageScreen(channel, viewing!!) { viewing = null }; return }
     if (openGroup != null) {
-        val allMembers = cat.entries.filter { it.groupId == openGroup }
-        val members = allMembers.filter { effectiveType(it) != "image" }
-        val head = allMembers.firstOrNull()
+        // Detalle tipo Series/Películas: portada de fondo y
+        // póster, contador Total | Vistos | Pendientes y secciones
+        // Continuar viendo / Pendientes / Vistos según el último
+        // reproducido. Miniatura de cada episodio = la portada.
+        val group = multimediaGroups(cat.entries).firstOrNull { it.key == openGroup }
+        val head = group?.head
+        val sec = groupSections(group?.content ?: emptyList())
+        val focusReq = remember(openGroup) { FocusRequester() }
+        LaunchedEffect(openGroup, sec.focus?.id) {
+            try { focusReq.requestFocus() } catch (x: Exception) { } }
         Column(Modifier.fillMaxSize().padding(horizontal = if (tv) 32.dp else 14.dp, vertical = if (tv) 20.dp else 10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TopIcon("‹", "Volver a las portadas") { openGroup = null }
-                Text(head?.groupTitle ?: head?.title ?: "Grupo", fontSize = if (tv) 30.sp else 23.sp,
+                Text(group?.title ?: "Grupo", fontSize = if (tv) 30.sp else 23.sp,
                     fontWeight = FontWeight.Bold, color = OnBg, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
             }
-            if (head != null) Cover(head, head.groupTitle ?: head.title,
-                Modifier.fillMaxWidth().aspectRatio(16f / 9f).padding(vertical = 10.dp), preferNormal = true)
-            Text("${members.size} archivo(s) en esta portada", color = Muted)
-            LazyColumn(Modifier.weight(1f).padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(members) { e -> EntryRow(e, false, false,
-                    onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
+            if (head != null) Box(Modifier.fillMaxWidth().padding(vertical = 10.dp)
+                    .clip(RoundedCornerShape(16.dp))) {
+                Cover(head, group?.title ?: "Grupo", Modifier.fillMaxWidth().aspectRatio(16f / 9f), preferNormal = true)
+                Box(Modifier.matchParentSize().background(Color(0x66000000)))
+                Row(Modifier.align(Alignment.BottomStart).padding(14.dp),
+                        verticalAlignment = Alignment.Bottom) {
+                    Cover(head, group?.title ?: "Grupo",
+                        Modifier.width(if (tv) 120.dp else 84.dp).aspectRatio(2f / 3f)
+                            .clip(RoundedCornerShape(10.dp)), preferNormal = true)
+                    Column(Modifier.padding(start = 14.dp)) {
+                        Text(group?.title ?: "Grupo", color = Color.White,
+                            fontSize = if (tv) 28.sp else 21.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text("Total: ${sec.total} | Vistos: ${sec.vistosCount} | Pendientes: ${sec.pendientesCount}",
+                            color = Color(0xFFD6E4F5), fontSize = 15.sp)
+                        Text("${sec.total} archivo(s) en esta portada", color = Muted, fontSize = 14.sp)
+                    }
+                }
+            } else Text("Total: ${sec.total} | Vistos: ${sec.vistosCount} | Pendientes: ${sec.pendientesCount}",
+                color = Muted, modifier = Modifier.padding(vertical = 8.dp))
+            LazyColumn(Modifier.weight(1f).padding(top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                for ((title, items, visto) in listOf(
+                        Triple("▶ Continuar viendo", sec.continuar, false),
+                        Triple("Pendientes", sec.pendientes, false),
+                        Triple("✓ Vistos", sec.vistos, true))) {
+                    if (items.isNotEmpty()) {
+                        item(key = "sec-$title") {
+                            Text(title, color = OnBg, fontSize = if (tv) 22.sp else 18.sp,
+                                fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp)) }
+                        items(items, key = { it.id }) { e -> EpisodeRow(e, head, visto,
+                            if (e.id == sec.focus?.id) focusReq else null,
+                            onClick = { openEntry(e) }, onLong = { menuFor = e }) }
+                    }
+                }
+            }
         }
-        menuFor?.let { e -> EntryMenu(ctx, channel, cat, e, onClose = { menuFor = null },
+        menuFor?.let { e0 -> val e = cat.entries.find { it.id == e0.id } ?: e0
+            EntryMenu(ctx, channel, cat, e, onClose = { menuFor = null },
             onPlay = { menuFor = null; if (effectiveType(e) in listOf("video", "audio")) playing = e else openEntry(e) },
             onExternal = { menuFor = null; playExternal(e) },
             onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
@@ -514,7 +625,8 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             run("Borrando…") { val (ok, fail) = Service.deleteEntries(ctx, channel.chatId, cat, selected)
                 scope.launch { selecting = false; selected = emptySet() }; "Borrados $ok, fallos $fail" } }) { Text("Borrar") } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar") } })
-    menuFor?.let { e -> EntryMenu(ctx, channel, cat, e, onClose = { menuFor = null },
+    menuFor?.let { e0 -> val e = cat.entries.find { it.id == e0.id } ?: e0
+            EntryMenu(ctx, channel, cat, e, onClose = { menuFor = null },
         onPlay = { menuFor = null; if (effectiveType(e) in listOf("video", "audio")) playing = e else openEntry(e) },
         onExternal = { menuFor = null; playExternal(e) },
         onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
@@ -547,20 +659,21 @@ private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: B
     if (playlistId != null) { val ids = cat.playlists.find { it.id == playlistId }?.entryIds ?: emptyList()
         list = ids.mapNotNull { id -> list.find { it.id == id } } }
     else if (typeFilter == "multimedia") {
-        // Una portada por grupo: representante = primer archivo del
-        // grupo, con el título del grupo; sin grupo, él mismo.
-        val groups = LinkedHashMap<String, MutableList<Entry>>()
-        for (e in list) groups.getOrPut(e.groupId ?: ("solo-" + e.id)) { mutableListOf() }.add(e)
-        list = groups.values.map { members ->
-            val head = members.first()
-            val content = members.filter { effectiveType(it) != "image" }
-            val base = if (content.size == 1) content[0] else head
-            base.copy(title = head.groupTitle ?: head.title,
-                coverSmall = head.coverSmall ?: base.coverSmall,
-                coverNormal = head.coverNormal ?: base.coverNormal,
-                favorite = members.any { it.favorite },
-                uploadedAt = members.maxOf { it.uploadedAt },
-                size = content.sumOf { it.size })
+        // Galería solo portadas: una tarjeta por grupo (imagen que
+        // abre + archivos siguientes). Con un solo archivo dentro,
+        // la tarjeta es ese archivo y se reproduce directo.
+        list = multimediaGroups(list).map { g ->
+            val base = if (g.content.size == 1) g.content[0] else g.head
+            base.copy(title = g.title, groupId = g.key, groupTitle = g.title,
+                coverSmall = g.head.coverSmall ?: base.coverSmall,
+                coverNormal = g.head.coverNormal ?: base.coverNormal,
+                favorite = g.members.any { it.favorite },
+                uploadedAt = g.members.maxOf { it.uploadedAt },
+                size = g.content.sumOf { it.size },
+                durationSec = if (g.content.size == 1) base.durationSec else 0,
+                positionSec = if (g.content.size == 1) base.positionSec else 0,
+                userText = (base.userText + " " +
+                    g.members.joinToString(" ") { it.title }).trim())
         }
     }
     else if (typeFilter != "todos") list = list.filter { effectiveType(it) == typeFilter }
@@ -625,6 +738,39 @@ private fun EntrySquare(e: Entry, selecting: Boolean, selected: Boolean, onClick
     }
 }
 
+
+// Fila de episodio del detalle Multimedia: miniatura = portada
+// del grupo, título sin prefijo numérico ni extensión, tamaño y
+// duración; los vistos atenuados con ✓.
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun EpisodeRow(e: Entry, head: Entry?, visto: Boolean,
+                       focusReq: FocusRequester?, onClick: () -> Unit, onLong: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().height(112.dp).clip(RoundedCornerShape(14.dp))
+        .background(if (visto) Color(0xFF101A2C) else Card)
+        .border(if (focused) 3.dp else 0.dp, Accent, RoundedCornerShape(14.dp))
+        .onFocusChanged { focused = it.isFocused }
+        .then(if (focusReq != null) Modifier.focusRequester(focusReq) else Modifier)
+        .focusable()
+        .combinedClickable(onClick = onClick, onLongClick = onLong),
+        verticalAlignment = Alignment.CenterVertically) {
+        Cover(head ?: e, cleanEpisodeTitle(e.title),
+            Modifier.width(168.dp).fillMaxHeight())
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text((if (e.favorite) "★ " else "") +
+                    cleanEpisodeTitle(e.title).ifEmpty { e.title },
+                color = if (visto) Muted else OnBg, fontWeight = FontWeight.Bold, maxLines = 2)
+            Text(listOf(typeLabel(effectiveType(e)).dropLast(1), fmtDur(e.durationSec),
+                    fmtSize(e.size), if (e.encrypted) "cifrado" else "en claro",
+                    if (visto) "✓ Visto" else "")
+                .filter { it.isNotEmpty() }.joinToString(" · "), color = Muted)
+            if (e.durationSec > 0 && e.positionSec > 0) LinearProgressIndicator(
+                progress = { (e.positionSec.toFloat() / e.durationSec).coerceIn(0f, 1f) },
+                Modifier.fillMaxWidth())
+        }
+    }
+}
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EntryRow(e: Entry, selecting: Boolean, selected: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
@@ -683,7 +829,9 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
         val small = Service.coverB64(bmp, 320)
         val normal = Service.coverB64(bmp, 720)
         // Si es de un grupo (Multimedia), la portada es de todos.
-        val targets = if (e.groupId != null) cat.entries.filter { it.groupId == e.groupId } else listOf(e)
+        val targets = multimediaGroups(cat.entries)
+            .firstOrNull { g -> g.members.any { it.id == e.id } }?.members
+            ?: if (e.groupId != null) cat.entries.filter { it.groupId == e.groupId } else listOf(e)
         for (t in targets.ifEmpty { listOf(e) }) { t.coverSmall = small; t.coverNormal = normal }
         Service.pushCatalog(ctx, channel.chatId, cat)
     }
@@ -759,8 +907,11 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
             cat.playlists.forEach { p -> item("Añadir a lista: ${p.name}") {
                 if (e.id !in p.entryIds) p.entryIds.add(e.id); if (p.id !in e.playlists) e.playlists.add(p.id)
                 run("Guardando…") { Service.pushCatalog(ctx, channel.chatId, cat); "Añadido a ${p.name}" }; onClose() } }
-            if (e.groupId != null) item("Descargar grupo") { run("Descargando grupo…") {
-                "Grupo en " + Service.downloadGroup(ctx, channel.chatId, cat, e.groupId!!) { }.absolutePath }; onClose() }
+            val groupKey = multimediaGroups(cat.entries)
+                .firstOrNull { g -> g.members.any { it.id == e.id } && g.content.size > 1 }?.key
+                ?: e.groupId
+            if (groupKey != null) item("Descargar grupo") { run("Descargando grupo…") {
+                "Grupo en " + Service.downloadGroup(ctx, channel.chatId, cat, groupKey) { }.absolutePath }; onClose() }
             item("Etiquetas y texto") { tags = true }
             item("Eliminar") { run("Eliminando…") { val (ok, fail) = Service.deleteEntries(ctx, channel.chatId, cat, setOf(e.id))
                 if (ok > 0) "Eliminado" else "No se pudo eliminar" }; onClose() }
@@ -1142,6 +1293,8 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             if (currentPlayer == p) currentPlayer = null
             val pos = p.currentPosition / 1000; val dur = p.duration / 1000
             entry.positionSec = if (dur > 0 && pos >= dur - 5) 0 else pos
+            // Último reproducido para Continuar/Vistos del grupo.
+            if (!suppressSave && pos > 0) entry.lastPlayedAt = Service.nowIso()
             if (dur > 0) entry.durationSec = dur
             p.release()
             // Al reintentar en Fire TV no se sube el catálogo en
@@ -1556,7 +1709,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.17 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.18 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

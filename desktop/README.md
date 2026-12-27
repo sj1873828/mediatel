@@ -6,6 +6,26 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
+## Versión 1.0.17
+
+- **Multimedia tipo Series/Películas** (como wdMedia): la galería
+  muestra solo las portadas; cada imagen (jpg/png/etc.) abre grupo
+  y los archivos siguientes son su contenido hasta la próxima
+  imagen, también cifrados en wdcat y al sincronizar en abierto, y
+  también en catálogos antiguos sin grupo guardado, agrupando por
+  la secuencia. Con varios archivos, tocar la portada abre el
+  detalle con portada de fondo y póster, contador
+  «Total | Vistos | Pendientes» y secciones «Continuar viendo»,
+  «Pendientes» y «Vistos» según el último reproducido (los
+  anteriores cuentan como vistos); episodios ordenados por número
+  inicial «NNN_», miniatura = portada, título sin prefijo ni
+  extensión y tamaño, con foco en «Continuar viendo» o en el
+  primero. Con un solo archivo se reproduce directamente. El
+  último reproducido se guarda en la ficha wdcat
+  (`lastPlayedAt`, compatible con catálogos anteriores, donde
+  manda la posición guardada) y al terminar un episodio del grupo
+  sigue el siguiente. Android equivalente: 1.0.18.
+
 ## Versión 1.0.16
 
 - **Exportar `.mediatel` de verdad y con selector de canales**:

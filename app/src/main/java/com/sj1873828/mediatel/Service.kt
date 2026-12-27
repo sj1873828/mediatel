@@ -118,7 +118,12 @@ object Service {
             if (old != null) {
                 if (e.coverSmall == null) e.coverSmall = old.coverSmall
                 if (e.coverNormal == null) e.coverNormal = old.coverNormal
-                if (old.positionSec > e.positionSec) e.positionSec = old.positionSec
+                // Último reproducido: manda el lado más reciente y
+                // su posición; sin ese dato, la posición mayor.
+                if (old.lastPlayedAt > e.lastPlayedAt) {
+                    e.lastPlayedAt = old.lastPlayedAt; e.positionSec = old.positionSec
+                } else if (e.lastPlayedAt.isEmpty() && old.positionSec > e.positionSec)
+                    e.positionSec = old.positionSec
                 if (old.favorite) e.favorite = true
             }
             byId[e.id] = e
@@ -360,9 +365,24 @@ object Service {
         }
     }
     fun downloadGroup(ctx: Context, chatId: Long, cat: Catalog, groupId: String, progress: (String) -> Unit): File {
-        val members = cat.entries.filter { it.groupId == groupId }
+        var members = cat.entries.filter { it.groupId == groupId }
+        if (members.isEmpty()) {
+            // Grupo derivado de la secuencia (sin groupId en wdcat):
+            // la clave es «portada-<id de la imagen>» y el grupo son
+            // los archivos siguientes hasta la próxima imagen.
+            val headId = groupId.removePrefix("portada-")
+            val start = cat.entries.indexOfFirst { it.id == headId }
+            if (start >= 0) {
+                members = mutableListOf(cat.entries[start])
+                for (e in cat.entries.drop(start + 1)) {
+                    if (typeOf(e.title, e.mimeType) == "image" || e.type == "image") break
+                    members.add(e)
+                }
+            }
+        }
         require(members.isNotEmpty()) { "Grupo vacío" }
-        val name = (members.first().groupTitle ?: "grupo").replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifEmpty { "grupo" }
+        val name = (members.first().groupTitle
+            ?: members.first().title.substringBeforeLast('.')).replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifEmpty { "grupo" }
         val dir = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), name)
         dir.mkdirs()
         members.first().coverNormal?.let { try { File(dir, "portada.webp").writeBytes(Base64.decode(it, Base64.NO_WRAP)) } catch (e: Exception) { } }

@@ -47,7 +47,7 @@ data class Entry(
     var previewMessageId: Long = 0, var tags: MutableList<String> = mutableListOf(), var userText: String = "",
     var parts: MutableList<Part> = mutableListOf(), var coverSmall: String? = null, var coverNormal: String? = null,
     var favorite: Boolean = false, var positionSec: Long = 0, var playlists: MutableList<String> = mutableListOf(),
-    var groupId: String? = null, var groupTitle: String? = null
+    var groupId: String? = null, var groupTitle: String? = null, var lastPlayedAt: String = ""
 ) {
     fun json(): JSONObject {
         val o = JSONObject()
@@ -60,6 +60,7 @@ data class Entry(
         o.put("coverSmall", coverSmall ?: JSONObject.NULL); o.put("coverNormal", coverNormal ?: JSONObject.NULL)
         o.put("favorite", favorite); o.put("positionSec", positionSec); o.put("playlists", JSONArray(playlists))
         o.put("groupId", groupId ?: JSONObject.NULL); o.put("groupTitle", groupTitle ?: JSONObject.NULL)
+        o.put("lastPlayedAt", lastPlayedAt)
         return o
     }
     companion object {
@@ -71,7 +72,8 @@ data class Entry(
                 o.optString("format").ifEmpty { null }, o.optBoolean("streaming"), MsgId.td(o.optLong("originalMessageId")), MsgId.td(o.optLong("previewMessageId")),
                 arr("tags"), o.optString("userText"), mutableListOf(), o.optString("coverSmall").ifEmpty { null },
                 o.optString("coverNormal").ifEmpty { null }, o.optBoolean("favorite"), o.optLong("positionSec"), arr("playlists"),
-                o.optString("groupId").ifEmpty { null }, o.optString("groupTitle").ifEmpty { null })
+                o.optString("groupId").ifEmpty { null }, o.optString("groupTitle").ifEmpty { null },
+                o.optString("lastPlayedAt"))
             val p = o.optJSONArray("parts"); if (p != null) for (i in 0 until p.length()) e.parts.add(Part.from(p.getJSONObject(i)))
             return e
         }

@@ -17,25 +17,99 @@ function typeOf(name, mime) {
   if ((mime || '').startsWith('image/') || ['jpg','jpeg','png','webp','gif','bmp','heic','heif'].includes(ext)) return 'image';
   return 'other';
 }
-// Modo Multimedia: cada imagen abre grupo; los archivos siguientes
-// pertenecen a esa portada hasta la próxima imagen. La imagen que
-// abre el grupo no cuenta como contenido: con un solo archivo dentro
-// se reproduce directamente, con varios se abre la pantalla del grupo.
+// Modo Multimedia tipo Series/Películas: cada imagen
+// (jpg/jpeg/png/gif/webp y demás imágenes) abre grupo y es la
+// portada; los archivos multimedia siguientes (vídeo, audio o
+// cualquiera, cifrados o en claro) pertenecen a esa portada hasta
+// la próxima imagen. El groupId guardado en wdcat (subida cifrada
+// o sincronizar en abierto) manda; las fichas sin groupId (wdcat
+// antiguo o de otra app) se agrupan por la secuencia del catálogo
+// igual que en wdMedia: imagen abre, resto dentro. Si todos los
+// nombres llevan número inicial «NNN_», la secuencia se ordena por
+// ese número antes de agrupar, como processSeries de wdMedia. La
+// imagen que abre el grupo no cuenta como contenido: con un solo
+// archivo dentro se reproduce directamente, con varios se abre la
+// pantalla del grupo.
+function episodeNumber(title) {
+  const m = String(title || '').match(/^(\d+)_/);
+  return m ? parseInt(m[1], 10) : 0;
+}
+function cleanEpisodeTitle(title) {
+  return String(title || '').replace(/^\d+_/, '').replace(/\.[^/.]+$/, '');
+}
+function isCoverImage(e) {
+  return e.type === 'image' || typeOf(e.title || '', e.mimeType) === 'image';
+}
+function seriesOrder(entries) {
+  const list = [...(entries || [])];
+  if (list.length > 1 && list.every(e => /^\d+_/.test(e.title || ''))) {
+    return list.map((e, i) => [e, i])
+      .sort((a, b) => episodeNumber(a[0].title) - episodeNumber(b[0].title) || a[1] - b[1])
+      .map(x => x[0]);
+  }
+  return list;
+}
+function sortEpisodes(content) {
+  return [...content].map((e, i) => [e, i])
+    .sort((a, b) => episodeNumber(a[0].title) - episodeNumber(b[0].title) || a[1] - b[1])
+    .map(x => x[0]);
+}
 function multimediaGroups(entries) {
   const groups = new Map();
-  for (const e of entries || []) {
-    const k = e.groupId || ('solo-' + e.id);
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(e);
+  let current = null;
+  const groupFor = (key, head) => {
+    if (!groups.has(key)) groups.set(key, { key, head, members: [] });
+    return groups.get(key);
+  };
+  for (const e of seriesOrder(entries)) {
+    if (isCoverImage(e)) {
+      current = groupFor(e.groupId || ('portada-' + e.id), e);
+      current.members.push(e);
+    } else if (e.groupId) {
+      current = groupFor(e.groupId, e);
+      current.members.push(e);
+    } else if (current) {
+      current.members.push(e);
+    } else {
+      groupFor('solo-' + e.id, e).members.push(e);
+    }
   }
-  return [...groups.values()].map(members => {
-    const content = members.filter(e => e.type !== 'image');
-    return { groupId: members[0].groupId || null,
-      title: members[0].groupTitle || members[0].title,
+  return [...groups.values()].map(g => {
+    const members = g.members;
+    const head = members.find(isCoverImage) || members[0];
+    const content = sortEpisodes(members.filter(e => !isCoverImage(e)));
+    const rawTitle = head.groupTitle || members[0].groupTitle || head.title;
+    return { groupId: g.key, key: g.key, head,
+      title: cleanEpisodeTitle(rawTitle) || rawTitle,
       members, content,
       action: content.length > 1 ? 'grupo' : 'reproducir',
-      entry: content.length === 1 ? content[0] : members[0] };
+      entry: content.length === 1 ? content[0] : head };
   });
+}
+// Secciones del detalle según el último reproducido: ese archivo
+// es «Continuar viendo», los anteriores en el orden de episodios
+// son «Vistos» y los siguientes «Pendientes». El último se sabe
+// por lastPlayedAt (guardado al reproducir, también en wdcat); en
+// catálogos anteriores sin ese dato manda la posición guardada:
+// el episodio más avanzado con positionSec > 0. Contador como
+// wdMedia: Total | Vistos | Pendientes (el de continuar cuenta
+// como pendiente hasta terminarlo).
+function groupSections(content) {
+  const ordered = sortEpisodes(content || []);
+  let lastIndex = -1, best = '';
+  ordered.forEach((e, i) => {
+    if (e.lastPlayedAt && e.lastPlayedAt > best) { best = e.lastPlayedAt; lastIndex = i; }
+  });
+  if (lastIndex < 0) ordered.forEach((e, i) => {
+    if ((e.positionSec || 0) > 0) lastIndex = i;
+  });
+  const vistos = lastIndex > 0 ? ordered.slice(0, lastIndex) : [];
+  const continuar = lastIndex >= 0 ? [ordered[lastIndex]] : [];
+  const pendientes = lastIndex >= 0 ? ordered.slice(lastIndex + 1) : ordered;
+  return { ordered, continuar, pendientes, vistos, lastIndex,
+    total: ordered.length, vistosCount: vistos.length,
+    pendientesCount: ordered.length - vistos.length,
+    focus: continuar[0] || pendientes[0] || vistos[0] || null };
 }
 let lastCatalogError = '';
 let lastCatalogFound = 0;
@@ -114,7 +188,11 @@ function mergeCatalogs(local, remote) {
     if (old) {
       if (!e.coverSmall) e.coverSmall = old.coverSmall;
       if (!e.coverNormal) e.coverNormal = old.coverNormal;
-      if ((old.positionSec || 0) > (e.positionSec || 0)) e.positionSec = old.positionSec;
+      if ((old.lastPlayedAt || '') > (e.lastPlayedAt || '')) {
+        e.lastPlayedAt = old.lastPlayedAt; e.positionSec = old.positionSec || 0;
+      } else if ((e.lastPlayedAt || '') > (old.lastPlayedAt || '')) {
+        // La posición del remoto es la del último reproducido.
+      } else if ((old.positionSec || 0) > (e.positionSec || 0)) e.positionSec = old.positionSec;
       if (old.favorite) e.favorite = true;
     }
     byId.set(e.id, e);
@@ -278,9 +356,14 @@ async function downloadEntry(chatId, entry, destDir, progress) {
   return dest;
 }
 async function downloadGroup(chatId, cat, groupId, destBase, progress) {
-  const members = cat.entries.filter(e => e.groupId === groupId);
+  let members = cat.entries.filter(e => e.groupId === groupId);
+  if (!members.length) {
+    // Grupo derivado de la secuencia (sin groupId en wdcat).
+    const g = multimediaGroups(cat.entries).find(x => x.key === groupId);
+    if (g) members = g.members;
+  }
   if (!members.length) throw new Error('Grupo vacío');
-  const name = (members[0].groupTitle || 'grupo').replace(/[^A-Za-z0-9._ -]/g, '_').trim() || 'grupo';
+  const name = (members[0].groupTitle || members[0].title.replace(/\.[^.]*$/, '') || 'grupo').replace(/[^A-Za-z0-9._ -]/g, '_').trim() || 'grupo';
   const dir = path.join(destBase, name);
   fs.mkdirSync(dir, { recursive: true });
   if (members[0].coverNormal) { try { fs.writeFileSync(path.join(dir, 'portada.webp'), Buffer.from(members[0].coverNormal.replace(/\s/g, ''), 'base64')); } catch (e) {} }
@@ -307,7 +390,7 @@ async function upload(chatId, cat, filePath, coverB64, durationSec, progress, op
     chatId: Number(chatId) || chatId, viaClient: true, format: null,
     streaming: type === 'video' || type === 'audio', originalMessageId: 0, previewMessageId: 0,
     tags: [], userText: '', parts: [], coverSmall: coverB64 || null, coverNormal: coverB64 || null,
-    favorite: false, positionSec: 0, playlists: [], groupId: null, groupTitle: null,
+    favorite: false, positionSec: 0, lastPlayedAt: '', playlists: [], groupId: null, groupTitle: null,
   };
   if (coverB64) {
     try {
@@ -454,7 +537,7 @@ async function syncOpen(chatId, cat, firstImageCoverIn, progress) {
       viaClient: true, format: null, streaming: type === 'video' || type === 'audio',
       originalMessageId: toTdId(m.id), previewMessageId: 0, tags: [], userText: '',
       parts: [{ messageId: toTdId(m.id), fileId: info.fileId, fileUniqueId: null, remoteName: info.name, size: info.size || 0, remoteSize: info.size || 0, format: null }],
-      coverSmall: cover, coverNormal: cover, favorite: false, positionSec: 0, playlists: [],
+      coverSmall: cover, coverNormal: cover, favorite: false, positionSec: 0, lastPlayedAt: '', playlists: [],
       groupId: firstImageCover ? groupId : null, groupTitle: firstImageCover ? groupTitle : null,
     });
     added++;
@@ -526,4 +609,4 @@ async function fetchPreview(chatId, entry) {
   }
   return false;
 }
-module.exports = { typeOf, loadChannel, refreshChannel, mergeCatalogs, createWdcatIfMissing, catalogCreated: () => lastCatalogCreated, pushCatalog, webdavRestore, readEntryRange, downloadEntry, downloadGroup, upload, deleteEntries, syncOpen, findDead, deleteDead, isDeadName, maxSync, fetchPreview, multimediaGroups, lastError: () => lastCatalogError };
+module.exports = { typeOf, loadChannel, refreshChannel, mergeCatalogs, createWdcatIfMissing, catalogCreated: () => lastCatalogCreated, pushCatalog, webdavRestore, readEntryRange, downloadEntry, downloadGroup, upload, deleteEntries, syncOpen, findDead, deleteDead, isDeadName, maxSync, fetchPreview, multimediaGroups, groupSections, cleanEpisodeTitle, episodeNumber, lastError: () => lastCatalogError };

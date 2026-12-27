@@ -37,7 +37,7 @@ function historyEntries(selectedIds) {
         viaClient: e.viaClient !== false, tags: (e.tags || []).join(','), userText: e.userText || '',
         format: e.format || null, streaming: !!e.streaming, parts: e.parts || [],
         partSizeMb: e.chunkMb || 1, artist: e.artist || null, durationSec: e.durationSec || 0,
-        favorite: !!e.favorite, positionSec: e.positionSec || 0, playlists: e.playlists || [],
+        favorite: !!e.favorite, positionSec: e.positionSec || 0, lastPlayedAt: e.lastPlayedAt || '', playlists: e.playlists || [],
         groupId: e.groupId || null, groupTitle: e.groupTitle || null,
         coverSmall: e.coverSmall || null, coverNormal: e.coverNormal || null,
       });
@@ -76,7 +76,7 @@ function collectMeta(selectedIds) {
   if (s.generalPassword) secure.encryption_password_secure = s.generalPassword;
   if (s.webdavPassword) secure.mediatel_webdav_password = s.webdavPassword;
   if (s.botChatId) secure.telegram_chat_id = s.botChatId;
-  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.16', prefs, secure };
+  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.17', prefs, secure };
 }
 function exportBytes(password, selectedIds) {
   if (!password) throw new Error('Falta la contraseña para cifrar la copia .mediatel');
@@ -203,7 +203,7 @@ function importBytes(data, password) {
         tags: String(o.tags || '').split(',').map(x => x.trim()).filter(Boolean),
         userText: o.userText || '', parts: o.parts || [],
         coverSmall: o.coverSmall || null, coverNormal: o.coverNormal || null,
-        favorite: !!o.favorite, positionSec: o.positionSec || 0, playlists: o.playlists || [],
+        favorite: !!o.favorite, positionSec: o.positionSec || 0, lastPlayedAt: o.lastPlayedAt || '', playlists: o.playlists || [],
         groupId: o.groupId || null, groupTitle: o.groupTitle || null,
       };
       if (!byChat.has(String(chatId))) byChat.set(String(chatId), store.loadCatalog(chatId));

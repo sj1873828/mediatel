@@ -6,6 +6,21 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
+## Versión 1.0.10
+
+- **Backup en claro (Markdown)**: en Ajustes, «Descargar backup
+  Markdown en claro» genera `mediatel-backup-AAAAMMDD-HHMM.md`
+  en texto plano con canales, credenciales de Telegram
+  (api_id, api_hash, teléfono, token), sesión y contraseñas
+  guardadas (general, por canal y WebDAV; de la de acceso a
+  canal protegido solo existe su verificador PBKDF2 y eso se
+  anota). Avisa y pide confirmación antes de generarlo, se
+  guarda donde elijas con permisos 600 y nunca se sube a
+  Telegram ni a ningún servidor. En terminal:
+  `exportar-backup [ruta.md]` (pide escribir SI;
+  `--confirmo-en-claro` para scripts). Android equivalente:
+  1.0.11.
+
 ## Versión 1.0.9
 
 - **Archivos superiores a 2 GiB**: la subida ya no lee el archivo

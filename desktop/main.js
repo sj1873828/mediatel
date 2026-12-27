@@ -9,6 +9,7 @@ const store = require('./src/store');
 const tg = require('./src/telegram');
 const service = require('./src/service');
 const backup = require('./src/backup');
+const plainBackup = require('./src/plain-backup');
 const cli = require('./src/cli');
 const cover = require('./src/cover');
 const { serveRange } = require('./src/stream-server');
@@ -180,6 +181,16 @@ const handlers = {
     const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), 'mediatel.mediatel') });
     if (r.canceled) return null;
     fs.writeFileSync(r.filePath, backup.exportBytes(password));
+    return r.filePath;
+  },
+  exportPlainBackup: async () => {
+    const r = await dialog.showSaveDialog(win, {
+      defaultPath: path.join(app.getPath('downloads'), plainBackup.fileName()),
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+    if (r.canceled) return null;
+    fs.writeFileSync(r.filePath, plainBackup.markdown(store.get(), new Date(), app.getVersion()), { mode: 0o600 });
+    try { fs.chmodSync(r.filePath, 0o600); } catch (e) {}
     return r.filePath;
   },
   diagnostics: async () => ({

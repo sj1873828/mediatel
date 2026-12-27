@@ -4,6 +4,7 @@
 // aplicación gráfica. Autor: Ángel
 const fs = require('fs');
 const path = require('path');
+const plainBackup = require('./plain-backup');
 
 const AYUDA = `mediatel — canales de Telegram con wdcat (terminal)
 
@@ -20,6 +21,10 @@ Uso:
                                         Relee wdcat.bin y refresca el catálogo local
   mediatel crear-wdcat --canal <número|nombre|id>
                                         Crea wdcat.bin vacío si no existe
+  mediatel exportar-backup [ruta.md]    Backup Markdown EN CLARO con canales,
+                                        credenciales y contraseñas (pide
+                                        confirmación; --confirmo-en-claro
+                                        para scripts/cron)
   mediatel ayuda                        Esta ayuda
 
 Si el canal es nuevo y aún no tiene wdcat.bin, no pasa nada: se
@@ -42,14 +47,15 @@ Datos en ~/.config/mediatel, los mismos en gráfica y terminal.
 Por SSH funciona igual: la terminal no necesita pantalla (DISPLAY).
 
 Ejemplos:
-  ./mediatel-linux-1.0.9.AppImage canales
-  ./mediatel-linux-1.0.9.AppImage estado
-  ./mediatel-linux-1.0.9.AppImage iniciar-sesion
-  ./mediatel-linux-1.0.9.AppImage subir pelicula.mp4 --canal 2
-  ./mediatel-linux-1.0.9.AppImage subir *.mp4 --canal "Videoclips"
-  MEDIATEL_CANAL=2 ./mediatel-linux-1.0.9.AppImage subir video.mp4
-  ./mediatel-linux-1.0.9.AppImage sincronizar --canal 1
-  ./mediatel-linux-1.0.9.AppImage actualizar --canal 1
+  ./mediatel-linux-1.0.10.AppImage canales
+  ./mediatel-linux-1.0.10.AppImage estado
+  ./mediatel-linux-1.0.10.AppImage iniciar-sesion
+  ./mediatel-linux-1.0.10.AppImage subir pelicula.mp4 --canal 2
+  ./mediatel-linux-1.0.10.AppImage subir *.mp4 --canal "Videoclips"
+  MEDIATEL_CANAL=2 ./mediatel-linux-1.0.10.AppImage subir video.mp4
+  ./mediatel-linux-1.0.10.AppImage sincronizar --canal 1
+  ./mediatel-linux-1.0.10.AppImage actualizar --canal 1
+  ./mediatel-linux-1.0.10.AppImage exportar-backup ~/mediatel-backup.md
 
 La subida hace lo mismo que la interfaz: preview primero, troceo,
 cifrado del canal o general, portada y ficha en wdcat.bin.
@@ -62,7 +68,7 @@ function parseArgs(argv, env) {
     troceoMb: env.MEDIATEL_TROCEO_MB || '', segundoCaptura: env.MEDIATEL_SEGUNDO_CAPTURA || '',
     sinCifrar: env.MEDIATEL_SIN_CIFRAR === '1', cifrar: false,
     claveAcceso: env.MEDIATEL_CLAVE_ACCESO || '', telefono: env.MEDIATEL_TELEFONO || '',
-    apiId: env.MEDIATEL_API_ID || '', apiHash: env.MEDIATEL_API_HASH || '', error: '' };
+    apiId: env.MEDIATEL_API_ID || '', apiHash: env.MEDIATEL_API_HASH || '', confirmoEnClaro: false, error: '' };
   const args = [...argv];
   if (!args.length) return out;
   const first = args[0];
@@ -70,7 +76,7 @@ function parseArgs(argv, env) {
   if (['version', '--version', '-v'].includes(first)) { out.cmd = 'version'; return out; }
   if (first === 'canales') { out.cmd = 'canales'; return out; }
   if (first === 'estado') { out.cmd = 'estado'; return out; }
-  if (!['subir', 'sincronizar', 'actualizar', 'crear-wdcat', 'iniciar-sesion'].includes(first)) {
+  if (!['subir', 'sincronizar', 'actualizar', 'crear-wdcat', 'iniciar-sesion', 'exportar-backup'].includes(first)) {
     out.error = `Comando no conocido: ${first}. Prueba «mediatel ayuda».`; return out; }
   out.cmd = first;
   for (let i = 1; i < args.length; i++) {
@@ -86,6 +92,7 @@ function parseArgs(argv, env) {
     else if (flag === '--telefono') out.telefono = value() || '';
     else if (flag === '--api-id') out.apiId = value() || '';
     else if (flag === '--api-hash') out.apiHash = value() || '';
+    else if (a === '--confirmo-en-claro') out.confirmoEnClaro = true;
     else if (a === '--sin-cifrar') out.sinCifrar = true;
     else if (a === '--cifrar') out.cifrar = true;
     else if (a.startsWith('--')) { out.error = `Opción no conocida: ${a}. Prueba «mediatel ayuda».`; return out; }
@@ -183,6 +190,30 @@ async function run(argv, deps) {
     } catch (e) { error('No se pudo iniciar sesión: ' + e.message); return 1; }
     log('Sesión guardada en ' + (store.dataDir ? store.dataDir() : 'la carpeta de datos') +
       ': la gráfica y la terminal la comparten.');
+    return 0;
+  }
+  if (opts.cmd === 'exportar-backup') {
+    if (opts.files.length > 1) { error('Uso: mediatel exportar-backup [ruta.md] [--confirmo-en-claro]'); return 2; }
+    const target = opts.files[0] || plainBackup.fileName();
+    if (fs.existsSync(target)) { error('Ya existe ' + target + ': no lo piso. Elige otra ruta.'); return 1; }
+    if (!opts.confirmoEnClaro) {
+      const tty = isTTY !== undefined ? isTTY : !!(process.stdin && process.stdin.isTTY);
+      if (!tty) {
+        error('⚠️ El backup va EN CLARO con credenciales y contraseñas.');
+        error('Si de verdad lo quieres, repite con --confirmo-en-claro.');
+        return 2;
+      }
+      error('⚠️ Se generará un Markdown EN CLARO con canales, credenciales de Telegram,');
+      error('la sesión y las contraseñas guardadas. No se sube a ningún servidor.');
+      const answer = await ask('Escribe SI para generarlo en ' + target + ': ');
+      if (answer !== 'SI') { error('Cancelado: no se ha generado nada.'); return 1; }
+    }
+    try {
+      fs.writeFileSync(target, plainBackup.markdown(s, new Date(), version), { mode: 0o600, flag: 'wx' });
+      try { fs.chmodSync(target, 0o600); } catch (e) {}
+    } catch (e) { error('No se pudo guardar el backup: ' + e.message); return 1; }
+    log('✓ Backup Markdown en claro guardado en ' + target + ' (permisos 600).');
+    log('Contiene secretos: guárdalo en un sitio seguro y no lo compartas.');
     return 0;
   }
   if (opts.cmd === 'iniciar-sesion') return loginInteractive();
@@ -291,6 +322,6 @@ async function run(argv, deps) {
 }
 const isCli = argv => {
   const first = argv.find(a => !a.startsWith('--ozone') && !a.startsWith('--no-sandbox'));
-  return !!first && ['subir', 'canales', 'estado', 'iniciar-sesion', 'sincronizar', 'actualizar', 'crear-wdcat', 'ayuda', '--help', '-h', 'help', 'version', '--version', '-v'].includes(first);
+  return !!first && ['subir', 'canales', 'estado', 'iniciar-sesion', 'sincronizar', 'actualizar', 'crear-wdcat', 'exportar-backup', 'ayuda', '--help', '-h', 'help', 'version', '--version', '-v'].includes(first);
 };
 module.exports = { AYUDA, parseArgs, resolveChannel, listChannels, run, isCli, visibleName };

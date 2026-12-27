@@ -72,7 +72,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.7 — Autor: Ángel
+// mediatel 1.0.11 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -861,6 +861,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     var channels by remember { mutableStateOf(Store.channels(ctx)) }
     var chatChoices by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var confirmCreateWdcat by remember { mutableStateOf<Channel?>(null) }
+    var confirmPlainBackup by remember { mutableStateOf(false) }
     var authTick by remember { mutableStateOf(0) }
 
     fun run(label: String, block: () -> String) { scope.launch { status = label
@@ -884,6 +885,13 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         if (uri != null) pendingExport = uri }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) pendingImport = uri }
+    val plainBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        if (uri != null) run("Guardando backup en claro…") { saveAll()
+            ctx.contentResolver.openOutputStream(uri)?.use {
+                it.write(PlainBackup.markdown(ctx).toByteArray(Charsets.UTF_8)) }
+                ?: throw Exception("No se pudo escribir el archivo")
+            "Backup Markdown en claro guardado donde elegiste. Contiene secretos: guárdalo en un sitio seguro." } }
     fun refreshFromStore() {
         channels = Store.channels(ctx); apiId = Store.secret(ctx, "api_id"); apiHash = Store.secret(ctx, "api_hash")
         phone = Store.secret(ctx, "phone"); botToken = Store.secret(ctx, "bot_token")
@@ -926,6 +934,18 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             dismissButton = { TextButton(onClick = { pendingExport = null; pendingImport = null }) { Text("Cancelar") } })
     }
 
+    if (confirmPlainBackup) {
+        AlertDialog(onDismissRequest = { confirmPlainBackup = false },
+            title = { Text("⚠️ Backup en claro con secretos") },
+            text = { Text("Se generará un archivo Markdown en texto plano con tus canales, " +
+                "credenciales de Telegram (api_id, api_hash, teléfono, token) y contraseñas " +
+                "tal como están guardadas en este dispositivo. Cualquiera que lo lea podrá usarlas. " +
+                "Se guardará solo donde tú elijas y no se subirá a Telegram ni a ningún servidor. " +
+                "¿Seguro que quieres generarlo?", color = Muted) },
+            confirmButton = { TextButton(onClick = { confirmPlainBackup = false
+                plainBackupLauncher.launch(PlainBackup.fileName()) }) { Text("Sí, generar") } },
+            dismissButton = { TextButton(onClick = { confirmPlainBackup = false }) { Text("Cancelar") } })
+    }
     if (confirmCreateWdcat != null) {
         val ch = confirmCreateWdcat!!
         AlertDialog(onDismissRequest = { confirmCreateWdcat = null },
@@ -1069,10 +1089,16 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             Pill("Exportar copia") { exportLauncher.launch("mediatel.mediatel") }
             Pill("Importar copia") { importLauncher.launch(arrayOf("*/*")) }
         }
+        Spacer(Modifier.height(16.dp))
+        Text("Backup en claro (Markdown)", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
+        Text("Descarga un archivo .md en texto plano con canales, credenciales de Telegram " +
+            "y contraseñas guardadas, para guardarlo en local como backup. Va en claro: " +
+            "te pedirá confirmación antes de generarlo y no se sube a ningún servidor.", color = Muted)
+        Pill("Descargar backup Markdown en claro") { saveAll(); confirmPlainBackup = true }
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.7 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.11 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

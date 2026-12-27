@@ -534,6 +534,11 @@ async function renderSettings() {
       el código de Telegram una vez.</p>
     <div class="btnrow"><button class="btn primary" id="importBtn">Importar copia</button>
       <button class="btn" id="exportBtn">Exportar copia</button></div>
+    <h2>Backup en claro (Markdown)</h2>
+    <p class="muted">Descarga un archivo .md en texto plano con canales, credenciales de
+      Telegram, sesión y contraseñas guardadas, para guardarlo en local como backup.
+      Va en claro: te pedirá confirmación antes de generarlo y no se sube a ningún servidor.</p>
+    <div class="btnrow"><button class="btn" id="plainBackupBtn">Descargar backup Markdown en claro</button></div>
     <h2>Canales de destino</h2>
     <p class="muted">El primero ★ es el de por defecto. Cada canal puede tener nombre propio,
       tipo de archivos y contraseña propia; sin contraseña propia usa la general.</p>
@@ -597,6 +602,18 @@ async function renderSettings() {
     if (!password) return;
     try { const p = await call('exportBackup', password); if (p) status('Copia exportada en ' + p); }
     catch (e) { status(e.message); }
+  };
+  $('plainBackupBtn').onclick = async () => {
+    if (!await confirmModal('⚠️ Backup en claro con secretos',
+      'Se generará un archivo Markdown en texto plano con tus canales, credenciales de Telegram ' +
+      '(api_id, api_hash, teléfono, token), la sesión y las contraseñas tal como están guardadas ' +
+      'en este dispositivo. Cualquiera que lo lea podrá usarlas. Se guardará solo donde tú elijas ' +
+      'y no se subirá a Telegram ni a ningún servidor. ¿Seguro que quieres generarlo?')) return;
+    try {
+      S = await call('saveSettings', { ...collect(), channels: collectChannels() });
+      const p = await call('exportPlainBackup');
+      if (p) status('Backup Markdown en claro guardado en ' + p + '. Contiene secretos: guárdalo en un sitio seguro.');
+    } catch (e) { status(e.message); }
   };
   $('addChan').onclick = async () => {
     try {

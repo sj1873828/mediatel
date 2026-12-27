@@ -9,7 +9,7 @@ BIN="$DIR/mediatel-bin"
 for arg in "$@"; do
   case "$arg" in
     --no-sandbox|--ozone-platform=*|--disable-gpu) continue ;;
-    subir|canales|estado|iniciar-sesion|sincronizar|actualizar|crear-wdcat|ayuda|help|version|--help|-h|--version|-v)
+    subir|canales|estado|iniciar-sesion|sincronizar|actualizar|crear-wdcat|exportar-backup|ayuda|help|version|--help|-h|--version|-v)
       # AppRun puede anteponer --no-sandbox: fuera antes de la CLI
       shift_count=0
       for a in "$@"; do case "$a" in --no-sandbox|--disable-gpu) shift_count=$((shift_count+1));; *) break;; esac; done
@@ -22,10 +22,10 @@ done
 if [ -z "$DISPLAY" ] && [ -z "$WAYLAND_DISPLAY" ]; then
   echo "mediatel: no hay pantalla gráfica (DISPLAY vacío, p. ej. por SSH)." >&2
   echo "Usa los comandos de terminal, que no necesitan pantalla:" >&2
-  echo "  ./mediatel-linux-1.0.7.AppImage estado" >&2
-  echo "  ./mediatel-linux-1.0.7.AppImage canales" >&2
-  echo "  ./mediatel-linux-1.0.7.AppImage subir video.mp4 --canal 1" >&2
-  echo "  ./mediatel-linux-1.0.7.AppImage ayuda" >&2
+  echo "  ./mediatel-linux-1.0.10.AppImage estado" >&2
+  echo "  ./mediatel-linux-1.0.10.AppImage canales" >&2
+  echo "  ./mediatel-linux-1.0.10.AppImage subir video.mp4 --canal 1" >&2
+  echo "  ./mediatel-linux-1.0.10.AppImage ayuda" >&2
   exit 3
 fi
 exec "$BIN" "$@"

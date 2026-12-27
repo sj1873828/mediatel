@@ -158,29 +158,49 @@ async function renderHome() {
     card.onclick = open;
     card.onkeydown = e => { if (e.key === 'Enter') open(); };
   });
-  // Portada y nº de archivos desde el catálogo local de cada canal.
+  // Al abrir la aplicación: portada y contador locales al
+  // instante y, en segundo plano de uno en uno, lectura del
+  // wdcat de cada canal por si hay archivos nuevos desde la
+  // última sesión. Sin bloquear el inicio ni saturar Telegram.
+  const paintSummary = (i, cat) => {
+    const first = (cat.entries || []).find(e => cover(e));
+    const img = $('chimg' + i), count = $('chcount' + i);
+    if (img && first) img.src = cover(first);
+    if (count) count.textContent = (cat.entries || []).length + ' archivos';
+  };
   for (let i = 0; i < S.channels.length; i++) {
     if (S.channels[i].hasAccess && !unlocked.has(String(S.channels[i].chatId))) continue;
-    try {
-      const { catalog: cat } = await call('loadChannel', S.channels[i].chatId, false);
-      const first = (cat.entries || []).find(e => cover(e));
-      const img = $('chimg' + i), count = $('chcount' + i);
-      if (img && first) img.src = cover(first);
-      if (count) count.textContent = (cat.entries || []).length + ' archivos';
-    } catch (e) {}
+    try { paintSummary(i, (await call('loadChannel', S.channels[i].chatId, false, true)).catalog); }
+    catch (e) {}
+  }
+  for (let i = 0; i < S.channels.length; i++) {
+    if (screen !== 'home') break;
+    if (S.channels[i].hasAccess && !unlocked.has(String(S.channels[i].chatId))) continue;
+    try { paintSummary(i, (await call('loadChannel', S.channels[i].chatId, false)).catalog); }
+    catch (e) {}
   }
 }
 async function openChannel(c) {
   channel = c; screen = 'channel'; favOnly = false; query = ''; listFilter = null;
   selecting = false; selected.clear();
   typeFilter = c.typeFilter || 'video'; openGroup = null;
-  header(); status('Cargando wdcat.bin…');
+  header(); status('Leyendo wdcat.bin del canal…');
   try {
+    catalog = (await call('loadChannel', c.chatId, false, true)).catalog;
+    renderGallery(true);
     const r = await call('loadChannel', c.chatId, true);
     catalog = r.catalog;
     status(r.error || r.info || `${(catalog.entries || []).length} archivos`);
-  } catch (e) { catalog = { entries: [], playlists: [] }; status(e.message); }
-  renderGallery();
+  } catch (e) { catalog = catalog || { entries: [], playlists: [] }; status(e.message); }
+  renderGallery(true);
+  // Portadas que falten, en segundo plano y progresivas.
+  if ((catalog.entries || []).some(e => !e.coverSmall && !e.coverNormal)) {
+    try {
+      const r = await call('completeCovers', c.chatId, catalog);
+      if (channel === c && r.done) { catalog = r.catalog; renderGallery();
+        status(`${(catalog.entries || []).length} archivos · ${r.done} portadas nuevas`); }
+    } catch (e) {}
+  }
 }
 
 // Multimedia tipo Series/Películas (misma lógica que
@@ -208,22 +228,42 @@ function multimediaGroups(entries) {
     list = list.map((e, i) => [e, i])
       .sort((a, b) => episodeNumber(a[0].title) - episodeNumber(b[0].title) || a[1] - b[1])
       .map(x => x[0]);
+  } else if (list.some(e => e.originalMessageId)) {
+    // Secuencia real del canal: las tandas llegan de nuevo a
+    // viejo; manda el mensaje original, imagen primero.
+    list = list.map((e, i) => [e, i])
+      .sort((a, b) => ((a[0].originalMessageId || Infinity) -
+        (b[0].originalMessageId || Infinity)) || a[1] - b[1])
+      .map(x => x[0]);
   }
-  const groups = new Map(); let current = null;
+  const groups = new Map(); let current = null, currentIsImage = false;
   const groupFor = (key, head) => {
     if (!groups.has(key)) groups.set(key, { key, head, members: [] });
     return groups.get(key);
   };
   for (const e of list) {
-    if (isCoverImage(e)) { current = groupFor(e.groupId || ('portada-' + e.id), e); current.members.push(e); }
-    else if (e.groupId) { current = groupFor(e.groupId, e); current.members.push(e); }
-    else if (current) current.members.push(e);
-    else groupFor('solo-' + e.id, e).members.push(e);
+    if (isCoverImage(e)) {
+      // Cada imagen abre SU grupo, siempre: en canales sin cifrar
+      // las fichas podían compartir el mismo groupId guardado y
+      // todo colapsaba en la primera portada. Manda la secuencia:
+      // imagen abre, vídeos siguientes dentro hasta la próxima.
+      current = groupFor('portada-' + e.id, e); currentIsImage = true;
+      current.members.push(e);
+    } else if (current && currentIsImage) {
+      current.members.push(e);
+    } else if (e.groupId) {
+      current = groupFor(e.groupId, e); currentIsImage = false;
+      current.members.push(e);
+    } else if (current) {
+      current.members.push(e);
+    } else {
+      groupFor('solo-' + e.id, e).members.push(e);
+    }
   }
   return [...groups.values()].map(g => {
     const head = g.members.find(isCoverImage) || g.members[0];
     const content = sortEpisodes(g.members.filter(e => !isCoverImage(e)));
-    const rawTitle = head.groupTitle || g.members[0].groupTitle || head.title;
+    const rawTitle = isCoverImage(head) ? head.title : (head.groupTitle || g.members[0].groupTitle || head.title);
     return { groupId: g.key, key: g.key, head,
       title: cleanEpisodeTitle(rawTitle) || rawTitle,
       members: g.members, content,
@@ -250,7 +290,8 @@ function visibleEntries() {
   let list = [...(catalog.entries || [])];
   if (listFilter) {
     const pl = (catalog.playlists || []).find(p => p.id === listFilter);
-    if (pl) list = pl.entryIds.map(id => list.find(e => e.id === id)).filter(Boolean);
+    if (pl) { const byId = new Map(list.map(e => [e.id, e]));
+      list = pl.entryIds.map(id => byId.get(id)).filter(Boolean); }
   }
   if (typeFilter === 'multimedia' && !openGroup) {
     // Galería solo portadas: una tarjeta por grupo. La imagen que
@@ -287,7 +328,9 @@ function visibleEntries() {
     : String(b.uploadedAt).localeCompare(String(a.uploadedAt)));
   return list;
 }
-function renderGallery() {
+let galleryShown = 120, galleryObserver = null;
+function renderGallery(reset) {
+  if (reset) galleryShown = 120;
   header();
   const main0 = $('main');
   if (openGroup) {
@@ -307,7 +350,7 @@ function renderGallery() {
         fmtDur(e.durationSec), fmtSize(e.size), e.favorite ? '★' : '', visto ? '✓ Visto' : '']
         .filter(Boolean).join(' · ');
       return `<div class="row episode${visto ? ' visto' : ''}" data-id="${e.id}" tabindex="0">
-        ${thumb || cover(e) ? `<img src="${thumb || cover(e)}" alt="">` : '<img alt="">'}
+        ${thumb || cover(e) ? `<img loading="lazy" decoding="async" src="${thumb || cover(e)}" alt="">` : '<img alt="">'}
         <div class="cap"><b>${esc(cleanEpisodeTitle(e.title) || e.title)}</b>
         <div class="muted">${esc(meta)}</div>
         ${pct ? `<div class="epprogress"><div style="width:${pct}%"></div></div>` : ''}</div></div>`;
@@ -351,7 +394,7 @@ function renderGallery() {
     const pct = e.durationSec && e.positionSec ? Math.min(100, e.positionSec / e.durationSec * 100) : 0;
     const badge = e.type === 'audio' ? '♪ Audio' : e.type === 'image' ? '🖼' : fmtDur(e.durationSec);
     const check = selecting ? `<div class="check">${selected.has(e.id) ? '☑' : '☐'}</div>` : '';
-    const img = cover(e) ? `<img src="${cover(e)}" alt="">` : '<img alt="">';
+    const img = cover(e) ? `<img loading="lazy" decoding="async" src="${cover(e)}" alt="">` : '<img alt="">';
     if (view === 'lista') return `<div class="row" data-id="${e.id}" tabindex="0">${img}
       <div class="cap"><b>${esc(e.title)}</b><div class="muted">${esc(badge)} ${e.favorite ? '★' : ''}</div></div>${check}</div>`;
     const cap = view === 'caratula' ? '' : `<div class="cap">${view === 'galeria' ? esc(e.title) :
@@ -360,19 +403,52 @@ function renderGallery() {
       ${badge && view !== 'tarjeta' ? `<div class="badge">${esc(badge)}</div>` : ''}${check}${cap}
       ${pct ? `<div class="progress" style="width:${pct}%"></div>` : ''}</div>`;
   };
-  main.innerHTML = view === 'lista'
-    ? '<div class="list">' + list.map(card).join('') + '</div>'
-    : `<div class="grid ${view}">` + list.map(card).join('') + '</div>';
-  main.querySelectorAll('[data-id]').forEach(el => {
-    const e = list.find(x => x.id === el.dataset.id);
+  // Paginación incremental (canales grandes): se pintan 120
+  // tarjetas y se añaden tandas al acercarse al final (o con el
+  // botón), sin construir miles de nodos ni decodificar todas
+  // las portadas de golpe. Las imágenes van con loading=lazy.
+  const byId = new Map(list.map(e => [e.id, e]));
+  const bind = root => root.querySelectorAll('[data-id]').forEach(el => {
+    const e = byId.get(el.dataset.id);
     el.onclick = () => {
       if (selecting) { selected.has(e.id) ? selected.delete(e.id) : selected.add(e.id); renderGallery(); return; }
-      if (typeFilter === 'multimedia' && e._groupKey && e._members > 1) { openGroup = e._groupKey; renderGallery(); return; }
+      if (typeFilter === 'multimedia' && e._groupKey && e._members > 1) { openGroup = e._groupKey; renderGallery(true); return; }
       playEntry(e, list);
     };
     el.oncontextmenu = ev => { ev.preventDefault(); entryMenu(e); };
     el.onkeydown = ev => { if (ev.key === 'Enter') el.click(); };
   });
+  const first = list.slice(0, galleryShown);
+  main.innerHTML = (view === 'lista'
+    ? '<div class="list" id="galleryList">' + first.map(card).join('') + '</div>'
+    : `<div class="grid ${view}" id="galleryList">` + first.map(card).join('') + '</div>') +
+    (list.length > galleryShown
+      ? `<div style="text-align:center;padding:18px">
+           <button class="btn" id="moreBtn">Mostrar más (${galleryShown} de ${list.length})</button>
+           <div id="gallerySentinel"></div></div>` : '');
+  bind(main);
+  const showMore = () => {
+    const from = galleryShown;
+    galleryShown = Math.min(list.length, galleryShown + 120);
+    const box = $('galleryList');
+    if (!box) return;
+    box.insertAdjacentHTML('beforeend', list.slice(from, galleryShown).map(card).join(''));
+    bind(box);
+    const btn = $('moreBtn');
+    if (btn) btn.textContent = galleryShown >= list.length
+      ? `Mostrando los ${list.length}` : `Mostrar más (${galleryShown} de ${list.length})`;
+    if (galleryShown >= list.length && galleryObserver) galleryObserver.disconnect();
+  };
+  const moreBtn = $('moreBtn');
+  if (moreBtn) moreBtn.onclick = showMore;
+  if (galleryObserver) galleryObserver.disconnect();
+  const sentinel = $('gallerySentinel');
+  if (sentinel && window.IntersectionObserver) {
+    galleryObserver = new IntersectionObserver(es => {
+      if (es.some(e => e.isIntersecting)) showMore();
+    }, { rootMargin: '600px' });
+    galleryObserver.observe(sentinel);
+  }
 }
 async function pushAndRender(msg) {
   try { catalog = await call('pushCatalog', channel.chatId, catalog); if (msg) status(msg); }
@@ -563,7 +639,8 @@ async function playEntry(e, queue) {
         (info.video ? ` con ${info.video}` : '') + (media.error ? ` (error ${media.error.code})` : '') + '.');
       media.onwaiting = () => status('Cargando desde Telegram…');
       media.onplaying = () => status('');
-      media.onloadedmetadata = () => { if (e.positionSec && e.positionSec < (media.duration || 1e9) - 5) media.currentTime = e.positionSec; };
+      media.onloadedmetadata = () => { if (e.positionSec && e.positionSec < (media.duration || 1e9) - 5) media.currentTime = e.positionSec;
+        applyTrackPrefs(media, e); };
       media.onended = () => { e.positionSec = 0; savePosition(); nextInQueue(); };
       media.ontimeupdate = () => { e.positionSec = Math.floor(media.currentTime); };
       // Si en 8 segundos no está reproduciendo (cargando sin fin,
@@ -586,6 +663,95 @@ async function playEntry(e, queue) {
     status('');
   } catch (x) { status('No se pudo reproducir: ' + x.message); if (e.type !== 'image') await openExternalAuto(e, 'No se pudo reproducir dentro: ' + x.message); }
 }
+
+// Pistas de audio/subtítulos en el reproductor interno de
+// Chromium (Electron): se usan audioTracks/textTracks si el
+// contenedor las expone. Chromium no siempre expone las pistas
+// incrustadas de un MKV/MP4; en ese caso se dice claramente y
+// queda el reproductor externo (mpv/VLC), que sí las elige.
+function trackLangName(code) {
+  if (!code || code === 'und') return 'Idioma sin indicar';
+  try { return new Intl.DisplayNames(['es'], { type: 'language' }).of(code) || code; }
+  catch (e) { return code; }
+}
+function currentMedia() {
+  return !$('video').classList.contains('hidden') ? $('video') : $('audio');
+}
+function applyTrackPrefs(media, e) {
+  try {
+    const prefs = (S && S.trackPrefs) || {};
+    const saved = prefs[e.id] || {};
+    const audioLang = saved.audio || (S && S.prefAudioLang) || 'es';
+    if (media.audioTracks && media.audioTracks.length > 1) {
+      for (let i = 0; i < media.audioTracks.length; i++)
+        media.audioTracks[i].enabled = media.audioTracks[i].language === audioLang;
+      if (![...media.audioTracks].some(tr => tr.enabled) && media.audioTracks[0])
+        media.audioTracks[0].enabled = true;
+    }
+    if (media.textTracks && media.textTracks.length) {
+      const textLang = saved.text !== undefined ? saved.text : (S && S.prefTextLang);
+      if (textLang !== undefined && textLang !== null && textLang !== '') {
+        for (let i = 0; i < media.textTracks.length; i++)
+          media.textTracks[i].mode =
+            textLang !== 'off' && media.textTracks[i].language === textLang
+              ? 'showing' : 'disabled';
+      }
+    }
+  } catch (x) {}
+}
+async function chooseTrack(kind) {
+  const media = currentMedia();
+  if (!playing || !media) { status('Abre primero un vídeo o audio'); return; }
+  const isAudio = kind === 'audio';
+  const tracks = isAudio ? media.audioTracks : media.textTracks;
+  if (!tracks || !tracks.length) {
+    await modal(`<h2>${isAudio ? 'Pista de audio' : 'Subtítulos'}</h2>
+      <p>El reproductor interno de Linux (Chromium) no expone
+      ${isAudio ? 'las pistas de audio' : 'los subtítulos incrustados'}
+      de este archivo, así que aquí no se pueden elegir.</p>
+      <p class="muted">Con el botón 🖥 se abre en el reproductor externo
+      (mpv/VLC), donde sí se eligen idioma y subtítulos. En Android
+      el selector 🎧/💬 del reproductor sí funciona con este archivo.</p>
+      <div class="btnrow"><button class="btn primary" onclick="_modalClose(true)">Entendido</button></div>`);
+    return;
+  }
+  const labels = [];
+  if (!isAudio) labels.push('Desactivados');
+  for (let i = 0; i < tracks.length; i++) {
+    const tr = tracks[i];
+    const active = isAudio ? tr.enabled : tr.mode === 'showing';
+    labels.push((active ? '✓ ' : '') + (i + 1) + '. ' +
+      (tr.label || trackLangName(tr.language)) +
+      (tr.label && tr.language ? ' · ' + trackLangName(tr.language) : '') +
+      (tr.kind && tr.kind !== 'main' && tr.kind !== 'subtitles' ? ' · ' + tr.kind : ''));
+  }
+  const i = await chooseModal(isAudio ? 'Pista de audio' : 'Subtítulos', labels);
+  if (i === null) return;
+  const prefs = { ...((S && S.trackPrefs) || {}) };
+  const saved = { ...(prefs[playing.id] || {}) };
+  if (isAudio) {
+    for (let j = 0; j < tracks.length; j++) tracks[j].enabled = j === i;
+    saved.audio = tracks[i].language || '';
+    S = await call('saveSettings', { prefAudioLang: saved.audio,
+      trackPrefs: { ...prefs, [playing.id]: saved } });
+    status('Audio: ' + labels[i].replace(/^✓ /, ''));
+  } else if (i === 0) {
+    for (let j = 0; j < tracks.length; j++) tracks[j].mode = 'disabled';
+    saved.text = 'off';
+    S = await call('saveSettings', { prefTextLang: 'off',
+      trackPrefs: { ...prefs, [playing.id]: saved } });
+    status('Subtítulos desactivados');
+  } else {
+    for (let j = 0; j < tracks.length; j++)
+      tracks[j].mode = j === i - 1 ? 'showing' : 'disabled';
+    saved.text = tracks[i - 1].language || '';
+    S = await call('saveSettings', { prefTextLang: saved.text,
+      trackPrefs: { ...prefs, [playing.id]: saved } });
+    status('Subtítulos: ' + labels[i].replace(/^✓ /, ''));
+  }
+}
+$('audioBtn').onclick = () => chooseTrack('audio');
+$('subBtn').onclick = () => chooseTrack('text');
 function nextInQueue() {
   const i = playQueue.findIndex(e => playing && e.id === playing.id);
   const next = playQueue.slice(i + 1).find(e => e.type === 'video' || e.type === 'audio');
@@ -619,7 +785,7 @@ $('sortBtn').onclick = async () => {
   const opts = [['recent', 'Últimos agregados'], ['oldest', 'Más antiguos'], ['name', 'Nombre'],
     ['duration', 'Duración'], ['size', 'Tamaño']];
   const i = await chooseModal('Ordenar', opts.map(o => o[1]));
-  if (i !== null) { S = await call('saveSettings', { sort: opts[i][0] }); renderGallery(); }
+  if (i !== null) { S = await call('saveSettings', { sort: opts[i][0] }); renderGallery(true); }
 };
 $('searchBtn').onclick = () => {
   const s = $('search');
@@ -627,7 +793,9 @@ $('searchBtn').onclick = () => {
   if (s.dataset.open === '0') { query = ''; s.value = ''; renderGallery(); }
   header(); if (s.dataset.open === '1') s.focus();
 };
-$('search').oninput = e => { query = e.target.value; renderGallery(); };
+let searchTimer = null;
+$('search').oninput = e => { query = e.target.value;
+  clearTimeout(searchTimer); searchTimer = setTimeout(() => renderGallery(true), 180); };
 $('menuBtn').onclick = () => {
   const viewName = { caratula: 'Carátula', galeria: 'Galería', lista: 'Lista', tarjeta: 'Tarjeta' }[S.view || 'caratula'];
   const typeName = { video: 'Vídeo', image: 'Imagen', audio: 'Audio', other: 'Archivos', multimedia: 'Multimedia', all: 'Todo' }[typeFilter];
@@ -650,15 +818,15 @@ $('menuBtn').onclick = () => {
     { label: `▦ Vista: ${viewName}`, fn: async () => {
         const opts = [['caratula', 'Carátula'], ['galeria', 'Galería'], ['lista', 'Lista'], ['tarjeta', 'Tarjeta']];
         const i = await chooseModal('Vista', opts.map(o => o[1]));
-        if (i !== null) { S = await call('saveSettings', { view: opts[i][0] }); renderGallery(); } } },
+        if (i !== null) { S = await call('saveSettings', { view: opts[i][0] }); renderGallery(true); } } },
     { label: `🎞 Tipo: ${typeName}`, fn: async () => {
         const opts = [['video', 'Vídeo'], ['image', 'Imagen'], ['audio', 'Audio'], ['other', 'Archivos'], ['multimedia', 'Multimedia'], ['all', 'Todo']];
         const i = await chooseModal('Filtrar por tipo', opts.map(o => o[1]));
-        if (i !== null) { typeFilter = opts[i][0]; renderGallery(); } } },
+        if (i !== null) { typeFilter = opts[i][0]; renderGallery(true); } } },
     { label: '☰ Listas', fn: async () => {
         const pls = catalog.playlists || [];
         const i = await chooseModal('Listas', ['Todo el canal', ...pls.map(p => p.name)]);
-        if (i !== null) { listFilter = i === 0 ? null : pls[i - 1].id; renderGallery(); } } },
+        if (i !== null) { listFilter = i === 0 ? null : pls[i - 1].id; renderGallery(true); } } },
     { label: '⟳ Sincronizar', fn: async () => {
         try { const r = await call('syncOpen', channel.chatId, catalog, S.firstImageCover);
           status(r.message); renderGallery(); }

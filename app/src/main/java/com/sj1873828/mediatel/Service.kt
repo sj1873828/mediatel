@@ -26,7 +26,7 @@ object Service {
     fun typeOf(name: String, mime: String?): String {
         val n = name.lowercase()
         return when {
-            mime?.startsWith("video/") == true || n.substringAfterLast('.', "") in setOf("mp4","mkv","webm","mov","avi","ts","m2ts","mts","mpg","mpeg","wmv","flv","ogv","f4v","vob","asf","rm","rmvb","divx","3g2") -> "video"
+            mime?.startsWith("video/") == true || n.substringAfterLast('.', "") in setOf("mp4","m4v","mkv","webm","mov","avi","ts","m2ts","mts","mpg","mpeg","mpe","wmv","flv","ogv","ogm","f4v","vob","asf","rm","rmvb","divx","3g2","3gp","qt","mxf","wtv") -> "video"
             mime?.startsWith("audio/") == true || n.substringAfterLast('.', "") in setOf("mp3","flac","ogg","opus","m4a","aac","wav","oga","mka","wma","aif","aiff","amr","awb") -> "audio"
             mime?.startsWith("image/") == true || n.substringAfterLast('.', "") in setOf("jpg","jpeg","png","webp","gif","bmp","heic","heif") -> "image"
             else -> "other"
@@ -56,10 +56,18 @@ object Service {
     fun maxSync(ctx: Context, chatId: Long): Int =
         (Store.channels(ctx).find { it.chatId == chatId }?.maxSync ?: 1000).coerceIn(10, 100000)
     data class DeadFile(val messageId: Long, val name: String, val size: Long, val date: String)
-    // Busca wdcat.bin en el historial y devuelve el de mayor revisión.
+    // Busca wdcat.bin en el historial (de nuevo a viejo) y
+    // devuelve el válido más reciente. Canales grandes: en cuanto
+    // aparece un wdcat válido se deja de escanear tras una tanda
+    // más de mensajes (por si hubiera otro casi a la vez de otro
+    // dispositivo) y como mucho se descifran tres copias; antes se
+    // escaneaban hasta 1000 mensajes y se descargaba/descifraba
+    // cada wdcat encontrado, con todas las portadas dentro, y
+    // abrir el canal se hacía eterno.
     fun fetchCatalog(ctx: Context, chatId: Long): Catalog? {
         val password = Store.effectivePassword(ctx, chatId)
         var best: Catalog? = null; var from = 0L; var scanned = 0; var found = 0
+        var firstFoundAt = -1
         lastCatalogError = ""; lastCatalogCreated = false
         while (scanned < maxSync(ctx, chatId)) {
             val msgs = Td.history(chatId, from, 100); if (msgs.isEmpty()) break
@@ -67,8 +75,8 @@ object Service {
                 scanned++; from = m.id
                 val name = docName(m.content)?.trim()?.lowercase()
                 if (name == "wdcat.bin" || caption(m.content).trim().lowercase() == "wdcat.bin") {
-                    found++
-                    try { val f = Td.downloadWhole(chatId, m.id)
+                    found++; if (firstFoundAt < 0) firstFoundAt = scanned
+                    if (found <= 3) try { val f = Td.downloadWhole(chatId, m.id)
                         val cat = Catalog.parse(Crypto.wdcatDecode(f.readBytes(), password))
                         if (best == null || cat.revision > best!!.revision ||
                             (cat.revision == best!!.revision && cat.updatedAt > best!!.updatedAt)) best = cat
@@ -80,6 +88,7 @@ object Service {
                 }
             }
             if (msgs.size < 100) break
+            if (best != null && firstFoundAt > 0 && scanned >= firstFoundAt + 100) break
         }
         lastCatalogFound = found
         return best
@@ -170,9 +179,15 @@ object Service {
         val bytes = Crypto.wdcatEncode(cat.json(), password)
         val tmp = File(ctx.cacheDir, "wdcat.bin"); tmp.writeBytes(bytes)
         val oldIds = mutableListOf<Long>(); var from = 0L; var scanned = 0
-        try { while (scanned < maxSync(ctx, chatId)) { val msgs = Td.history(chatId, from, 100); if (msgs.isEmpty()) break
+        // Solo se buscan wdcat antiguos cerca de la cabeza (máx.
+        // 300 mensajes y una tanda tras el primero): escanear 1000
+        // en cada guardado saturaba los canales grandes, y un
+        // wdcat viejo que quedara no manda, porque al leer se toma
+        // el más reciente.
+        try { while (scanned < minOf(maxSync(ctx, chatId), 300)) { val msgs = Td.history(chatId, from, 100); if (msgs.isEmpty()) break
             for (m in msgs) { scanned++; from = m.id; if (docName(m.content) == "wdcat.bin") oldIds.add(m.id) }
-            if (msgs.size < 100) break } } catch (e: Exception) { }
+            if (msgs.size < 100) break
+            if (oldIds.isNotEmpty() && scanned >= 200) break } } catch (e: Exception) { }
         Td.sendDocument(tmp, chatId)
         try { Td.deleteMessages(chatId, oldIds.toLongArray()) } catch (e: Exception) { }
         Store.saveCatalog(ctx, chatId, cat)
@@ -390,32 +405,83 @@ object Service {
         return dir
     }
 
-    // Sincronizar en abierto por tandas: como máximo
-    // «Número máximo de sincronizados» mensajes por vez (defecto
-    // 1000, para evitar baneos en canales enormes). El avance
-    // (cursor = mensaje más antiguo procesado) se guarda en el
-    // wdcat y la siguiente sincronización continúa desde ahí;
-    // lo ya indexado se reconoce por su mensaje y no se rehace.
+    // Sincronizar por tandas con cursor en wdcat (comportamiento
+    // de siempre, restaurado): la primera sincronización indexa
+    // hasta «Número máximo de sincronizados» mensajes (defecto
+    // 1000) desde el más reciente, guarda en el wdcat el cursor
+    // (mensaje más antiguo de la tanda) y al volver a sincronizar
+    // sigue con los siguientes 1000 más antiguos, y así hasta el
+    // principio, sin duplicar (lo indexado se reconoce por su
+    // mensaje) ni saltar ninguno (el cursor solo avanza sobre
+    // mensajes ya revisados). Además, en cada sincronización se
+    // miran primero los mensajes más recientes por si hay
+    // archivos nuevos desde la última sesión (hasta 100, o hasta
+    // el límite si no queda tanda antigua pendiente) y se añaden
+    // sin tocar el cursor de la tanda antigua.
+    // Multimedia igual cifrado y sin cifrar: la imagen que abre
+    // grupo es una ficha más del catálogo (como en la subida
+    // cifrada) y los archivos siguientes entran en su grupo hasta
+    // la próxima imagen; tras cada tanda se ordena el catálogo
+    // por mensaje y se reagrupa por secuencia, porque las tandas
+    // llegan de nuevo a viejo y la portada puede venir en una
+    // tanda posterior a sus vídeos.
     fun syncOpen(ctx: Context, chatId: Long, cat: Catalog, firstImageCoverIn: Boolean, progress: (String) -> Unit): Int {
         val firstImageCover = firstImageCoverIn ||
             Store.channels(ctx).find { it.chatId == chatId }?.typeFilter == "multimedia"
         val limit = maxSync(ctx, chatId)
-        val known = cat.entries.flatMap { e -> e.parts.map { it.messageId } + listOf(e.originalMessageId, e.previewMessageId) }.toSet()
+        val known = HashSet<Long>()
         val knownByMsg = HashMap<Long, Entry>()
-        for (e in cat.entries) { knownByMsg[e.originalMessageId] = e
-            for (part in e.parts) knownByMsg[part.messageId] = e }
-        val msgs = mutableListOf<TdApi.Message>()
-        var from = cat.syncCursor
-        while (msgs.size < limit) {
-            val batch = Td.history(chatId, from, minOf(100, limit - msgs.size))
-            // TDLib puede repetir el mensaje cursor: fuera duplicados.
-            val fresh = batch.filter { m -> msgs.none { it.id == m.id } && m.id != cat.syncCursor }
-            if (fresh.isEmpty()) break
-            msgs.addAll(fresh); from = fresh.last().id
-            if (batch.size < 100) break
+        for (e in cat.entries) {
+            known.add(e.originalMessageId); known.add(e.previewMessageId)
+            knownByMsg[e.originalMessageId] = e
+            for (part in e.parts) { known.add(part.messageId); knownByMsg[part.messageId] = e }
         }
-        val reachedEnd = msgs.size < limit
-        msgs.reverse() // orden cronológico dentro de la tanda
+        val maxKnown = known.maxOrNull() ?: 0L
+        val collected = LinkedHashMap<Long, TdApi.Message>()
+        var scannedNew = 0; var scannedOld = 0
+        var reachedFrontier = false; var reachedEnd = false
+        var newOldest = 0L; var oldOldest = 0L
+        // Fase de novedades: desde el mensaje más reciente hasta
+        // llegar a uno ya conocido (frontera) o agotar el cupo.
+        val newCap = if (cat.syncCursor == 0L) limit else minOf(100, limit)
+        run {
+            var from = 0L
+            while (scannedNew < newCap) {
+                val want = minOf(100, newCap - scannedNew)
+                // +1 si TDLib va a repetir el mensaje cursor.
+                val batch = Td.history(chatId, from, if (from != 0L) minOf(100, want + 1) else want)
+                if (batch.isEmpty()) { reachedEnd = true; break }
+                var stop = false; var freshInBatch = 0
+                for (m in batch) {
+                    if (m.id == from) continue
+                    scannedNew++; freshInBatch++; from = m.id; newOldest = m.id
+                    if (maxKnown > 0 && m.id <= maxKnown) { reachedFrontier = true; stop = true; break }
+                    collected[m.id] = m
+                }
+                if (stop) break
+                if (freshInBatch == 0 || batch.size < want) { reachedEnd = true; break }
+            }
+        }
+        // Tanda antigua: exactamente hasta el límite de mensajes
+        // desde el cursor guardado, ni uno más ni uno menos.
+        if (cat.syncCursor != 0L) {
+            var from = cat.syncCursor
+            while (scannedOld < limit) {
+                val want = minOf(100, limit - scannedOld)
+                val batch = Td.history(chatId, from, minOf(100, want + 1))
+                if (batch.isEmpty()) { reachedEnd = true; break }
+                var freshInBatch = 0
+                for (m in batch) {
+                    // TDLib repite el mensaje cursor al principio de
+                    // cada tanda: no cuenta ni se reprocesa.
+                    if (m.id == from) continue
+                    scannedOld++; freshInBatch++; from = m.id; oldOldest = m.id
+                    collected[m.id] = m
+                }
+                if (freshInBatch == 0 || batch.size < want) { reachedEnd = true; break }
+            }
+        }
+        val msgs = collected.values.sortedBy { it.id } // cronológico
         var added = 0
         var groupId: String? = cat.syncGroupId; var groupTitle: String? = cat.syncGroupTitle
         var groupSmall: String? = cat.syncGroupSmall; var groupNormal: String? = cat.syncGroupNormal
@@ -432,20 +498,33 @@ object Service {
             val file = Td.fileOf(m.content) ?: continue
             val cap = caption(m.content).trim()
             val isImage = m.content is TdApi.MessagePhoto || typeOf(name ?: "", null) == "image"
-            if (firstImageCover && isImage) {
-                groupId = UUID.randomUUID().toString()
-                groupTitle = cap.ifEmpty { name?.substringBeforeLast('.') ?: "Grupo" }
-                try { val f = Td.downloadWhole(chatId, m.id); val bmp = BitmapFactory.decodeFile(f.absolutePath)
-                    groupSmall = coverB64(bmp, 320); groupNormal = coverB64(bmp, 720) } catch (e: Exception) { groupSmall = null; groupNormal = null }
-                continue
-            }
             // Trozos cifrados huérfanos no se indexan: son archivos
             // muertos (se buscan desde ⋮), no fichas sin sentido.
             if (isDeadName(name)) continue
             val title = cap.ifEmpty { name ?: "Archivo ${m.id}" }
-            val type = typeOf(name ?: title, null)
+            // Tipo y MIME por el contenido real del mensaje, no
+            // solo por la extensión: un vídeo sin nombre de archivo
+            // o con descripción sin extensión no debe quedar como
+            // «other» y luego no reproducir desde el menú.
+            val mime = when (val c = m.content) {
+                is TdApi.MessageVideo -> c.video?.mimeType
+                is TdApi.MessageDocument -> c.document?.mimeType
+                is TdApi.MessageAudio -> c.audio?.mimeType
+                is TdApi.MessagePhoto -> "image/jpeg"
+                else -> null }
+            val type = when (m.content) {
+                is TdApi.MessageVideo, is TdApi.MessageAnimation -> "video"
+                is TdApi.MessageAudio -> "audio"
+                is TdApi.MessagePhoto -> "image"
+                else -> typeOf(name ?: title, mime) }
             var small: String? = null; var normal: String? = null
-            try { val thumb = when (val c = m.content) {
+            if (isImage) {
+                // La portada se descarga entera (es una imagen) para
+                // guardarla embebida como en la subida cifrada.
+                try { val f = Td.downloadWhole(chatId, m.id)
+                    val bmp = BitmapFactory.decodeFile(f.absolutePath)
+                    small = coverB64(bmp, 320); normal = coverB64(bmp, 720) } catch (e: Exception) { }
+            } else try { val thumb = when (val c = m.content) {
                     is TdApi.MessageVideo -> c.video?.thumbnail?.file
                     is TdApi.MessageDocument -> c.document?.thumbnail?.file
                     is TdApi.MessageAudio -> c.audio?.albumCoverThumbnail?.file
@@ -453,25 +532,65 @@ object Service {
                 if (thumb != null) { val f = Td.downloadWholeById(thumb.id); val bmp = BitmapFactory.decodeFile(f.absolutePath)
                     small = coverB64(bmp, 320); normal = coverB64(bmp, 720) }
             } catch (e: Exception) { }
-            if (firstImageCover && groupId != null) { small = groupSmall; normal = groupNormal }
+            if (firstImageCover && isImage) {
+                groupId = "g-" + m.id; groupTitle = title.substringBeforeLast('.')
+                groupSmall = small; groupNormal = normal
+            } else if (firstImageCover && groupId != null) {
+                if (groupSmall != null) small = groupSmall
+                if (groupNormal != null) normal = groupNormal
+            }
             val size = if (file.size > 0) file.size else file.expectedSize
             val dur = when (val c = m.content) { is TdApi.MessageVideo -> c.video?.duration?.toLong() ?: 0
                 is TdApi.MessageAudio -> c.audio?.duration?.toLong() ?: 0; else -> 0 }
             cat.entries.add(Entry(id = UUID.randomUUID().toString(), title = title, type = type, durationSec = dur,
                 size = size, uploadedAt = nowIso(), encrypted = false, chatId = chatId, streaming = type in listOf("video", "audio"),
-                originalMessageId = m.id, parts = mutableListOf(Part(m.id, file.remote?.id, file.remote?.uniqueId, name, size, size, null)),
+                mimeType = mime, originalMessageId = m.id, parts = mutableListOf(Part(m.id, file.remote?.id, file.remote?.uniqueId, name, size, size, null)),
                 coverSmall = small, coverNormal = normal,
-                groupId = if (firstImageCover) groupId else null, groupTitle = if (firstImageCover) groupTitle else null))
-            added++; progress("Sincronizando: $added añadidos (${msgs.size} mensajes en esta tanda)")
+                groupId = if (firstImageCover) groupId else null,
+                groupTitle = if (firstImageCover) groupTitle else null))
+            known.add(m.id); added++
+            if (added % 25 == 0) progress("Sincronizando: $added añadidos (${msgs.size} mensajes en esta tanda)")
         }
-        cat.syncScanned += msgs.size
-        if (reachedEnd) {
-            cat.syncCursor = 0; cat.syncComplete = true
+        // Orden cronológico del catálogo y reagrupado Multimedia
+        // por secuencia (imagen abre grupo, resto dentro), igual
+        // para cifrados sin grupo y sin cifrar; los cifrados que ya
+        // traen grupo de la subida se respetan.
+        cat.entries.sortWith(compareBy { e ->
+            val k = if (e.originalMessageId != 0L) e.originalMessageId
+                else e.parts.firstOrNull()?.messageId ?: 0L
+            if (k == 0L) Long.MAX_VALUE else k })
+        if (firstImageCover) {
+            var curId: String? = null; var curTitle: String? = null
+            var curSmall: String? = null; var curNormal: String? = null
+            for (e in cat.entries) {
+                val isImg = e.type == "image"
+                if (isImg && (!e.encrypted || e.groupId == null)) {
+                    curId = "g-" + e.id; curTitle = e.title.substringBeforeLast('.')
+                    curSmall = e.coverSmall; curNormal = e.coverNormal
+                    e.groupId = curId; e.groupTitle = curTitle
+                } else if (!e.encrypted || e.groupId == null) {
+                    if (curId != null) {
+                        e.groupId = curId; e.groupTitle = curTitle
+                        if (curSmall != null) e.coverSmall = curSmall
+                        if (curNormal != null) e.coverNormal = curNormal
+                    }
+                } else if (e.groupId != null) {
+                    curId = e.groupId; curTitle = e.groupTitle
+                    curSmall = e.coverSmall; curNormal = e.coverNormal
+                }
+            }
+            groupId = curId; groupTitle = curTitle; groupSmall = curSmall; groupNormal = curNormal
+        }
+        val scanned = scannedNew + scannedOld
+        cat.syncScanned += scanned
+        val complete = reachedEnd || (cat.syncCursor == 0L && reachedFrontier)
+        if (complete) {
             lastSyncInfo = "Sincronización completa: ${cat.syncScanned} mensajes revisados en total, $added nuevos en esta tanda."
-            cat.syncScanned = 0
+            cat.syncCursor = 0; cat.syncComplete = true; cat.syncScanned = 0
         } else {
-            cat.syncCursor = from; cat.syncComplete = false
-            lastSyncInfo = "Tanda de ${msgs.size} mensajes ($added nuevos; ${cat.syncScanned} revisados en total). " +
+            cat.syncCursor = if (oldOldest != 0L) oldOldest else newOldest
+            cat.syncComplete = false
+            lastSyncInfo = "Tanda de $scanned mensajes ($added nuevos; ${cat.syncScanned} revisados en total). " +
                 "Quedan mensajes más antiguos por sincronizar: vuelve a sincronizar para seguir desde donde quedó."
         }
         cat.syncGroupId = groupId; cat.syncGroupTitle = groupTitle

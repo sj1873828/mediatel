@@ -103,7 +103,7 @@ const handlers = {
   tgLogout: async () => { await tg.logout(); return true; },
   listChats: async limit => tg.listChats(limit || 200),
   checkAccess: async (chatId, pass) => store.checkAccess(chatId, pass),
-  loadChannel: async (chatId, create) => service.loadChannel(chatId, { create: create !== false }),
+  loadChannel: async (chatId, create, localOnly) => service.loadChannel(chatId, { create: create !== false, localOnly: !!localOnly }),
   refreshChannel: async chatId => service.refreshChannel(chatId),
   pushCatalog: async (chatId, cat) => service.pushCatalog(chatId, cat),
   createWdcat: async chatId => service.createWdcatIfMissing(chatId),
@@ -115,8 +115,11 @@ const handlers = {
   fetchPreview: async (chatId, entry) => { const ok = await service.fetchPreview(chatId, entry); return { ok, entry }; },
   completeCovers: async (chatId, cat) => {
     let done = 0;
-    for (const e of cat.entries) {
-      if (!e.coverSmall && !e.coverNormal) { progress(`Completando portadas: ${e.title}`); if (await service.fetchPreview(chatId, e)) done++; }
+    const missing = cat.entries.filter(e => !e.coverSmall && !e.coverNormal);
+    for (let i = 0; i < missing.length; i++) {
+      if (await service.fetchPreview(chatId, missing[i])) done++;
+      if (i % 12 === 11 || i === missing.length - 1)
+        progress(`Cargando portadas… ${i + 1} de ${missing.length}`);
     }
     if (done) await service.pushCatalog(chatId, cat);
     return { done, catalog: cat };

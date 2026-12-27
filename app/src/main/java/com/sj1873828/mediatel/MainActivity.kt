@@ -65,6 +65,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -81,7 +82,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.18 — Autor: Ángel
+// mediatel 1.0.19 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -99,8 +100,17 @@ private fun fmtDur(sec: Long): String = if (sec <= 0) "" else "%d:%02d".format(s
 private fun fmtSize(b: Long): String = when { b >= 1_000_000_000 -> "%.1f GB".format(b / 1e9); b >= 1_000_000 -> "%.1f MB".format(b / 1e6); b >= 1000 -> "%.0f KB".format(b / 1e3); else -> "$b B" }
 private fun typeLabel(t: String) = when (t) { "video" -> "Vídeos"; "image" -> "Imágenes"; "audio" -> "Audios"; "other" -> "Archivos"; "multimedia" -> "Multimedia"; else -> "Todo" }
 private fun typeIcon(t: String) = when (t) { "video" -> "▶"; "image" -> "🖼"; "audio" -> "♪"; else -> "🗎" }
-private fun effectiveType(e: Entry): String =
-    if (e.type in listOf("video", "image", "audio", "other")) e.type else Service.typeOf(e.title, e.mimeType)
+private fun effectiveType(e: Entry): String {
+    if (e.type in listOf("video", "image", "audio")) return e.type
+    // Sin cifrar, la ficha puede venir como «other» con el título
+    // de la descripción sin extensión: se deduce del MIME y del
+    // nombre real del archivo en el trozo, para que «Reproducir»
+    // reproduzca en vez de reabrir el menú sin hacer nada.
+    val inferred = Service.typeOf(
+        e.parts.firstOrNull()?.remoteName ?: e.title, e.mimeType)
+    return if (inferred != "other") inferred
+        else if (e.streaming) "video" else e.type.ifEmpty { "other" }
+}
 
 
 // Multimedia tipo Series/Películas (misma lógica que Linux,
@@ -129,13 +139,32 @@ private fun multimediaGroups(entries: List<Entry>): List<MultimediaGroup> {
         list = list.withIndex()
             .sortedWith(compareBy({ episodeNumber(it.value.title) }, { it.index }))
             .map { it.value }
+    else if (list.any { it.originalMessageId != 0L })
+        // Secuencia real del canal (cifrado y sin cifrar igual):
+        // las tandas de sincronización llegan de nuevo a viejo y
+        // el orden del catálogo no es el del canal; manda el
+        // mensaje original, imagen primero y resto detrás.
+        list = list.withIndex().sortedWith(compareBy(
+            { if (it.value.originalMessageId == 0L) Long.MAX_VALUE
+              else it.value.originalMessageId }, { it.index })).map { it.value }
     val groups = LinkedHashMap<String, MutableList<Entry>>()
-    var current: String? = null
+    var current: String? = null; var currentIsImage = false
     for (e in list) {
         when {
-            isCoverImage(e) -> { current = e.groupId ?: ("portada-" + e.id)
+            // Cada imagen abre SU grupo, siempre: en canales sin
+            // cifrar las fichas podían compartir el mismo groupId
+            // guardado y todo colapsaba en la primera portada.
+            // Manda la secuencia del canal (igual cifrado y sin
+            // cifrar): imagen abre, vídeos siguientes dentro
+            // hasta la próxima imagen.
+            isCoverImage(e) -> { current = "portada-" + e.id; currentIsImage = true
                 groups.getOrPut(current!!) { mutableListOf() }.add(e) }
-            e.groupId != null -> { current = e.groupId
+            current != null && currentIsImage ->
+                groups.getOrPut(current!!) { mutableListOf() }.add(e)
+            // Sin imagen previa (portada tragada al sincronizar en
+            // versiones antiguas): manda el groupId guardado, y
+            // cada groupId distinto es su grupo.
+            e.groupId != null -> { current = e.groupId; currentIsImage = false
                 groups.getOrPut(current!!) { mutableListOf() }.add(e) }
             current != null -> groups.getOrPut(current!!) { mutableListOf() }.add(e)
             else -> groups.getOrPut("solo-" + e.id) { mutableListOf() }.add(e)
@@ -143,7 +172,7 @@ private fun multimediaGroups(entries: List<Entry>): List<MultimediaGroup> {
     }
     return groups.map { (key, members) ->
         val head = members.firstOrNull { isCoverImage(it) } ?: members.first()
-        val rawTitle = head.groupTitle ?: members.first().groupTitle ?: head.title
+        val rawTitle = if (isCoverImage(head)) head.title else head.groupTitle ?: members.first().groupTitle ?: head.title
         MultimediaGroup(key, head, cleanEpisodeTitle(rawTitle).ifEmpty { rawTitle },
             members, sortEpisodes(members.filter { !isCoverImage(it) }))
     }
@@ -199,13 +228,34 @@ private fun Cover(e: Entry?, title: String, modifier: Modifier, preferNormal: Bo
     val b64 = if (preferNormal) e?.coverNormal ?: e?.coverSmall else e?.coverSmall ?: e?.coverNormal
     CoverB64(b64, title, e?.let { effectiveType(it) } ?: "video", modifier)
 }
+// Caché de miniaturas (canales grandes): cada portada se
+// decodifica una sola vez, fuera del hilo principal y muestreada
+// al tamaño que se pinta; al desplazar la galería se reutiliza el
+// bitmap en vez de decodificar el base64 en cada recomposición,
+// que era lo que saturaba la interfaz con muchos archivos.
+private val coverCache = android.util.LruCache<String, android.graphics.Bitmap>(96)
+private fun decodeCover(b64: String, maxPx: Int): android.graphics.Bitmap? = try {
+    val clean = b64.substringAfter("base64,", b64).replace(Regex("\\s"), "")
+    val bytes = Base64.decode(clean, Base64.DEFAULT)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= maxPx && bounds.outHeight / (sample * 2) >= maxPx) sample *= 2
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+        BitmapFactory.Options().apply { inSampleSize = sample })
+} catch (ex: Exception) { null }
+
 @Composable
 private fun CoverB64(b64: String?, title: String, type: String, modifier: Modifier) {
-    val bmp = remember(b64) { try {
-        b64?.let { val clean = it.substringAfter("base64,", it).replace(Regex("\\s"), "")
-            val b = Base64.decode(clean, Base64.DEFAULT); BitmapFactory.decodeByteArray(b, 0, b.size) }
-    } catch (ex: Exception) { null } }
-    if (bmp != null) Image(bmp.asImageBitmap(), title, modifier, contentScale = ContentScale.Crop)
+    val key = if (b64.isNullOrEmpty()) null else b64.length.toString() + ":" + b64.hashCode()
+    var bmp by remember(key) { mutableStateOf(key?.let { coverCache.get(it) }) }
+    LaunchedEffect(key) {
+        if (key != null && bmp == null && !b64.isNullOrEmpty()) {
+            val decoded = withContext(Dispatchers.Default) { decodeCover(b64, 720) }
+            if (decoded != null) { coverCache.put(key, decoded); bmp = decoded }
+        }
+    }
+    if (bmp != null) Image(bmp!!.asImageBitmap(), title, modifier, contentScale = ContentScale.Crop)
     else Box(modifier.background(Color(0xFF1D3557)), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(typeIcon(type), color = Color.White, fontSize = 40.sp)
@@ -256,6 +306,29 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>
     val ctx = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     var lockedChannel by remember { mutableStateOf<Channel?>(null) }
+    // Al abrir la aplicación: resúmenes locales al instante y,
+    // en segundo plano y de uno en uno para no saturar, lectura
+    // del wdcat de cada canal por si hay archivos nuevos desde
+    // la última sesión; portada y contador se actualizan al
+    // llegar. Nada de parsear todos los catálogos en la interfaz.
+    var summaries by remember { mutableStateOf<Map<Long, Pair<Int, Entry?>>>(emptyMap()) }
+    LaunchedEffect(channels) {
+        summaries = withContext(Dispatchers.IO) {
+            channels.associate { ch ->
+                val c = Store.loadCatalog(ctx, ch.chatId)
+                ch.chatId to (c.entries.size to
+                    c.entries.firstOrNull { it.coverNormal != null || it.coverSmall != null }) } }
+        if (withContext(Dispatchers.IO) { Td.ensure(ctx, 15_000) }) {
+            for (ch in channels) {
+                if (Store.hasAccessPassword(ctx, ch.chatId) && ch.chatId !in unlocked) continue
+                try {
+                    val c = withContext(Dispatchers.IO) { Service.loadChannel(ctx, ch.chatId) }
+                    summaries = summaries + (ch.chatId to (c.entries.size to
+                        c.entries.firstOrNull { it.coverNormal != null || it.coverSmall != null }))
+                } catch (e: Exception) { }
+            }
+        }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = if (tv) 36.dp else 16.dp, vertical = if (tv) 24.dp else 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("mediatel", fontSize = if (tv) 36.sp else 28.sp, fontWeight = FontWeight.Bold, color = OnBg, modifier = Modifier.weight(1f))
@@ -274,10 +347,10 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>
             LazyVerticalGrid(columns = GridCells.Fixed(if (tv) 4 else 2),
                 horizontalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp),
                 verticalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp)) {
-                items(channels) { ch ->
+                items(channels, key = { it.chatId }) { ch ->
                     val protected = Store.hasAccessPassword(ctx, ch.chatId) && ch.chatId !in unlocked
-                    val cat = remember(ch.chatId) { Store.loadCatalog(ctx, ch.chatId) }
-                    val coverEntry = cat.entries.firstOrNull { it.coverNormal != null || it.coverSmall != null }
+                    val summary = summaries[ch.chatId]
+                    val coverEntry = summary?.second
                     var focused by remember { mutableStateOf(false) }
                     Column(Modifier.clip(RoundedCornerShape(16.dp)).background(Card)
                         .border(if (focused) 4.dp else 0.dp, Accent, RoundedCornerShape(16.dp))
@@ -299,7 +372,7 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>
                             Text(ch.displayName, color = OnBg, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                                 maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(if (protected) "Toca e introduce la contraseña"
-                                 else "${typeLabel(ch.typeFilter)} · ${cat.entries.size} archivos", color = Muted)
+                                 else "${typeLabel(ch.typeFilter)} · ${summary?.first ?: 0} archivos", color = Muted)
                         }
                     }
                 }
@@ -335,7 +408,7 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>
 @Composable
 private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack: () -> Unit) {
     val ctx = LocalContext.current; val scope = rememberCoroutineScope()
-    var cat by remember { mutableStateOf(Store.loadCatalog(ctx, channel.chatId)) }
+    var cat by remember(channel.chatId) { mutableStateOf(Catalog()) }
     var query by remember { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
     var view by remember { mutableStateOf(Store.get(ctx, "view", "Galería")) }
@@ -368,6 +441,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
         }
     }
     var refresh by remember { mutableStateOf(0) }
+    var coverTick by remember { mutableStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
     var sortOpen by remember { mutableStateOf(false) }
     val searchFocus = remember { FocusRequester() }
@@ -394,29 +468,58 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
         when (effectiveType(e)) { "image" -> viewing = e; "other" -> menuFor = e
             else -> if (externalPlayer) playExternal(e) else playing = e }
     }
-    LaunchedEffect(refresh) {
-        if (refresh == 0) { status = "Cargando wdcat.bin…"
-            try { cat = withContext(Dispatchers.IO) { if (Td.ensure(ctx)) Service.loadChannel(ctx, channel.chatId) else Store.loadCatalog(ctx, channel.chatId) }
-                status = when {
-                    !Td.ready -> "Sin sesión de Telegram: mostrando catálogo local. Inicia sesión en Ajustes."
-                    Service.lastCatalogError.isNotEmpty() && cat.entries.none { it.coverSmall != null || it.coverNormal != null } -> Service.lastCatalogError
-                    else -> ""
-                }
-                // Completar portadas que falten con preview/miniatura
-                // (barato, sin descargar vídeos) y repintar al llegar.
-                if (Td.ready) withContext(Dispatchers.IO) {
-                    val missing = cat.entries.filter { it.coverSmall == null && it.coverNormal == null }
+    // Al abrir el canal: primero el catálogo local en pantalla
+    // (sin esperar) y enseguida el wdcat.bin del canal, porque
+    // desde la última sesión puede haber archivos nuevos de otro
+    // dispositivo; al llegar se fusiona y se repinta. Después se
+    // completan en segundo plano todas las portadas que falten,
+    // progresivamente y sin bloquear ni recargar el catálogo
+    // entero en cada tanda (antes refresh++ releía y parseaba
+    // todo el JSON cada 8 portadas y saturaba canales grandes).
+    LaunchedEffect(channel.chatId) {
+        status = "Leyendo wdcat.bin del canal…"
+        try {
+            // Local primero (fuera de la interfaz), wdcat después.
+            cat = withContext(Dispatchers.IO) { Store.loadCatalog(ctx, channel.chatId) }
+            val loaded = withContext(Dispatchers.IO) {
+                if (Td.ensure(ctx)) Service.loadChannel(ctx, channel.chatId)
+                else Store.loadCatalog(ctx, channel.chatId) }
+            cat = loaded
+            status = when {
+                !Td.ready -> "Sin sesión de Telegram: mostrando catálogo local. Inicia sesión en Ajustes."
+                Service.lastCatalogError.isNotEmpty() &&
+                    loaded.entries.none { it.coverSmall != null || it.coverNormal != null } ->
+                    Service.lastCatalogError
+                else -> "${loaded.entries.size} archivos"
+            }
+            if (Td.ready) {
+                val missing = loaded.entries.filter {
+                    it.coverSmall == null && it.coverNormal == null }
+                if (missing.isNotEmpty()) {
                     var got = 0
-                    for ((i, e) in missing.withIndex()) {
-                        try { if (Service.fetchPreviewCheap(ctx, channel.chatId, e)) got++ } catch (x: Exception) { }
-                        if (i % 8 == 7) scope.launch { status = "Cargando portadas… ${i + 1} de ${missing.size}"; refresh++ }
+                    withContext(Dispatchers.IO) {
+                        for ((i, e) in missing.withIndex()) {
+                            try { if (Service.fetchPreviewCheap(ctx, channel.chatId, e)) got++ }
+                            catch (x: Exception) { }
+                            if (i % 12 == 11 || i == missing.lastIndex)
+                                scope.launch {
+                                    status = "Cargando portadas… ${i + 1} de ${missing.size}"
+                                    coverTick++ }
+                        }
+                        if (got > 0) { Store.saveCatalog(ctx, channel.chatId, loaded)
+                            try { Service.pushCatalog(ctx, channel.chatId, loaded) }
+                            catch (x: Exception) { } }
                     }
-                    if (got > 0) { Store.saveCatalog(ctx, channel.chatId, cat)
-                        try { Service.pushCatalog(ctx, channel.chatId, cat) } catch (x: Exception) { } }
-                    if (missing.isNotEmpty()) scope.launch { status = if (got > 0) "" else status; refresh++ }
+                    status = "${loaded.entries.size} archivos" +
+                        if (got > 0) " · $got portadas nuevas" else ""
+                    coverTick++
                 }
-            } catch (e: Exception) { status = "Error: ${e.message}" } }
-        else cat = Store.loadCatalog(ctx, channel.chatId)
+            }
+        } catch (e: Exception) { status = "Error: ${e.message}" }
+    }
+    LaunchedEffect(refresh) {
+        if (refresh > 0) cat = withContext(Dispatchers.IO) {
+            Store.loadCatalog(ctx, channel.chatId) }
     }
     val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -498,7 +601,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
         }
         menuFor?.let { e0 -> val e = cat.entries.find { it.id == e0.id } ?: e0
             EntryMenu(ctx, channel, cat, e, onClose = { menuFor = null },
-            onPlay = { menuFor = null; if (effectiveType(e) in listOf("video", "audio")) playing = e else openEntry(e) },
+            onPlay = { menuFor = null; if (effectiveType(e) == "image") viewing = e else playing = e },
             onExternal = { menuFor = null; playExternal(e) },
             onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
         return
@@ -587,7 +690,14 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             }
         }
         if (status.isNotEmpty()) Text(status, color = Muted, modifier = Modifier.padding(vertical = 6.dp))
-        val entries = visibleEntries(cat, query, sort, favOnly, playlistId, typeFilter)
+        // Listado calculado fuera del hilo principal y solo cuando
+        // cambian sus entradas: filtrar/ordenar/agrupar miles de
+        // fichas en cada recomposición bloqueaba la interfaz.
+        var entries by remember(channel.chatId) { mutableStateOf<List<Entry>>(emptyList()) }
+        LaunchedEffect(cat, query, sort, favOnly, playlistId, typeFilter, coverTick, refresh) {
+            entries = withContext(Dispatchers.Default) {
+                visibleEntries(cat, query, sort, favOnly, playlistId, typeFilter) }
+        }
         if (entries.isEmpty()) {
             Spacer(Modifier.height(20.dp))
             Text("No hay ${typeLabel(typeFilter).lowercase()} que mostrar en este canal" +
@@ -597,15 +707,15 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
         Box(Modifier.weight(1f).padding(top = 8.dp)) {
             when (view) {
                 "Lista" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(entries) { e -> EntryRow(e, selecting, e.id in selected,
+                    items(entries, key = { it.id }) { e -> EntryRow(e, selecting, e.id in selected,
                         onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
                 "Tarjeta" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                    items(entries) { e -> EntryCard(e, true, selecting, e.id in selected,
+                    items(entries, key = { it.id }) { e -> EntryCard(e, true, selecting, e.id in selected,
                         onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
                 "Carátula" -> LazyVerticalGrid(columns = GridCells.Fixed(if (tv) 4 else 2),
                     horizontalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp),
                     verticalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp)) {
-                    items(entries) { e -> EntryCoverOnly(e, selecting, e.id in selected,
+                    items(entries, key = { it.id }) { e -> EntryCoverOnly(e, selecting, e.id in selected,
                         onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
                 // Galería tipo Fossify: cuadraditos solo con la
                 // imagen, pegados, aprovechando todo el ancho.
@@ -613,7 +723,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                     columns = GridCells.Adaptive(minSize = if (tv) 190.dp else 112.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(entries) { e -> EntrySquare(e, selecting, e.id in selected,
+                    items(entries, key = { it.id }) { e -> EntrySquare(e, selecting, e.id in selected,
                         onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
             }
         }
@@ -627,7 +737,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar") } })
     menuFor?.let { e0 -> val e = cat.entries.find { it.id == e0.id } ?: e0
             EntryMenu(ctx, channel, cat, e, onClose = { menuFor = null },
-        onPlay = { menuFor = null; if (effectiveType(e) in listOf("video", "audio")) playing = e else openEntry(e) },
+        onPlay = { menuFor = null; if (effectiveType(e) == "image") viewing = e else playing = e },
         onExternal = { menuFor = null; playExternal(e) },
         onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
     deadList?.let { dead ->
@@ -657,7 +767,8 @@ private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: B
                            playlistId: String?, typeFilter: String): List<Entry> {
     var list = cat.entries.toList()
     if (playlistId != null) { val ids = cat.playlists.find { it.id == playlistId }?.entryIds ?: emptyList()
-        list = ids.mapNotNull { id -> list.find { it.id == id } } }
+        val byId = list.associateBy { it.id }
+        list = ids.mapNotNull { byId[it] } }
     else if (typeFilter == "multimedia") {
         // Galería solo portadas: una tarjeta por grupo (imagen que
         // abre + archivos siguientes). Con un solo archivo dentro,
@@ -673,7 +784,7 @@ private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: B
                 durationSec = if (g.content.size == 1) base.durationSec else 0,
                 positionSec = if (g.content.size == 1) base.positionSec else 0,
                 userText = (base.userText + " " +
-                    g.members.joinToString(" ") { it.title }).trim())
+                    g.members.joinToString(" ") { it.title }).take(2000).trim())
         }
     }
     else if (typeFilter != "todos") list = list.filter { effectiveType(it) == typeFilter }
@@ -682,7 +793,10 @@ private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: B
         list = list.filter { it.title.lowercase().contains(q) || it.userText.lowercase().contains(q) ||
             (it.artist?.lowercase()?.contains(q) == true) || it.tags.any { t -> t.lowercase().contains(q) } } }
     if (playlistId == null) list = when (sort) {
-        "nombre", "título" -> list.sortedBy { it.title.lowercase() }
+        // Claves calculadas una vez por ficha, no en cada
+        // comparación: con miles de archivos se notaba.
+        "nombre", "título" -> list.map { it.title.lowercase() to it }
+            .sortedBy { it.first }.map { it.second }
         "antiguos" -> list.sortedBy { it.uploadedAt }
         "duración" -> list.sortedByDescending { it.durationSec }
         "tamaño" -> list.sortedByDescending { it.size }
@@ -884,8 +998,22 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
         dismissButton = { TextButton(onClick = { tags = false }) { Text("Cancelar") } }); return }
     AlertDialog(onDismissRequest = onClose, title = { Text(e.title, maxLines = 2) },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            val firstFocus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { try { firstFocus.requestFocus() } catch (x: Exception) { } }
+            var itemIndex = 0
             @Composable fun item(label: String, action: () -> Unit) {
-                Text(label, color = OnBg, fontSize = 17.sp, modifier = Modifier.fillMaxWidth().clickable { action() }.padding(vertical = 10.dp)) }
+                val isFirst = itemIndex++ == 0
+                var focused by remember(label) { mutableStateOf(false) }
+                Text(label, color = Color.White, fontSize = 17.sp,
+                    fontWeight = if (focused) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (focused) Accent else Color.Transparent)
+                        .border(if (focused) 2.dp else 0.dp, Color.White, RoundedCornerShape(10.dp))
+                        .onFocusChanged { focused = it.isFocused }
+                        .then(if (isFirst) Modifier.focusRequester(firstFocus) else Modifier)
+                        .focusable().clickable { action() }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)) }
             item(if (effectiveType(e) == "image") "Ver imagen" else "Reproducir") { onPlay() }
             if (effectiveType(e) in listOf("video", "audio"))
                 item("Reproducir en reproductor externo") { onExternal() }
@@ -974,7 +1102,7 @@ private fun fireTvDecoderSelector(preferSoftware: Boolean): MediaCodecSelector =
         val visible = if (requiresSecureDecoder) all
             else all.filter { !it.name.lowercase().contains("secure") }
         val base = visible.ifEmpty { all }
-        if (!preferSoftware || !mimeType.startsWith("video/")) base
+        if (!preferSoftware) base
         else base.sortedByDescending { d ->
             val n = d.name.lowercase()
             n.startsWith("c2.android.") || n.startsWith("omx.google.") ||
@@ -1016,6 +1144,69 @@ private fun isDecoderError(e: PlaybackException): Boolean =
         e.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
         e.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
 
+// --- Pistas de audio y subtítulos (archivos multiidioma) ---
+// Audio en Fire TV: ahora se ve la imagen pero no se oye. Causa
+// típica: la pista es AC-3/E-AC-3/DTS/TrueHD y Fire OS la deja en
+// passthrough HDMI hacia una tele que no la decodifica (silencio
+// sin error, la posición avanza), o no hay decodificador hardware
+// para ese códec y Media3 ni selecciona la pista. Arreglo: la
+// extensión FFmpeg de Media3 (decodifica a PCM en el propio Fire
+// TV, sin passthrough) va PREFERIDA solo cuando el selector de
+// dispositivo es Fire TV; en móvil/Android TV va detrás del
+// hardware como fallback para códecs no soportados (DTS y
+// compañía), sin cambiar lo que ya sonaba. Si aun así la pista
+// elegida no es soportada y hay otra compatible (AAC/MP3/Opus…),
+// se cambia sola a la compatible.
+private fun langName(code: String?): String {
+    if (code.isNullOrBlank() || code == "und") return "Idioma sin indicar"
+    val name = try { java.util.Locale.forLanguageTag(code)
+        .getDisplayLanguage(java.util.Locale("es")) } catch (e: Exception) { "" }
+    return if (name.isBlank() || name == code) code.uppercase()
+        else name.replaceFirstChar { it.uppercase() }
+}
+private fun audioCodecName(mime: String?): String = when (mime) {
+    "audio/ac3" -> "AC-3 (Dolby Digital)"; "audio/eac3" -> "E-AC-3 (Dolby Digital Plus)"
+    "audio/eac3-joc" -> "E-AC-3 Atmos"; "audio/vnd.dts" -> "DTS"
+    "audio/vnd.dts.hd" -> "DTS-HD"; "audio/true-hd" -> "Dolby TrueHD"
+    "audio/mp4a-latm", "audio/aac" -> "AAC"; "audio/mpeg" -> "MP3"
+    "audio/opus" -> "Opus"; "audio/vorbis" -> "Vorbis"; "audio/flac" -> "FLAC"
+    "audio/alac" -> "ALAC"; "audio/raw" -> "PCM"; else -> mime ?: "audio"
+}
+private fun trackLabel(f: Format, index: Int, isAudio: Boolean): String {
+    val parts = mutableListOf<String>()
+    parts.add(f.label?.takeIf { it.isNotBlank() } ?: langName(f.language))
+    if (f.label != null && f.language != null) parts.add(langName(f.language))
+    if (isAudio) {
+        parts.add(audioCodecName(f.sampleMimeType))
+        if (f.channelCount > 0) parts.add(
+            if (f.channelCount == 1) "mono" else if (f.channelCount == 2) "estéreo"
+            else "${f.channelCount - 1}.1")
+    } else if (!f.sampleMimeType.isNullOrBlank()) parts.add(f.sampleMimeType!!)
+    if (f.bitrate > 0) parts.add("${f.bitrate / 1000} kbps")
+    if (f.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0) parts.add("por defecto")
+    if (f.selectionFlags and C.SELECTION_FLAG_FORCED != 0) parts.add("forzados")
+    return "${index + 1}. " + parts.joinToString(" · ")
+}
+private fun trackKey(f: Format): String =
+    listOf(f.language ?: "", f.label ?: "", f.sampleMimeType ?: "",
+        f.channelCount.toString()).joinToString("|")
+private val compatibleAudio = setOf("audio/mp4a-latm", "audio/aac", "audio/mpeg",
+    "audio/opus", "audio/vorbis", "audio/flac", "audio/raw", "audio/alac")
+
+@Composable
+private fun TrackRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        .background(if (selected || focused) Accent else Card)
+        .border(if (focused) 3.dp else 1.dp, if (focused) Color.White else Muted,
+            RoundedCornerShape(12.dp))
+        .onFocusChanged { focused = it.isFocused }.focusable().clickable { onClick() }
+        .padding(horizontal = 14.dp, vertical = 12.dp)) {
+        Text((if (selected) "✓ " else "") + label, color = Color.White, fontSize = 16.sp)
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
 @Composable
 private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boolean, fireTv: Boolean, onBack: () -> Unit, onNext: () -> Unit) {
     val ctx = LocalContext.current; val scope = rememberCoroutineScope()
@@ -1032,6 +1223,11 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     var firstFrame by remember(entry.id, attempt) { mutableStateOf(false) }
     var currentPlayer by remember(entry.id) { mutableStateOf<ExoPlayer?>(null) }
     var suppressSave by remember(entry.id) { mutableStateOf(false) }
+    // Pistas disponibles y menú de audio/subtítulos abierto.
+    val tracksState = remember(entry.id, attempt) { mutableStateOf<Tracks?>(null) }
+    val audioInfoState = remember(entry.id, attempt) { mutableStateOf("") }
+    val savedAppliedState = remember(entry.id, attempt) { mutableStateOf(false) }
+    var trackMenu by remember(entry.id) { mutableStateOf("") }
     fun retryFireTv(next: Int, reason: String) {
         if (!fireTv || next <= attempt || next > 2) return
         resumeMs = currentPlayer?.currentPosition
@@ -1153,38 +1349,66 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
         if (!ready) null else {
             val thisAttempt = attempt
             val loadControl = DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 60_000, 1_500, 3_000).build()
+                // Buffer amplio para trozos de Telegram: arranca
+                // en cuanto hay 2,5 s y guarda hasta 2 minutos por
+                // delante, para que un bache de red no pare el vídeo.
+                .setBufferDurationsMs(30_000, 120_000, 2_500, 5_000)
+                .setPrioritizeTimeOverSizeThresholds(true).build()
             val builder = ExoPlayer.Builder(ctx).setLoadControl(loadControl)
-            if (fireTv) {
-                // Solo con «Fire TV» seleccionado en Ajustes:
-                // fallback de decodificador, extensiones si las
-                // hubiera, sin decodificadores «secure» ni
-                // tunneling, y por software en el último intento.
-                builder.setRenderersFactory(DefaultRenderersFactory(ctx)
-                    .setEnableDecoderFallback(true)
-                    .setExtensionRendererMode(
-                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-                    .setMediaCodecSelector(
-                        fireTvDecoderSelector(preferSoftware = thisAttempt >= 2)))
-                builder.setTrackSelector(DefaultTrackSelector(ctx).apply {
-                    setParameters(buildUponParameters()
-                        .setTunnelingEnabled(false).build())
-                })
-            }
+            // FFmpeg (audio por software): preferido en Fire TV
+            // para decodificar AC-3/E-AC-3/DTS/TrueHD a PCM sin
+            // passthrough HDMI silencioso; en móvil/Android TV,
+            // detrás del hardware como fallback. La ruta de vídeo
+            // Fire TV (superficie/decodificador) no cambia.
+            builder.setRenderersFactory(DefaultRenderersFactory(ctx)
+                .setEnableDecoderFallback(true)
+                .setExtensionRendererMode(
+                    if (fireTv) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                    else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                .apply { if (fireTv) setMediaCodecSelector(
+                    fireTvDecoderSelector(preferSoftware = thisAttempt >= 2)) })
+            // Idioma preferido recordado (defecto español) y
+            // subtítulos según la última elección; sin tunneling.
+            builder.setTrackSelector(DefaultTrackSelector(ctx).apply {
+                setParameters(buildUponParameters()
+                    .setPreferredAudioLanguage(
+                        Store.get(ctx, "pref_audio_lang", "es").ifEmpty { "es" })
+                    .apply {
+                        val tl = Store.get(ctx, "pref_text_lang")
+                        if (tl == "off") setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        else if (tl.isNotEmpty()) setPreferredTextLanguage(tl)
+                    }
+                    .setTunnelingEnabled(false).build())
+            })
+            builder.setWakeMode(C.WAKE_MODE_NETWORK)
             builder.build().apply {
+                if (entry.parts.isEmpty() && entry.originalMessageId == 0L) {
+                    error = "Este archivo no tiene trozos en Telegram en su ficha del wdcat: " +
+                        "sincroniza el canal o vuelve a subirlo."
+                    buffering = false
+                }
                 val reader = EntryReader(channel.chatId, entry, Store.effectivePassword(ctx, channel.chatId))
+                if (reader.plainSize <= 0) {
+                    error = "Este archivo figura con tamaño cero en el wdcat y no se puede " +
+                        "reproducir: sincroniza el canal o vuelve a subirlo."
+                    buffering = false
+                }
                 val factory = EntryDataSource.Factory(reader)
                 // Solo MIME de vídeo/audio conocidos: un
                 // application/octet-stream guardado en la ficha
                 // impediría que el extractor reconociera el archivo.
                 val known = entry.mimeType?.takeIf {
                     it.startsWith("video/") || it.startsWith("audio/") }
-                val mime = known ?: when (entry.title.substringAfterLast('.', "").lowercase()) {
-                    "mp4", "m4v" -> MimeTypes.VIDEO_MP4; "webm" -> MimeTypes.VIDEO_WEBM
+                val fileName = entry.parts.firstOrNull()?.remoteName ?: entry.title
+                val mime = known ?: when (fileName.substringAfterLast('.', "").lowercase()) {
+                    "mp4", "m4v", "mov" -> MimeTypes.VIDEO_MP4; "webm" -> MimeTypes.VIDEO_WEBM
                     "mkv" -> MimeTypes.VIDEO_MATROSKA; "mp3" -> MimeTypes.AUDIO_MPEG
                     "flac" -> MimeTypes.AUDIO_FLAC; "ogg", "opus" -> MimeTypes.AUDIO_OGG
                     "m4a", "aac" -> MimeTypes.AUDIO_AAC; "wav" -> MimeTypes.AUDIO_WAV
-                    "ts", "m2ts" -> MimeTypes.VIDEO_MP2T; else -> null }
+                    "ts", "m2ts", "mts" -> MimeTypes.VIDEO_MP2T
+                    "avi" -> "video/x-msvideo"; "mpg", "mpeg" -> "video/mpeg"
+                    "wmv" -> "video/x-ms-wmv"; "flv" -> "video/x-flv"
+                    "3gp", "3g2" -> "video/3gpp"; else -> null }
                 val item = MediaItem.Builder().setUri(Uri.parse("mediatel://${entry.id}"))
                     .apply { if (mime != null) setMimeType(mime) }.build()
                 setMediaSource(ProgressiveMediaSource.Factory(factory).createMediaSource(item)); prepare()
@@ -1204,6 +1428,108 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                         if (fireTv) status = ""
                     }
                     override fun onTracksChanged(tracks: Tracks) {
+                        tracksState.value = tracks
+                        val playerRef = this@apply
+                        // Elección guardada para este archivo (o
+                        // subtítulos desactivados): se aplica una
+                        // vez al conocer las pistas.
+                        if (!savedAppliedState.value) {
+                            savedAppliedState.value = true
+                            try {
+                                val savedAudio = Store.get(ctx, "track_audio_" + entry.id)
+                                val savedText = Store.get(ctx, "track_text_" + entry.id)
+                                var params = playerRef.trackSelectionParameters.buildUpon()
+                                var changed = false
+                                if (savedAudio.isNotEmpty()) {
+                                    val hit = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                                        .firstNotNullOfOrNull { g ->
+                                            (0 until g.length).firstOrNull {
+                                                trackKey(g.getTrackFormat(it)) == savedAudio }
+                                                ?.let { g to it } }
+                                    if (hit != null) { params = params
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                        .setOverrideForType(TrackSelectionOverride(
+                                            hit.first.mediaTrackGroup, hit.second))
+                                        changed = true }
+                                }
+                                if (savedText == "off") {
+                                    params = params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                    changed = true
+                                } else if (savedText.isNotEmpty()) {
+                                    val hit = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                                        .firstNotNullOfOrNull { g ->
+                                            (0 until g.length).firstOrNull {
+                                                trackKey(g.getTrackFormat(it)) == savedText }
+                                                ?.let { g to it } }
+                                    if (hit != null) { params = params
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                        .setOverrideForType(TrackSelectionOverride(
+                                            hit.first.mediaTrackGroup, hit.second))
+                                        changed = true }
+                                }
+                                if (changed) playerRef.trackSelectionParameters = params.build()
+                            } catch (x: Exception) { }
+                        }
+                        // Diagnóstico de audio y fallback a pista
+                        // compatible si la elegida no es soportada o
+                        // no se ha seleccionado ninguna habiendo audio.
+                        val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                        val selectedAudio = audioGroups.firstNotNullOfOrNull { g ->
+                            (0 until g.length).firstOrNull { g.isTrackSelected(it) }
+                                ?.let { Triple(g, it, g.getTrackFormat(it)) } }
+                        audioInfoState.value = selectedAudio?.let {
+                            trackLabel(it.third, it.second, true) +
+                                if (fireTv) " · decodificado en el Fire TV (sin passthrough)" else ""
+                        } ?: if (audioGroups.isEmpty()) "Este archivo no trae pista de audio"
+                            else "Sin pista de audio seleccionada"
+                        val selectedUnsupported = selectedAudio != null &&
+                            !selectedAudio.first.isTrackSupported(selectedAudio.second)
+                        if (audioGroups.isNotEmpty() &&
+                            (selectedAudio == null || selectedUnsupported)) {
+                            val prefLang = Store.get(ctx, "pref_audio_lang", "es")
+                            val candidates = audioGroups.flatMap { g ->
+                                (0 until g.length).map { Triple(g, it, g.getTrackFormat(it)) } }
+                                .filter { it.first.isTrackSupported(it.second) }
+                                .sortedWith(compareByDescending<Triple<Tracks.Group, Int, Format>> {
+                                    (if (it.third.language == prefLang) 2 else 0) +
+                                    (if (it.third.sampleMimeType in compatibleAudio) 1 else 0) })
+                            val best = candidates.firstOrNull()
+                            if (best != null && (selectedAudio == null ||
+                                    best.first != selectedAudio.first ||
+                                    best.second != selectedAudio.second)) {
+                                try {
+                                    playerRef.trackSelectionParameters =
+                                        playerRef.trackSelectionParameters.buildUpon()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                            .setOverrideForType(TrackSelectionOverride(
+                                                best.first.mediaTrackGroup, best.second))
+                                            .build()
+                                    status = "Audio cambiado a una pista compatible: " +
+                                        trackLabel(best.third, best.second, true)
+                                } catch (x: Exception) { }
+                            } else if (fireTv && selectedAudio == null) {
+                                status = "Este Fire TV no puede decodificar el audio de este " +
+                                    "archivo y no hay otra pista compatible: prueba el " +
+                                    "reproductor externo (VLC para Fire TV)."
+                            }
+                        }
+                        val videoGroupsAll = tracks.groups
+                            .filter { it.type == C.TRACK_TYPE_VIDEO }
+                        if (!fireTv && videoGroupsAll.isNotEmpty() &&
+                            videoGroupsAll.none { g -> (0 until g.length)
+                                .any { g.isTrackSelected(it) } } &&
+                            videoGroupsAll.none { g -> (0 until g.length)
+                                .any { g.isTrackSupported(it) } }) {
+                            val f = videoGroupsAll[0].getTrackFormat(0)
+                            error = "Este dispositivo no puede reproducir el vídeo de este " +
+                                "archivo: códec ${codecLabel(f)}. El contenedor " +
+                                "(${(entry.parts.firstOrNull()?.remoteName ?: entry.title)
+                                    .substringAfterLast('.', "desconocido").uppercase()}) se lee, " +
+                                "pero ese códec/perfil no lo decodifica este aparato. " +
+                                "Prueba el reproductor externo o convierte el vídeo a " +
+                                "H.264 o HEVC compatible."
+                            buffering = false
+                        }
                         if (!fireTv) return
                         val videoGroups = tracks.groups
                             .filter { it.type == C.TRACK_TYPE_VIDEO }
@@ -1230,8 +1556,7 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                         }
                     }
                     override fun onPlayerError(e: PlaybackException) {
-                        if (fireTv && effectiveType(entry) == "video" &&
-                            isDecoderError(e) && thisAttempt < 2) {
+                        if (fireTv && isDecoderError(e) && thisAttempt < 2) {
                             retryFireTv(thisAttempt + 1,
                                 "El decodificador de este Fire TV ha fallado: " +
                                     "probando otra configuración de vídeo…")
@@ -1304,6 +1629,45 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                     if (Td.ready) Service.pushCatalog(ctx, channel.chatId, cat) } catch (e: Exception) { } }
         }
     }
+    // Elegir pista: se recuerda por archivo y como idioma
+    // preferido para los siguientes.
+    fun selectAudio(group: Tracks.Group, index: Int) {
+        val p = currentPlayer ?: player ?: return
+        val f = group.getTrackFormat(index)
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+            .apply { f.language?.takeIf { it.isNotBlank() && it != "und" }
+                ?.let { setPreferredAudioLanguage(it) } }
+            .build()
+        Store.put(ctx, "track_audio_" + entry.id, trackKey(f))
+        f.language?.takeIf { it.isNotBlank() && it != "und" }
+            ?.let { Store.put(ctx, "pref_audio_lang", it) }
+        status = "Audio: " + trackLabel(f, index, true); trackMenu = ""
+    }
+    fun selectText(group: Tracks.Group?, index: Int) {
+        val p = currentPlayer ?: player ?: return
+        if (group == null) {
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+            Store.put(ctx, "track_text_" + entry.id, "off")
+            Store.put(ctx, "pref_text_lang", "off")
+            status = "Subtítulos desactivados"
+        } else {
+            val f = group.getTrackFormat(index)
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+                .apply { f.language?.takeIf { it.isNotBlank() && it != "und" }
+                    ?.let { setPreferredTextLanguage(it) } }
+                .build()
+            Store.put(ctx, "track_text_" + entry.id, trackKey(f))
+            f.language?.takeIf { it.isNotBlank() && it != "und" }
+                ?.let { Store.put(ctx, "pref_text_lang", it) }
+            status = "Subtítulos: " + trackLabel(f, index, false)
+        }
+        trackMenu = ""
+    }
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         if (!fullscreen) Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Pill("‹ Volver") { onBack() }; Spacer(Modifier.width(12.dp))
@@ -1369,7 +1733,51 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             if (fullscreen && !tv) Box(Modifier.align(Alignment.TopEnd).padding(10.dp)) {
                 TopIcon("✕", "Salir de pantalla completa") { fullscreen = false }
             }
+            // Selector de pistas: táctil en móvil y con mando en
+            // TV/Fire TV (botones enfocables, flechas + OK).
+            val knownTracks = tracksState.value
+            if (player != null && error.isEmpty() && knownTracks != null &&
+                knownTracks.groups.any { it.type == C.TRACK_TYPE_AUDIO ||
+                    it.type == C.TRACK_TYPE_TEXT }) {
+                Row(Modifier.align(Alignment.TopStart).padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Pill("🎧 Audio") { trackMenu = "audio" }
+                    Pill("💬 Subtítulos") { trackMenu = "text" }
+                }
+            }
         }
+    }
+    if (trackMenu.isNotEmpty()) {
+        val tracks = tracksState.value
+        val isAudio = trackMenu == "audio"
+        val groups = tracks?.groups?.filter {
+            it.type == if (isAudio) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT }
+            ?: emptyList()
+        AlertDialog(onDismissRequest = { trackMenu = "" },
+            title = { Text(if (isAudio) "Pista de audio" else "Subtítulos") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (isAudio && audioInfoState.value.isNotEmpty()) {
+                    Text("Ahora: " + audioInfoState.value, color = Muted, fontSize = 14.sp)
+                    Spacer(Modifier.height(10.dp))
+                }
+                if (!isAudio) TrackRow("Desactivados",
+                    groups.none { g -> (0 until g.length).any { g.isTrackSelected(it) } }) {
+                    selectText(null, 0) }
+                if (groups.isEmpty()) Text(
+                    if (isAudio) "Este archivo no trae pista de audio."
+                    else "Este archivo no trae subtítulos incrustados.",
+                    color = Muted)
+                groups.forEach { g ->
+                    for (i in 0 until g.length) {
+                        val f = g.getTrackFormat(i)
+                        TrackRow(trackLabel(f, i, isAudio) +
+                            if (!g.isTrackSupported(i)) " · no soportada en este dispositivo" else "",
+                            g.isTrackSelected(i)) {
+                            if (isAudio) selectAudio(g, i) else selectText(g, i) }
+                    }
+                }
+            } },
+            confirmButton = { TextButton(onClick = { trackMenu = "" }) { Text("Cerrar") } })
     }
 }
 
@@ -1709,7 +2117,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.18 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.19 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

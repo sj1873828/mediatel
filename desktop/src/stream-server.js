@@ -5,7 +5,7 @@
 // aborta en cuanto el cliente cierra, para no seguir descargando de
 // Telegram un archivo que ya nadie está leyendo (eso saturaba las
 // descargas y el play no arrancaba).
-const MAX_RESPONSE = 4 * 1024 * 1024;
+const MAX_RESPONSE = 8 * 1024 * 1024;
 const CHUNK = 1024 * 1024;
 
 async function serveRange(req, res, total, mime, read, options = {}) {

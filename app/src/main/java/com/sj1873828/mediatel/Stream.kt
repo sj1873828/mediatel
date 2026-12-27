@@ -17,7 +17,7 @@ import java.io.IOException
 
 private class ChunkCache {
     private val cache = object : LinkedHashMap<Long, ByteArray>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>) = size > 8
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>) = size > 12
     }
     fun get(i: Long): ByteArray? = synchronized(cache) { cache[i] }
     fun put(i: Long, b: ByteArray) { synchronized(cache) { cache[i] = b } }
@@ -54,7 +54,7 @@ private class RangeDownloader(private val fileId: Int, private val fileSize: Lon
             val inactive = local == null || !local.isDownloadingActive
             if (!aimed || (inactive && System.currentTimeMillis() - lastRequest > 2_000)) {
                 val limit = if (fileSize > offset)
-                    minOf(fileSize - offset, maxOf(length.toLong(), 4L * (Crypto.BLOCK + 16)))
+                    minOf(fileSize - offset, maxOf(length.toLong(), 8L * (Crypto.BLOCK + 16)))
                 else length.toLong()
                 Td.startDownloadRange(fileId, offset, limit)
                 windowStart = offset; windowEnd = offset + limit
@@ -145,6 +145,13 @@ private class PartReader(
             val count = minOf(wanted - done, block.size - within)
             if (count <= 0) break
             block.copyInto(out, done, within, within + count); done += count
+            // Precarga del siguiente bloque en segundo plano: al
+            // llegar el reproductor ya está en caché y no se para.
+            val next = index + 1
+            if (cache.get(next) == null && next * Crypto.BLOCK < plainSize) {
+                Thread { try { chunk(next) } catch (e: Exception) { } }
+                    .apply { isDaemon = true; name = "mediatel-prefetch" }.start()
+            }
         }
         return if (done == wanted) out else out.copyOf(done)
     }
@@ -166,6 +173,29 @@ class EntryReader(private val chatId: Long, private val entry: Entry, private va
 
     private fun readerFor(i: Int): PartReader =
         readers[i] ?: PartReader(chatId, parts[i], password).also { readers[i] = it }
+
+    // Lectura exacta del rango pedido, sin copiar el bloque de
+    // 1 MiB entero en cada lectura del reproductor (antes cada
+    // read de ExoPlayer copiaba 1 MiB aunque pidiera 64 KiB).
+    fun readAt(offset: Long, length: Int): ByteArray {
+        val wanted = minOf(length.toLong(), plainSize - offset).toInt()
+        if (wanted <= 0) return ByteArray(0)
+        synchronized(lock) {
+            val out = ByteArray(wanted); var done = 0
+            while (done < wanted) {
+                val pos = offset + done
+                var pi = starts.indexOfLast { it <= pos }; if (pi < 0) pi = 0
+                val within = pos - starts[pi]
+                val available = parts[pi].size - within
+                if (available <= 0) break
+                val count = minOf((wanted - done).toLong(), available).toInt()
+                val bytes = readerFor(pi).readAt(within, count)
+                if (bytes.isEmpty()) break
+                bytes.copyInto(out, done, 0, bytes.size); done += bytes.size
+            }
+            return if (done == wanted) out else out.copyOf(done)
+        }
+    }
 
     fun plainChunk(index: Long): ByteArray {
         val offset = index * chunkSize
@@ -210,13 +240,12 @@ class EntryDataSource(private val reader: EntryReader) : BaseDataSource(true) {
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (remaining <= 0L || position >= reader.plainSize) return C.RESULT_END_OF_INPUT
-        val index = position / reader.chunkSize
-        val chunk = try { reader.plainChunk(index) }
+        val want = minOf(length.toLong(), remaining).toInt()
+        val bytes = try { reader.readAt(position, want) }
             catch (e: Exception) { throw IOException("Streaming Telegram: ${e.message}", e) }
-        val within = (position - index * reader.chunkSize).toInt()
-        val count = minOf(length.toLong(), remaining, (chunk.size - within).toLong()).toInt()
+        val count = bytes.size
         if (count <= 0) return C.RESULT_END_OF_INPUT
-        chunk.copyInto(buffer, offset, within, within + count)
+        bytes.copyInto(buffer, offset, 0, count)
         position += count; remaining -= count
         bytesTransferred(count)
         return count

@@ -7,12 +7,12 @@ const crypto = require('crypto');
 const C = require('./crypto');
 const store = require('./store');
 const tg = require('./telegram');
-const { toTdId, normalizeCatalog } = require('./msgid');
+const { toTdId, toServerId, normalizeCatalog } = require('./msgid');
 
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 function typeOf(name, mime) {
   const n = (name || '').toLowerCase(), ext = n.includes('.') ? n.split('.').pop() : '';
-  if ((mime || '').startsWith('video/') || ['mp4','mkv','webm','mov','avi','ts','m2ts','mts','mpg','mpeg','wmv','flv','ogv','f4v','vob','asf','rm','rmvb','divx','3g2'].includes(ext)) return 'video';
+  if ((mime || '').startsWith('video/') || ['mp4','m4v','mkv','webm','mov','avi','ts','m2ts','mts','mpg','mpeg','mpe','wmv','flv','ogv','ogm','f4v','vob','asf','rm','rmvb','divx','3g2','3gp','qt','mxf','wtv'].includes(ext)) return 'video';
   if ((mime || '').startsWith('audio/') || ['mp3','flac','ogg','opus','m4a','aac','wav','oga','mka','wma','aif','aiff','amr','awb'].includes(ext)) return 'audio';
   if ((mime || '').startsWith('image/') || ['jpg','jpeg','png','webp','gif','bmp','heic','heif'].includes(ext)) return 'image';
   return 'other';
@@ -47,6 +47,15 @@ function seriesOrder(entries) {
       .sort((a, b) => episodeNumber(a[0].title) - episodeNumber(b[0].title) || a[1] - b[1])
       .map(x => x[0]);
   }
+  // Secuencia real del canal (cifrado y sin cifrar igual): las
+  // tandas de sincronización llegan de nuevo a viejo y el orden
+  // del catálogo no es el del canal; manda el mensaje original.
+  if (list.some(e => e.originalMessageId)) {
+    return list.map((e, i) => [e, i])
+      .sort((a, b) => ((a[0].originalMessageId || Infinity) -
+        (b[0].originalMessageId || Infinity)) || a[1] - b[1])
+      .map(x => x[0]);
+  }
   return list;
 }
 function sortEpisodes(content) {
@@ -56,17 +65,27 @@ function sortEpisodes(content) {
 }
 function multimediaGroups(entries) {
   const groups = new Map();
-  let current = null;
+  let current = null, currentIsImage = false;
   const groupFor = (key, head) => {
     if (!groups.has(key)) groups.set(key, { key, head, members: [] });
     return groups.get(key);
   };
   for (const e of seriesOrder(entries)) {
     if (isCoverImage(e)) {
-      current = groupFor(e.groupId || ('portada-' + e.id), e);
+      // Cada imagen abre SU grupo, siempre: en canales sin cifrar
+      // las fichas podían compartir el mismo groupId guardado y
+      // todo colapsaba en la primera portada. Manda la secuencia
+      // del canal: imagen abre, vídeos siguientes dentro hasta
+      // la próxima imagen.
+      current = groupFor('portada-' + e.id, e); currentIsImage = true;
+      current.members.push(e);
+    } else if (current && currentIsImage) {
       current.members.push(e);
     } else if (e.groupId) {
-      current = groupFor(e.groupId, e);
+      // Sin imagen previa (portada tragada al sincronizar en
+      // versiones antiguas): manda el groupId guardado, y cada
+      // groupId distinto es su grupo.
+      current = groupFor(e.groupId, e); currentIsImage = false;
       current.members.push(e);
     } else if (current) {
       current.members.push(e);
@@ -78,7 +97,7 @@ function multimediaGroups(entries) {
     const members = g.members;
     const head = members.find(isCoverImage) || members[0];
     const content = sortEpisodes(members.filter(e => !isCoverImage(e)));
-    const rawTitle = head.groupTitle || members[0].groupTitle || head.title;
+    const rawTitle = isCoverImage(head) ? head.title : (head.groupTitle || members[0].groupTitle || head.title);
     return { groupId: g.key, key: g.key, head,
       title: cleanEpisodeTitle(rawTitle) || rawTitle,
       members, content,
@@ -125,7 +144,7 @@ function isDeadName(name) {
 }
 async function fetchCatalog(chatId) {
   const password = store.effectivePassword(chatId);
-  let best = null, offsetId = 0, scanned = 0, found = 0;
+  let best = null, offsetId = 0, scanned = 0, found = 0, firstFoundAt = -1;
   lastCatalogError = ''; lastCatalogCreated = false;
   while (scanned < maxSync(chatId)) {
     const msgs = await tg.history(chatId, offsetId, 100);
@@ -135,8 +154,12 @@ async function fetchCatalog(chatId) {
       const info = tg.docInfo(m);
       const name = info && info.name && info.name.trim().toLowerCase();
       if (name === 'wdcat.bin' || (m.message || '').trim().toLowerCase() === 'wdcat.bin') {
-        found++;
-        try {
+        found++; if (firstFoundAt < 0) firstFoundAt = scanned;
+        // Como mucho tres copias descifradas y parada tras una
+        // tanda más: antes se escaneaban hasta 1000 mensajes y se
+        // descargaba/descifraba cada wdcat (con todas las
+        // portadas dentro) y abrir el canal se hacía eterno.
+        if (found <= 3) try {
           const cat = normalizeCatalog(JSON.parse(C.wdcatDecode(await tg.downloadWhole(chatId, m.id), password)));
           if (!best || cat.revision > best.revision || (cat.revision === best.revision && cat.updatedAt > best.updatedAt)) best = cat;
         } catch (e) {
@@ -147,12 +170,14 @@ async function fetchCatalog(chatId) {
       }
     }
     if (msgs.length < 100) break;
+    if (best && firstFoundAt > 0 && scanned >= firstFoundAt + 100) break;
   }
   lastCatalogFound = found;
   return best;
 }
 async function loadChannel(chatId, options) {
   const local = store.loadCatalog(chatId);
+  if (options && options.localOnly) return { catalog: local, error: '' };
   let remote = null;
   try { remote = await fetchCatalog(chatId); }
   catch (e) { lastCatalogError = 'Error buscando wdcat.bin: ' + e.message; }
@@ -248,11 +273,15 @@ async function pushCatalog(chatId, cat) {
   const bytes = C.wdcatEncode(JSON.stringify(cat), store.effectivePassword(chatId));
   const oldIds = []; let offsetId = 0, scanned = 0;
   try {
-    while (scanned < maxSync(chatId)) {
+    // Solo cerca de la cabeza (máx. 300 y una tanda tras el
+    // primero): escanear 1000 en cada guardado saturaba los
+    // canales grandes; un wdcat viejo que quede no manda.
+    while (scanned < Math.min(maxSync(chatId), 300)) {
       const msgs = await tg.history(chatId, offsetId, 100);
       if (!msgs.length) break;
       for (const m of msgs) { scanned++; offsetId = m.id; const i = tg.docInfo(m); if (i && i.name === 'wdcat.bin') oldIds.push(m.id); }
       if (msgs.length < 100) break;
+      if (oldIds.length && scanned >= 200) break;
     }
   } catch (e) {}
   await tg.sendDocument(chatId, bytes, 'wdcat.bin');
@@ -293,8 +322,20 @@ async function partState(chatId, part, entry, password, signal) {
   partCache.set(k, st);
   return st;
 }
-const blockCache = new Map(); // chatId:msgId:bloque -> claro descifrado (metadatos y saltos no redescargan)
-async function readPartRange(chatId, part, entry, password, offset, length, signal) {
+const blockCache = new Map(); // chatId:msgId:bloque -> bloque en claro (metadatos y saltos no redescargan)
+function cacheBlock(k, v) {
+  if (blockCache.has(k)) blockCache.delete(k);
+  blockCache.set(k, v);
+  while (blockCache.size > 32) blockCache.delete(blockCache.keys().next().value);
+}
+function prefetchBlock(chatId, part, entry, password, index) {
+  // Precarga del siguiente bloque sin bloquear la respuesta.
+  const bk = chatId + ':' + part.messageId + ':' + index;
+  if (blockCache.has(bk)) return;
+  readPartRange(chatId, part, entry, password, index * 1048576, 1048576, null, false)
+    .catch(() => {});
+}
+async function readPartRange(chatId, part, entry, password, offset, length, signal, prefetch = true) {
   const st = await partState(chatId, part, entry, password, signal);
   if (st.format === 'WDF2') {
     const out = []; let pos = offset, left = length;
@@ -305,8 +346,8 @@ async function readPartRange(chatId, part, entry, password, offset, length, sign
       if (!plain) {
         const cipher = await tg.downloadRange(chatId, part.messageId, st.h.cipherOff(i), st.h.plainLen(i) + 16, signal);
         plain = st.dec.chunk(i, cipher);
-        if (blockCache.size > 24) blockCache.clear();
-        blockCache.set(bk, plain);
+        cacheBlock(bk, plain);
+        if (prefetch) prefetchBlock(chatId, part, entry, password, i + 1);
       }
       const take = Math.min(left, plain.length - within);
       out.push(plain.subarray(within, within + take)); pos += take; left -= take;
@@ -317,7 +358,25 @@ async function readPartRange(chatId, part, entry, password, offset, length, sign
     if (!st.whole) st.whole = C.decrypt1(await tg.downloadWhole(chatId, part.messageId), password);
     return st.whole.subarray(offset, offset + length);
   }
-  return tg.downloadRange(chatId, part.messageId, offset, length, signal);
+  // Sin cifrar también con caché de bloques de 1 MiB alineados:
+  // Chromium pide metadatos y rangos repetidos (moov al final en
+  // MP4, cues en MKV) y antes cada lectura volvía a Telegram.
+  const out = []; let pos = offset, left = length;
+  while (left > 0) {
+    const i = Math.floor(pos / 1048576), within = pos - i * 1048576;
+    const bk = chatId + ':' + part.messageId + ':' + i;
+    let plain = blockCache.get(bk);
+    if (!plain) {
+      const want = Math.min(1048576, Math.max(left + within, 1048576));
+      plain = await tg.downloadRange(chatId, part.messageId, i * 1048576, want, signal);
+      cacheBlock(bk, plain);
+      if (prefetch) prefetchBlock(chatId, part, entry, password, i + 1);
+    }
+    const take = Math.min(left, plain.length - within);
+    if (take <= 0) break;
+    out.push(plain.subarray(within, within + take)); pos += take; left -= take;
+  }
+  return Buffer.concat(out);
 }
 function entryParts(entry) {
   if (entry.parts && entry.parts.length) return entry.parts;
@@ -486,6 +545,22 @@ async function deleteEntries(chatId, cat, ids) {
   if (ok) await pushCatalog(chatId, cat);
   return { ok, fail };
 }
+// Sincronizar por tandas con cursor en wdcat (comportamiento de
+// siempre, restaurado): la primera sincronización indexa hasta
+// «Número máximo de sincronizados» mensajes (defecto 1000) desde
+// el más reciente, guarda el cursor (mensaje más antiguo de la
+// tanda) y al volver a sincronizar sigue con los siguientes 1000
+// más antiguos, y así hasta el principio, sin duplicar (lo
+// indexado se reconoce por su mensaje) ni saltar ninguno (el
+// cursor solo avanza sobre mensajes ya revisados). Además se
+// miran primero los mensajes más recientes por si hay archivos
+// nuevos desde la última sesión (hasta 100, o hasta el límite si
+// no queda tanda antigua) sin tocar el cursor antiguo.
+// Multimedia igual cifrado y sin cifrar: la imagen que abre
+// grupo es una ficha más (como en la subida cifrada) y los
+// archivos siguientes entran en su grupo hasta la próxima
+// imagen; tras cada tanda se ordena por mensaje y se reagrupa
+// por secuencia, porque las tandas llegan de nuevo a viejo.
 async function syncOpen(chatId, cat, firstImageCoverIn, progress) {
   const firstImageCover = firstImageCoverIn ||
     (store.get().channels.find(c => String(c.chatId) === String(chatId)) || {}).typeFilter === 'multimedia';
@@ -493,16 +568,41 @@ async function syncOpen(chatId, cat, firstImageCoverIn, progress) {
   const known = new Set(); const knownByMsg = new Map();
   for (const e of cat.entries) { (e.parts || []).forEach(p => { known.add(p.messageId); knownByMsg.set(p.messageId, e); });
     known.add(e.originalMessageId); known.add(e.previewMessageId); knownByMsg.set(e.originalMessageId, e); }
-  const msgs = [];
-  let offsetId = cat.syncCursor ? Math.floor(cat.syncCursor / 1048576) : 0;
-  while (msgs.length < limit) {
-    const batch = await tg.history(chatId, offsetId, Math.min(100, limit - msgs.length));
-    if (!batch.length) break;
-    msgs.push(...batch); offsetId = batch[batch.length - 1].id;
-    if (batch.length < 100) break;
+  const maxKnownServer = known.size ? Math.max(...[...known].map(id => toServerId(id))) : 0;
+  const collected = new Map();
+  let scannedNew = 0, scannedOld = 0, reachedFrontier = false, reachedEnd = false;
+  let newOldest = 0, oldOldest = 0;
+  const newCap = !cat.syncCursor ? limit : Math.min(100, limit);
+  {
+    let offsetId = 0;
+    while (scannedNew < newCap) {
+      const want = Math.min(100, newCap - scannedNew);
+      const batch = await tg.history(chatId, offsetId, want);
+      if (!batch.length) { reachedEnd = true; break; }
+      let stop = false;
+      for (const m of batch) {
+        scannedNew++; offsetId = m.id; newOldest = m.id;
+        if (maxKnownServer > 0 && m.id <= maxKnownServer) { reachedFrontier = true; stop = true; break; }
+        collected.set(m.id, m);
+      }
+      if (stop) break;
+      if (batch.length < want) { reachedEnd = true; break; }
+    }
   }
-  const reachedEnd = msgs.length < limit;
-  msgs.reverse();
+  if (cat.syncCursor) {
+    let offsetId = toServerId(cat.syncCursor);
+    while (scannedOld < limit) {
+      const want = Math.min(100, limit - scannedOld);
+      const batch = await tg.history(chatId, offsetId, want);
+      if (!batch.length) { reachedEnd = true; break; }
+      for (const m of batch) {
+        scannedOld++; offsetId = m.id; oldOldest = m.id;
+        collected.set(m.id, m);
+      }
+      if (batch.length < want) { reachedEnd = true; break; }
+    }
+  }
+  const msgs = [...collected.values()].sort((a, b) => a.id - b.id);
   let added = 0;
   let groupId = cat.syncGroupId || null, groupTitle = cat.syncGroupTitle || null;
   let groupCover = cat.syncGroupNormal || cat.syncGroupSmall || null;
@@ -510,26 +610,33 @@ async function syncOpen(chatId, cat, firstImageCoverIn, progress) {
     if (known.has(toTdId(m.id))) {
       const ke = knownByMsg.get(toTdId(m.id));
       if (firstImageCover && ke && ke.groupId) {
-        groupId = ke.groupId; groupTitle = ke.groupTitle; groupCover = ke.coverNormal || ke.coverSmall;
+        groupId = ke.groupId; groupTitle = ke.groupTitle;
+        groupCover = ke.coverNormal || ke.coverSmall;
       }
       continue;
     }
     const info = tg.docInfo(m);
     if (!info || info.name === 'wdcat.bin') continue;
+    if (isDeadName(info.name)) continue;
     const isImage = info.kind === 'photo' || typeOf(info.name || '', info.mime) === 'image';
-    if (firstImageCover && isImage) {
-      groupId = crypto.randomUUID();
-      groupTitle = (info.caption || '').trim() || (info.name || 'Grupo').replace(/\.[^.]*$/, '');
-      try { const b = await tg.downloadWhole(chatId, m.id); groupCover = b.length < 3000000 ? b.toString('base64') : null; }
-      catch (e) { groupCover = null; }
-      continue;
-    }
-    if (isDeadName(info.name)) continue; // huérfano cifrado: no se indexa
     const title = (info.caption || '').trim() || info.name || `Archivo ${m.id}`;
     const type = typeOf(info.name || title, info.mime);
     let cover = null;
-    try { const t = await tg.downloadThumb(chatId, m.id); if (t) cover = t.toString('base64'); } catch (e) {}
-    if (firstImageCover && groupId) cover = groupCover;
+    if (isImage) {
+      try { const b = await tg.downloadWhole(chatId, m.id);
+        if (b && b.length < 3000000) cover = b.toString('base64'); } catch (e) {}
+      if (!cover) { try { const th = await tg.downloadThumb(chatId, m.id);
+        if (th) cover = th.toString('base64'); } catch (e) {} }
+    } else {
+      try { const th = await tg.downloadThumb(chatId, m.id); if (th) cover = th.toString('base64'); } catch (e) {}
+    }
+    if (firstImageCover && isImage) {
+      groupId = 'g-' + toTdId(m.id);
+      groupTitle = title.replace(/\.[^.]*$/, '');
+      groupCover = cover;
+    } else if (firstImageCover && groupId && groupCover) {
+      cover = groupCover;
+    }
     cat.entries.push({
       id: crypto.randomUUID(), title, artist: info.performer || null, type,
       durationSec: info.duration || 0, size: info.size || 0, uploadedAt: nowIso(),
@@ -540,23 +647,46 @@ async function syncOpen(chatId, cat, firstImageCoverIn, progress) {
       coverSmall: cover, coverNormal: cover, favorite: false, positionSec: 0, lastPlayedAt: '', playlists: [],
       groupId: firstImageCover ? groupId : null, groupTitle: firstImageCover ? groupTitle : null,
     });
-    added++;
-    if (progress) progress(`Sincronizando: ${added} añadidos (${msgs.length} mensajes en esta tanda)`);
+    known.add(toTdId(m.id)); added++;
+    if (progress && added % 25 === 0)
+      progress(`Sincronizando: ${added} añadidos (${msgs.length} mensajes en esta tanda)`);
   }
-  cat.syncScanned = (cat.syncScanned || 0) + msgs.length;
+  cat.entries.sort((a, b) =>
+    ((a.originalMessageId || Infinity) - (b.originalMessageId || Infinity)));
+  if (firstImageCover) {
+    let curId = null, curTitle = null, curCover = null;
+    for (const e of cat.entries) {
+      const isImg = e.type === 'image' || typeOf(e.title || '', e.mimeType) === 'image';
+      if (isImg && (!e.encrypted || !e.groupId)) {
+        curId = 'g-' + e.id; curTitle = (e.title || '').replace(/\.[^.]*$/, '');
+        curCover = e.coverNormal || e.coverSmall;
+        e.groupId = curId; e.groupTitle = curTitle;
+      } else if (!e.encrypted || !e.groupId) {
+        if (curId) { e.groupId = curId; e.groupTitle = curTitle;
+          if (curCover) { e.coverSmall = curCover; e.coverNormal = curCover; } }
+      } else if (e.groupId) {
+        curId = e.groupId; curTitle = e.groupTitle;
+        curCover = e.coverNormal || e.coverSmall;
+      }
+    }
+    groupId = curId; groupTitle = curTitle; groupCover = curCover;
+  }
+  const scanned = scannedNew + scannedOld;
+  cat.syncScanned = (cat.syncScanned || 0) + scanned;
   let message;
-  if (reachedEnd) {
+  const complete = reachedEnd || (!cat.syncCursor && reachedFrontier);
+  if (complete) {
     message = `Sincronización completa: ${cat.syncScanned} mensajes revisados en total, ${added} nuevos en esta tanda.`;
     cat.syncCursor = 0; cat.syncComplete = true; cat.syncScanned = 0;
   } else {
-    cat.syncCursor = toTdId(offsetId); cat.syncComplete = false;
-    message = `Tanda de ${msgs.length} mensajes (${added} nuevos; ${cat.syncScanned} revisados en total). ` +
+    cat.syncCursor = toTdId(oldOldest || newOldest); cat.syncComplete = false;
+    message = `Tanda de ${scanned} mensajes (${added} nuevos; ${cat.syncScanned} revisados en total). ` +
       'Quedan mensajes más antiguos por sincronizar: vuelve a sincronizar para seguir desde donde quedó.';
   }
   cat.syncGroupId = groupId; cat.syncGroupTitle = groupTitle;
   cat.syncGroupSmall = groupCover; cat.syncGroupNormal = groupCover;
   await pushCatalog(chatId, cat);
-  return { added, message, complete: reachedEnd };
+  return { added, message, complete };
 }
 async function findDead(chatId, cat, progress) {
   const refs = new Set();

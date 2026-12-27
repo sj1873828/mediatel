@@ -6,6 +6,32 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
+## Versión 1.0.18
+
+- **Audio y pistas**: botones «🎧 Audio» y «💬 Subtítulos» en el
+  reproductor interno; si Chromium expone las pistas del archivo
+  se eligen ahí (subtítulos también desactivados) y se recuerda
+  la elección por archivo e idioma. Si Chromium no expone las
+  pistas de ese MKV/MP4, el aviso lo dice claro y el reproductor
+  externo (mpv/VLC) sí las elige. Detección de códec mejorada:
+  un MP4 H.264 con AC-3/E-AC-3/DTS/TrueHD ya no se reproduce
+  mudo en el interno, se avisa y se ofrece el externo.
+- **Apertura y canales grandes**: al abrir se pinta el catálogo
+  local y enseguida se lee el wdcat de cada canal para traer
+  archivos nuevos y completar portadas en segundo plano, sin
+  bloquear. Galería paginada de 120 en 120 con carga al
+  desplazar, portadas con carga diferida y búsqueda con pausa.
+- **Sincronización por tandas restaurada**: novedades primero y
+  después tandas del límite del canal (defecto 1000 mensajes)
+  con cursor guardado en wdcat, sin duplicar ni saltar, cifrado
+  y sin cifrar. Multimedia sin cifrar igual que cifrado: cada
+  imagen abre su grupo y los vídeos siguientes van dentro hasta
+  la próxima imagen, sin colapsar todo en la primera portada.
+- **Reproducción fluida**: caché LRU de bloques también en claro,
+  precarga del siguiente bloque, respuestas de rango de 8 MiB y
+  lecturas de catálogo con parada temprana. Sin cambios en el
+  formato wdcat. Android equivalente: 1.0.19.
+
 ## Versión 1.0.17
 
 - **Multimedia tipo Series/Películas** (como wdMedia): la galería

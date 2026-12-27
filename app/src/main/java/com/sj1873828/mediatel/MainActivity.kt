@@ -1,6 +1,7 @@
 package com.sj1873828.mediatel
 
 import android.app.Application
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -72,7 +73,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.11 — Autor: Ángel
+// mediatel 1.0.12 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -579,6 +580,57 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
                       onChanged: () -> Unit, run: (String, () -> String) -> Unit) {
     var rename by remember { mutableStateOf(false) }; var newTitle by remember { mutableStateOf(e.title) }
     var tags by remember { mutableStateOf(false) }; var tagText by remember { mutableStateOf(e.tags.joinToString(", ")) }
+    var coverDialog by remember { mutableStateOf(false) }
+    fun applyCoverBytes(bytes: ByteArray) {
+        if (bytes.size > 30 * 1024 * 1024) throw Exception("La imagen es demasiado grande (máximo 30 MB)")
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw Exception("Eso no es una imagen válida")
+        var sample = 1
+        while (bounds.outWidth / sample > 1440 || bounds.outHeight / sample > 1440) sample *= 2
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: throw Exception("No se pudo leer la imagen")
+        e.coverSmall = Service.coverB64(bmp, 320)
+        e.coverNormal = Service.coverB64(bmp, 720)
+        Service.pushCatalog(ctx, channel.chatId, cat)
+    }
+    fun applyCoverUri(uri: Uri) {
+        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw Exception("No se pudo leer la imagen elegida")
+        applyCoverBytes(bytes)
+    }
+    val coverLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) { coverDialog = false
+            run("Guardando portada…") { applyCoverUri(uri)
+                "Portada cambiada y guardada en wdcat: se verá en el otro dispositivo tras Actualizar" }
+            onChanged(); onClose() } }
+    if (coverDialog) { AlertDialog(onDismissRequest = { coverDialog = false },
+        title = { Text("Cambiar portada") },
+        text = { Column {
+            Text("Pega una imagen copiada o elige un archivo de imagen. Se guardará " +
+                "embebida en la ficha del wdcat (320 y 720 px) y se verá en el otro " +
+                "dispositivo tras Actualizar.", color = Muted)
+            Spacer(Modifier.height(14.dp))
+            Pill("📋 Pegar imagen del portapapeles") {
+                coverDialog = false
+                run("Guardando portada…") {
+                    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val clip = cm.primaryClip
+                    val item = if (clip != null && clip.itemCount > 0) clip.getItemAt(0) else null
+                    when {
+                        item?.uri != null -> applyCoverUri(item.uri)
+                        item?.text?.toString()?.startsWith("data:image") == true -> {
+                            val b64 = item.text.toString().substringAfter("base64,", "")
+                            applyCoverBytes(Base64.decode(b64, Base64.DEFAULT)) }
+                        else -> throw Exception("No hay ninguna imagen en el portapapeles: copia una imagen y repite, o elige un archivo")
+                    }
+                    "Portada cambiada y guardada en wdcat: se verá en el otro dispositivo tras Actualizar" }
+                onChanged(); onClose() }
+            Spacer(Modifier.height(10.dp))
+            Pill("🖼 Elegir imagen…") { coverLauncher.launch(arrayOf("image/*")) }
+        } },
+        confirmButton = { TextButton(onClick = { coverDialog = false }) { Text("Cancelar") } }); return }
     if (rename) { AlertDialog(onDismissRequest = { rename = false }, title = { Text("Cambiar título") },
         text = { RoundedField(newTitle, { newTitle = it }) },
         confirmButton = { TextButton(onClick = { rename = false; e.title = newTitle
@@ -606,6 +658,7 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 ctx.startActivity(Intent.createChooser(intent, "Compartir")); "Compartiendo" }; onClose() }
             item("Cambiar título") { rename = true }
+            item("🖼 Cambiar portada") { coverDialog = true }
             item("Descargar previsualización") { run("Buscando previsualización…") {
                 if (Service.fetchPreview(ctx, channel.chatId, e)) { Service.pushCatalog(ctx, channel.chatId, cat); "Previsualización guardada" }
                 else "No se pudo obtener la previsualización" }; onClose() }
@@ -1098,7 +1151,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.11 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.12 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

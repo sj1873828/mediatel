@@ -229,7 +229,8 @@ function entryMenu(e) {
     { label: '🖥 Reproductor externo', fn: async () => { try { status('Abriendo en ' + await call('externalPlayer', channel.chatId, e) + '…'); } catch (x) { status(x.message); } } },
     { label: '⬇ Descargar', fn: async () => { try { const p = await call('downloadEntry', channel.chatId, e); if (p) status('Descargado en ' + p); } catch (x) { status(x.message); } } },
     { label: '✎ Cambiar título', fn: async () => { const t = await promptModal('Cambiar título', 'Título', false, e.title); if (t) { e.title = t; pushAndRender('Título cambiado'); } } },
-    { label: '🖼 Descargar previsualización', fn: async () => {
+    { label: '🖼 Cambiar portada', fn: () => changeCover(e) },
+    { label: '⬇ Descargar previsualización', fn: async () => {
         const r = await call('fetchPreview', channel.chatId, e);
         if (r.ok) { Object.assign(e, r.entry); pushAndRender('Portada actualizada'); } else status('No se pudo obtener la previsualización'); } },
     { label: (e.favorite ? '★ Quitar de favoritos' : '☆ Favorito'), fn: () => { e.favorite = !e.favorite; pushAndRender(); } },
@@ -245,6 +246,68 @@ function entryMenu(e) {
       const r = await call('deleteEntries', channel.chatId, catalog, [e.id]);
       status(r.ok ? 'Eliminado' : 'No se pudo eliminar'); renderGallery(); } } });
   showMenu(items);
+}
+async function changeCover(e) {
+  const p = modal(`<h2>Cambiar portada</h2>
+    <p class="muted">Pega una imagen con Ctrl+V, arrástrala aquí o elige un archivo.
+      Se guardará embebida en la ficha del wdcat (320 y 720 px) y se verá en el
+      otro dispositivo tras Actualizar.</p>
+    <div id="coverDrop" style="border:2px dashed var(--muted,#888);border-radius:14px;
+      padding:22px;text-align:center">Pega aquí la imagen (Ctrl+V) o suéltala</div>
+    <img id="coverPreview" alt="" style="max-width:100%;border-radius:12px;margin-top:12px;display:none">
+    <div class="btnrow">
+      <button class="btn" id="coverPaste">📋 Pegar del portapapeles</button>
+      <label class="btn">🖼 Elegir imagen…
+        <input id="coverFile" type="file" accept="image/*" style="display:none"></label>
+      <button class="btn primary" id="coverSave" disabled>Guardar portada</button>
+      <button class="btn" onclick="_modalClose(null)">Cancelar</button>
+    </div>`);
+  let blob = null;
+  const setBlob = b => {
+    if (!b || !String(b.type || '').startsWith('image/')) { status('Eso no es una imagen'); return; }
+    if (b.size > 30 * 1024 * 1024) { status('La imagen es demasiado grande (máximo 30 MB)'); return; }
+    blob = b;
+    const img = $('coverPreview');
+    img.src = URL.createObjectURL(b); img.style.display = 'block';
+    $('coverSave').disabled = false;
+  };
+  const onPaste = ev => {
+    const item = [...(ev.clipboardData || {}).items || []].find(i => i.type.startsWith('image/'));
+    if (item) { ev.preventDefault(); setBlob(item.getAsFile()); }
+  };
+  document.addEventListener('paste', onPaste);
+  $('coverFile').onchange = ev => setBlob(ev.target.files[0]);
+  const drop = $('coverDrop');
+  drop.ondragover = ev => ev.preventDefault();
+  drop.ondrop = ev => { ev.preventDefault(); setBlob(ev.dataTransfer.files[0]); };
+  $('coverPaste').onclick = async () => {
+    try {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const type = item.types.find(t => t.startsWith('image/'));
+        if (type) { setBlob(await item.getType(type)); return; }
+      }
+      status('No hay ninguna imagen en el portapapeles');
+    } catch (x) { status('No se pudo leer el portapapeles: pega con Ctrl+V o elige un archivo'); }
+  };
+  $('coverSave').onclick = () => window._modalClose(blob);
+  const chosen = await p;
+  document.removeEventListener('paste', onPaste);
+  if (!chosen) return;
+  try {
+    const bmp = await createImageBitmap(chosen);
+    const make = width => {
+      const scale = Math.min(1, width / bmp.width);
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(bmp.width * scale));
+      c.height = Math.max(1, Math.round(bmp.height * scale));
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      return c.toDataURL('image/webp', 0.8).split(',')[1];
+    };
+    e.coverSmall = make(320);
+    e.coverNormal = make(720);
+    await pushAndRender('Portada cambiada y guardada en wdcat: se verá en el otro dispositivo tras Actualizar');
+  } catch (x) { status('No se pudo guardar la portada: ' + x.message); }
 }
 async function addToList(entries) {
   catalog.playlists = catalog.playlists || [];

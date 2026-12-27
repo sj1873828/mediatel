@@ -6,7 +6,7 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
-## Versión 1.0.10
+## Versión 1.0.11
 
 - **Backup en claro (Markdown)**: en Ajustes, «Descargar backup
   Markdown en claro» genera `mediatel-backup-AAAAMMDD-HHMM.md`
@@ -18,8 +18,13 @@ Autor: Ángel
   guarda donde elijas con permisos 600 y nunca se sube a
   Telegram ni a ningún servidor. En terminal:
   `exportar-backup [ruta.md]` (pide escribir SI;
-  `--confirmo-en-claro` para scripts). Android equivalente:
-  1.0.11.
+  `--confirmo-en-claro` para scripts).
+- **Cambiar portada**: en el menú de la ficha (clic derecho),
+  «Cambiar portada» abre una ventana para pegar una imagen
+  (Ctrl+V o botón), arrastrarla o elegir un archivo; se guarda
+  embebida en wdcat (320 y 720 px, WebP) y se republica, así
+  que se ve en el otro dispositivo tras Actualizar.
+  Android equivalente: 1.0.12.
 
 ## Versión 1.0.9
 

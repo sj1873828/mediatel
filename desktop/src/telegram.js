@@ -19,7 +19,7 @@ function build() {
   if (!s.apiId || !s.apiHash) throw new Error('Faltan api_id y api_hash en Ajustes');
   client = new TelegramClient(new StringSession(s.session || ''), parseInt(s.apiId, 10), s.apiHash, {
     connectionRetries: 5, deviceModel: 'mediatel Linux', systemVersion: 'Linux',
-    appVersion: '1.0.10', langCode: 'es',
+    appVersion: '1.0.11', langCode: 'es',
   });
   client.setLogLevel('error');
   return client;

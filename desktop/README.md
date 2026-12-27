@@ -6,7 +6,7 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
-## Versión 1.0.11
+## Versión 1.0.12
 
 - **Backup en claro (Markdown)**: en Ajustes, «Descargar backup
   Markdown en claro» genera `mediatel-backup-AAAAMMDD-HHMM.md`
@@ -24,7 +24,11 @@ Autor: Ángel
   (Ctrl+V o botón), arrastrarla o elegir un archivo; se guarda
   embebida en wdcat (320 y 720 px, WebP) y se republica, así
   que se ve en el otro dispositivo tras Actualizar.
-  Android equivalente: 1.0.12.
+  Android equivalente: 1.0.13.
+- **Tipo de dispositivo en Ajustes → Telegram**: selector
+  Móvil / Android TV / Fire TV visible en la zona de Telegram,
+  guardado y aplicado al momento (en Linux, carteles y texto
+  más grandes en TV/Fire TV).
 
 ## Versión 1.0.9
 

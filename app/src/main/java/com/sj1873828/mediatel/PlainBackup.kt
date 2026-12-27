@@ -40,7 +40,7 @@ object PlainBackup {
             .append("contraseñas tal como están guardadas en este dispositivo. Guárdalo en un sitio ")
             .append("seguro, no lo compartas y no lo subas a Telegram ni a ningún servidor.\n\n")
         line(out, "Generado", stamp)
-        line(out, "Aplicación", "mediatel 1.0.12")
+        line(out, "Aplicación", "mediatel 1.0.13")
         line(out, "Tipo de dispositivo", Store.get(context, "device_type", "movil"))
         out.append("\n## Cuenta y credenciales de Telegram\n\n")
         secret(out, "api_id", Store.secret(context, "api_id"))

@@ -47,15 +47,15 @@ Datos en ~/.config/mediatel, los mismos en gráfica y terminal.
 Por SSH funciona igual: la terminal no necesita pantalla (DISPLAY).
 
 Ejemplos:
-  ./mediatel-linux-1.0.11.AppImage canales
-  ./mediatel-linux-1.0.11.AppImage estado
-  ./mediatel-linux-1.0.11.AppImage iniciar-sesion
-  ./mediatel-linux-1.0.11.AppImage subir pelicula.mp4 --canal 2
-  ./mediatel-linux-1.0.11.AppImage subir *.mp4 --canal "Videoclips"
-  MEDIATEL_CANAL=2 ./mediatel-linux-1.0.11.AppImage subir video.mp4
-  ./mediatel-linux-1.0.11.AppImage sincronizar --canal 1
-  ./mediatel-linux-1.0.11.AppImage actualizar --canal 1
-  ./mediatel-linux-1.0.11.AppImage exportar-backup ~/mediatel-backup.md
+  ./mediatel-linux-1.0.12.AppImage canales
+  ./mediatel-linux-1.0.12.AppImage estado
+  ./mediatel-linux-1.0.12.AppImage iniciar-sesion
+  ./mediatel-linux-1.0.12.AppImage subir pelicula.mp4 --canal 2
+  ./mediatel-linux-1.0.12.AppImage subir *.mp4 --canal "Videoclips"
+  MEDIATEL_CANAL=2 ./mediatel-linux-1.0.12.AppImage subir video.mp4
+  ./mediatel-linux-1.0.12.AppImage sincronizar --canal 1
+  ./mediatel-linux-1.0.12.AppImage actualizar --canal 1
+  ./mediatel-linux-1.0.12.AppImage exportar-backup ~/mediatel-backup.md
 
 La subida hace lo mismo que la interfaz: preview primero, troceo,
 cifrado del canal o general, portada y ficha en wdcat.bin.

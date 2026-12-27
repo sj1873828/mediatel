@@ -70,3 +70,12 @@ main { padding:8px 16px 32px; }
 #uploadBarText{font-size:14px;color:#e6edf3;margin-bottom:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #uploadTrack{height:12px;background:#21262d;border-radius:999px;overflow:hidden}
 #uploadFill{height:100%;width:0;background:#5ba0e1;border-radius:999px;transition:width .3s ease}
+
+/* Tipo de dispositivo (Ajustes → Telegram): TV/Fire TV con
+   carteles y texto más grandes; móvil más compacto. */
+body[data-device="tv"] .grid.caratula, body[data-device="firetv"] .grid.caratula,
+body[data-device="tv"] .grid.channels, body[data-device="firetv"] .grid.channels {
+  grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); }
+body[data-device="tv"], body[data-device="firetv"] { font-size:18px; }
+body[data-device="movil"] .grid.caratula, body[data-device="movil"] .grid.channels {
+  grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); }

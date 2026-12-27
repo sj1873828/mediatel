@@ -10,7 +10,7 @@ const defaults = () => ({
   apiId: '', apiHash: '', phone: '', botToken: '', botChatId: '', session: '',
   encrypt: true, chunkMb: 1, captureSec: 30, generalPassword: '',
   channels: [], webdavUrl: '', webdavUser: '', webdavPassword: '',
-  view: 'caratula', sort: 'recent', firstImageCover: false, deviceId: crypto.randomUUID(),
+  view: 'caratula', sort: 'recent', deviceType: 'movil', firstImageCover: false, deviceId: crypto.randomUUID(),
   rawPrefs: {}, rawSecure: {},
 });
 let settings = defaults();

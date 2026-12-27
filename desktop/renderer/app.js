@@ -582,6 +582,11 @@ async function renderSettings() {
   $('main').innerHTML = `<div class="settings">
     <h2>Cuenta de Telegram</h2>
     <p class="muted">Estado: ${esc(st.authState)}${st.lastError ? ' · ' + esc(st.lastError) : ''}</p>
+    <label>Tipo de dispositivo</label>
+    <div class="btnrow" id="deviceTypeRow">
+      ${[['movil','Móvil'],['tv','Android TV'],['firetv','Fire TV']].map(([v,label]) =>
+        `<button class="btn ${(S.deviceType || 'movil') === v ? 'primary' : ''}" data-device="${v}">${label}</button>`).join('')}
+    </div>
     <label>api_id</label><input id="apiId" value="${esc(S.apiId)}">
     <label>api_hash</label><input id="apiHash" type="password" value="${esc(S.apiHash)}">
     <label>Teléfono (con prefijo, ej. +34…)</label><input id="phone" value="${esc(S.phone)}">
@@ -623,7 +628,7 @@ async function renderSettings() {
   addEyes($('main'));
   const collect = () => ({
     apiId: $('apiId').value.trim(), apiHash: $('apiHash').value.trim(), phone: $('phone').value.trim(),
-    botToken: $('botToken').value.trim(), generalPassword: $('genPass').value,
+    botToken: $('botToken').value.trim(), deviceType: S.deviceType || 'movil', generalPassword: $('genPass').value,
     encrypt: $('encrypt').checked, chunkMb: Math.min(1900, Math.max(1, parseInt($('chunkMb').value) || 1)),
     captureSec: Math.min(3600, Math.max(0, parseInt($('captureSec').value) || 0)),
     webdavUrl: $('davUrl').value.trim(), webdavUser: $('davUser').value.trim(), webdavPassword: $('davPass').value,
@@ -634,6 +639,14 @@ async function renderSettings() {
       typeFilter: row.querySelector('.ctype').value, password: row.querySelector('.cpass').value,
       accessEnabled: row.querySelector('.caccessOn').checked,
       accessPassword: row.querySelector('.caccessPass').value };
+  });
+  document.querySelectorAll('#deviceTypeRow [data-device]').forEach(btn => {
+    btn.onclick = async () => {
+      S = await call('saveSettings', { ...collect(), deviceType: btn.dataset.device, channels: collectChannels() });
+      document.body.dataset.device = S.deviceType;
+      status('Tipo de dispositivo: ' + btn.textContent + ' (guardado y aplicado)');
+      renderSettings();
+    };
   });
   $('saveAll').onclick = async () => { S = await call('saveSettings', { ...collect(), channels: collectChannels() }); status('Ajustes guardados'); };
   $('saveChans').onclick = async () => { S = await call('saveSettings', { channels: collectChannels() }); status('Canales guardados'); renderSettings(); };
@@ -725,6 +738,7 @@ async function renderSettings() {
 }
 (async () => {
   S = await call('settings');
+  document.body.dataset.device = S.deviceType || 'movil';
   await renderHome();
   refreshAuth();
 })();

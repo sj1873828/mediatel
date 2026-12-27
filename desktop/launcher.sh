@@ -22,10 +22,10 @@ done
 if [ -z "$DISPLAY" ] && [ -z "$WAYLAND_DISPLAY" ]; then
   echo "mediatel: no hay pantalla gráfica (DISPLAY vacío, p. ej. por SSH)." >&2
   echo "Usa los comandos de terminal, que no necesitan pantalla:" >&2
-  echo "  ./mediatel-linux-1.0.11.AppImage estado" >&2
-  echo "  ./mediatel-linux-1.0.11.AppImage canales" >&2
-  echo "  ./mediatel-linux-1.0.11.AppImage subir video.mp4 --canal 1" >&2
-  echo "  ./mediatel-linux-1.0.11.AppImage ayuda" >&2
+  echo "  ./mediatel-linux-1.0.12.AppImage estado" >&2
+  echo "  ./mediatel-linux-1.0.12.AppImage canales" >&2
+  echo "  ./mediatel-linux-1.0.12.AppImage subir video.mp4 --canal 1" >&2
+  echo "  ./mediatel-linux-1.0.12.AppImage ayuda" >&2
   exit 3
 fi
 exec "$BIN" "$@"

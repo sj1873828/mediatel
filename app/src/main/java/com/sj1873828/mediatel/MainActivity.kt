@@ -73,7 +73,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.12 — Autor: Ángel
+// mediatel 1.0.13 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -1100,13 +1100,17 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         }
 
         Spacer(Modifier.height(18.dp))
-        Text("Tipo de dispositivo", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
-        Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill("Android móvil", device == "movil") { device = "movil" }
-            Pill("Android TV", device == "tv") { device = "tv" }
-            Pill("Fire TV", device == "firetv") { device = "firetv" }
-        }
         Text("Cuenta de Telegram (TDLib)", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
+        Text("Tipo de dispositivo", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = OnBg,
+            modifier = Modifier.padding(top = 10.dp))
+        Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("Móvil", device == "movil") { device = "movil"; Store.put(ctx, "device_type", device)
+                status = "Tipo de dispositivo: móvil (guardado y aplicado al volver)" }
+            Pill("Android TV", device == "tv") { device = "tv"; Store.put(ctx, "device_type", device)
+                status = "Tipo de dispositivo: Android TV (guardado y aplicado al volver)" }
+            Pill("Fire TV", device == "firetv") { device = "firetv"; Store.put(ctx, "device_type", device)
+                status = "Tipo de dispositivo: Fire TV (guardado y aplicado al volver)" }
+        }
         Text("Estado: ${Td.authState}${if (Td.lastError.isNotEmpty()) " · ${Td.lastError}" else ""} (actualiza $authTick)", color = Muted)
         Field("api_id", apiId) { apiId = it }; Field("api_hash", apiHash, true) { apiHash = it }
         Field("Teléfono (+34…)", phone) { phone = it }
@@ -1151,7 +1155,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.12 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.13 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

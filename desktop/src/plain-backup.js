@@ -27,7 +27,7 @@ function line(out, label, value) {
   out.push(`- ${label}: ${v}`);
 }
 
-function markdown(s, now = new Date(), version = '1.0.11') {
+function markdown(s, now = new Date(), version = '1.0.12') {
   const out = [];
   out.push('# Backup de mediatel (Linux)', '');
   out.push('> ⚠️ **Archivo en claro con secretos.** Contiene credenciales de Telegram, la sesión ' +
@@ -35,6 +35,7 @@ function markdown(s, now = new Date(), version = '1.0.11') {
     'no lo compartas y no lo subas a Telegram ni a ningún servidor.', '');
   line(out, 'Generado', `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`);
   line(out, 'Aplicación', `mediatel Linux ${version}`);
+  line(out, 'Tipo de dispositivo', s.deviceType || 'movil');
   line(out, 'Id de dispositivo (deviceId)', s.deviceId);
   out.push('', '## Cuenta y credenciales de Telegram', '');
   secret(out, 'api_id', s.apiId);

@@ -346,6 +346,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     var confirmDelete by remember { mutableStateOf(false) }
     var deadList by remember { mutableStateOf<List<Service.DeadFile>?>(null) }
     var countResult by remember { mutableStateOf<Service.EncryptedCount?>(null) }
+    var confirmRebuild by remember { mutableStateOf(false) }
     var firstCover by remember { mutableStateOf(Store.getBool(ctx, "first_cover", false)) }
     var externalPlayer by remember { mutableStateOf(Store.getBool(ctx, "external_player", false)) }
     fun playExternal(e: Entry) {
@@ -552,6 +553,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                     item("Actualizar") { run("Leyendo wdcat.bin del canal…") {
                         if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes para actualizar")
                         Service.refreshChannel(ctx, channel.chatId) } }
+                    item("Reconstruir wdcat") { confirmRebuild = true }
                     item("Subir") { uploadLauncher.launch(arrayOf("*/*")) }
                     item("Seleccionar") { selecting = true }
                     item((if (externalPlayer) "✓ " else "") + "Reproductor externo") {
@@ -676,6 +678,20 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
         onPlay = { menuFor = null; if (effectiveType(e) == "image") viewing = e else playing = e },
         onExternal = { menuFor = null; playExternal(e) },
         onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
+    if (confirmRebuild) AlertDialog(onDismissRequest = { confirmRebuild = false },
+        title = { Text("Reconstruir wdcat") },
+        text = { Text("Se buscará wdcat.bin hacia atrás en el historial aunque no esté al final. " +
+            "Si se puede leer, se republicará al final del canal. Si está roto o no descifra, " +
+            "se listarán los archivos del canal por tandas, se reconstruirá el catálogo y se " +
+            "descargarán las portadas. El wdcat antiguo no se borra hasta que el nuevo esté " +
+            "publicado. Los títulos de archivos cifrados recuperados sin catálogo quedarán " +
+            "como «Archivo recuperado».", color = Muted) },
+        confirmButton = { TextButton(onClick = { confirmRebuild = false
+            run("Buscando wdcat.bin y reconstruyendo si hace falta…") {
+                if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                Service.rebuildCatalog(ctx, channel.chatId, cat, firstCover) {
+                    st -> scope.launch { status = st } } } }) { Text("Reconstruir") } },
+        dismissButton = { TextButton(onClick = { confirmRebuild = false }) { Text("Cancelar") } })
     countResult?.let { r ->
         AlertDialog(onDismissRequest = { countResult = null },
             title = { Text("Archivos del canal") },

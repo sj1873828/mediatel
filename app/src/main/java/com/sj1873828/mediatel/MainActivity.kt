@@ -573,7 +573,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                         if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
                         val r = Service.countEncrypted(ctx, channel.chatId, cat) { st -> scope.launch { status = st } }
                         scope.launch { countResult = r }
-                        "Escaneo terminado: ${r.encryptedChunks} trozos cifrados en ${r.scanned} mensajes revisados" } }
+                        "Escaneo terminado: ${r.encryptedFiles} archivos completos cifrados en ${r.scanned} mensajes revisados" } }
                     item("Buscar archivos muertos") { run("Buscando archivos muertos…") {
                         if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
                         val dead = Service.findDead(ctx, channel.chatId, cat) { s -> scope.launch { status = s } }
@@ -700,8 +700,8 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                     if (r.reachedEnd) " (canal revisado entero)." else " (quedan mensajes más antiguos: sincroniza por tandas para seguir).", color = Muted)
                 Spacer(Modifier.height(10.dp))
                 Text("• Fichas en el wdcat: ${r.totalEntries} en total, ${r.encryptedEntries} cifradas", color = OnBg)
-                Text("• Trozos cifrados en el canal: ${r.encryptedChunks}", color = OnBg)
-                Text("• Diferencia (trozos cifrados en el canal que no están en el wdcat): ${r.unloadedChunks}", color = OnBg,
+                Text("• Archivos completos cifrados en el canal: ${r.encryptedFiles} (${r.encryptedChunks} trozos)", color = OnBg)
+                Text("• Diferencia (archivos completos cifrados que no están en el wdcat): ${r.unloadedFiles}", color = OnBg,
                     fontWeight = FontWeight.Bold)
                 Text("• Archivos sin cifrar: ${r.plainFiles}", color = OnBg)
                 Spacer(Modifier.height(10.dp))

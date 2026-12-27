@@ -718,6 +718,7 @@ object Service {
         var curParts = mutableListOf<Part>()
         var curPreview = 0L
         var curPlain = 0L
+        var curTitle = ""
         fun sniff(head: ByteArray): Pair<String, String> {
             fun at(off: Int, txt: String) = head.size >= off + txt.length &&
                 String(head, off, txt.length) == txt
@@ -740,15 +741,9 @@ object Service {
             recovered++
             var type = "other"; var ext = "bin"
             var small: String? = null; var normal: String? = null
-            // Portada desde la preview cifrada que precede a los trozos.
-            if (curPreview != 0L) try {
-                val f = Td.downloadWhole(chatId, curPreview)
-                val head = ByteArray(4); f.inputStream().use { it.read(head) }
-                val bytes = if (Crypto.isWdf1(head) && password.isNotEmpty())
-                    Crypto.decrypt1(f.readBytes(), password) else f.readBytes()
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                if (bmp != null) { small = coverB64(bmp, 320); normal = coverB64(bmp, 720); covers++ }
-            } catch (e: Exception) { }
+            // Primera pasada sin preview: el wdcat se reconstruye
+            // aunque no haya imágenes; las portadas se descargan
+            // en la segunda pasada, ya con el catálogo publicado.
             // Tipo real descifrando el primer bloque del primer trozo.
             if (password.isNotEmpty()) try {
                 val first = curParts.first()
@@ -769,8 +764,17 @@ object Service {
                 }
                 val (t, x) = sniff(plainHead); type = t; ext = x
             } catch (e: Exception) { }
+            val cleanTitle = curTitle.trim()
+                .takeIf { it.isNotEmpty() && it.lowercase() !in
+                    listOf("preview.bin", "preview.jpg", "wdcat.bin") }
+            val title = when {
+                cleanTitle == null -> "Archivo recuperado $recovered.$ext"
+                cleanTitle.substringAfterLast('.', "").length in 2..5 -> cleanTitle
+                ext != "bin" -> "$cleanTitle.$ext"
+                else -> cleanTitle
+            }
             val entry = Entry(id = UUID.randomUUID().toString(),
-                title = "Archivo recuperado $recovered.$ext", type = type,
+                title = title, type = type,
                 size = curPlain, uploadedAt = nowIso(), encrypted = true,
                 chunkMb = Store.getInt(ctx, "chunk_mb", 1).coerceIn(1, 1900),
                 chatId = chatId, streaming = type in listOf("video", "audio"),
@@ -781,7 +785,7 @@ object Service {
                 coverSmall = small, coverNormal = normal)
             cat.entries.add(entry)
             progress("Reconstruyendo wdcat: $recovered archivos cifrados recuperados")
-            curParts = mutableListOf(); curPreview = 0; curPlain = 0
+            curParts = mutableListOf(); curPreview = 0; curPlain = 0; curTitle = ""
         }
         for (m in msgs) {
             if (m.id in known) continue
@@ -792,6 +796,7 @@ object Service {
             when {
                 lower == "preview.bin" || lower == "preview.jpg" -> {
                     flushEncrypted(); pendingPreview = m.id
+                    curTitle = caption(m.content).trim()
                 }
                 isDeadName(name) && !Regex(".*\\.part\\d{3}$").matches(lower) -> {
                     if (password.isEmpty())
@@ -799,6 +804,10 @@ object Service {
                             "sin ella no se puede reconstruir el wdcat.")
                     if (curParts.isEmpty()) curPreview = pendingPreview
                     pendingPreview = 0
+                    // Título del texto del mensaje o del nombre
+                    // del archivo cuando no es el trozo opaco.
+                    if (curTitle.isEmpty()) curTitle = caption(m.content).trim()
+                        .ifEmpty { if (isDeadName(name)) "" else name ?: "" }
                     val remoteSize = if (file.size > 0) file.size else file.expectedSize
                     var format: String? = null; var plainSize = remoteSize
                     try {
@@ -828,8 +837,9 @@ object Service {
         // roto solo se retira tras esa publicación.
         cat.syncCursor = 0; cat.syncScanned = 0; cat.syncComplete = false
         val plainAdded = syncOpen(ctx, chatId, cat, firstCover, progress)
-        // Portadas que falten, descargando la imagen de cada
-        // archivo (preview/miniatura; captura si es razonable).
+        // Segunda pasada: portadas que falten, descargando la
+        // imagen de cada archivo (preview/miniatura; captura si
+        // es razonable), ya con el wdcat reconstruido publicado.
         var moreCovers = 0
         for (e in cat.entries.filter { it.coverSmall == null && it.coverNormal == null }) {
             try { if (fetchPreview(ctx, chatId, e)) moreCovers++ } catch (e: Exception) { }
@@ -837,8 +847,8 @@ object Service {
         if (moreCovers > 0) pushCatalog(ctx, chatId, cat)
         return "wdcat reconstruido: $scanned mensajes listados" +
             (if (reachedEnd) " (canal entero)" else " (tanda de $limit; vuelve a reconstruir/sincronizar para seguir hacia atrás)") +
-            ", $recovered archivos cifrados recuperados, $plainAdded sin cifrar añadidos, " +
-            "${covers + moreCovers} portadas descargadas. El wdcat nuevo quedó al final del canal."
+            ", $recovered archivos completos cifrados recuperados, $plainAdded sin cifrar añadidos, " +
+            "${covers + moreCovers} portadas descargadas en la segunda pasada. El wdcat nuevo quedó al final del canal."
     }
     fun findDead(ctx: Context, chatId: Long, cat: Catalog, progress: (String) -> Unit): List<DeadFile> {
         val refs = cat.entries.flatMap { e -> e.parts.map { it.messageId } + listOf(e.originalMessageId, e.previewMessageId) }.toSet()
@@ -865,7 +875,8 @@ object Service {
         return out
     }
     data class EncryptedCount(val scanned: Int, val limit: Int, val encryptedEntries: Int,
-        val encryptedChunks: Int, val unloadedChunks: Int, val plainFiles: Int, val reachedEnd: Boolean, val totalEntries: Int)
+        val encryptedChunks: Int, val unloadedChunks: Int, val plainFiles: Int, val reachedEnd: Boolean, val totalEntries: Int,
+        val encryptedFiles: Int = 0, val unloadedFiles: Int = 0)
     // «Saber el número de archivos»: escaneo por tandas (como
     // máximo «Número máximo de sincronizados» mensajes, para no
     // arriesgar un baneo) que cuenta los trozos cifrados del canal
@@ -877,23 +888,53 @@ object Service {
         val limit = maxSync(ctx, chatId)
         var from = 0L; var scanned = 0; var chunks = 0; var unloaded = 0; var plain = 0
         var reachedEnd = false
+        val collected = mutableListOf<TdApi.Message>()
         while (scanned < limit) {
             val batch = Td.history(chatId, from, minOf(100, limit - scanned))
             if (batch.isEmpty()) { reachedEnd = true; break }
             for (m in batch) {
                 if (m.id == from) continue
-                scanned++; from = m.id
+                scanned++; from = m.id; collected.add(m)
                 val name = docName(m.content)
                 if (isWdcatName(name, caption(m.content))) continue
                 if (Td.fileOf(m.content) == null) continue
-                if (isDeadName(name)) { chunks++; if (m.id !in refs) unloaded++ }
-                else plain++
+                if (isDeadName(name) && !(name ?: "").lowercase().endsWith(".jpg")) {
+                    if (!Regex(".*\\.part\\d{3}$").matches((name ?: "").lowercase())) {
+                        chunks++; if (m.id !in refs) unloaded++
+                    }
+                } else if ((name ?: "").lowercase() != "preview.jpg") plain++
             }
             progress("Escaneando canal: $scanned mensajes revisados, $chunks trozos cifrados")
             if (batch.size < 100) { reachedEnd = true; break }
         }
+        // Archivos completos cifrados, no trozos sueltos: en orden
+        // de canal, la preview abre archivo y los trozos opacos
+        // siguientes son suyos hasta la próxima preview, un
+        // archivo sin cifrar, el wdcat o un trozo no lleno.
+        var files = 0; var unloadedFiles = 0
+        var inFile = false; var fileLoaded = false; var lastWasFull = false
+        fun closeFile() {
+            if (inFile) { files++; if (!fileLoaded) unloadedFiles++ }
+            inFile = false; fileLoaded = false; lastWasFull = false
+        }
+        for (m in collected.sortedBy { it.id }) {
+            val name = docName(m.content); val lower = (name ?: "").lowercase()
+            when {
+                isWdcatName(name, caption(m.content)) -> closeFile()
+                lower == "preview.bin" || lower == "preview.jpg" -> closeFile()
+                isDeadName(name) && !Regex(".*\\.part\\d{3}$").matches(lower) -> {
+                    if (!inFile || !lastWasFull) { closeFile(); inFile = true }
+                    if (m.id in refs) fileLoaded = true
+                    val f = Td.fileOf(m.content)
+                    val remote = if ((f?.size ?: 0) > 0) f!!.size else f?.expectedSize ?: 0
+                    lastWasFull = remote >= 1024L * 1024
+                }
+                Td.fileOf(m.content) != null -> closeFile()
+            }
+        }
+        closeFile()
         return EncryptedCount(scanned, limit, cat.entries.count { it.encrypted },
-            chunks, unloaded, plain, reachedEnd, cat.entries.size)
+            chunks, unloaded, plain, reachedEnd, cat.entries.size, files, unloadedFiles)
     }
     fun deleteDead(ctx: Context, chatId: Long, cat: Catalog, ids: List<Long>): Int {
         // Nunca nada referenciado por el wdcat ni el propio wdcat:

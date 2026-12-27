@@ -31,6 +31,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -80,7 +81,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.20 — Autor: Ángel
+// mediatel 1.0.21 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -99,15 +100,19 @@ private fun fmtSize(b: Long): String = when { b >= 1_000_000_000 -> "%.1f GB".fo
 private fun typeLabel(t: String) = when (t) { "video" -> "Vídeos"; "image" -> "Imágenes"; "audio" -> "Audios"; "other" -> "Archivos"; "multimedia" -> "Multimedia"; else -> "Todo" }
 private fun typeIcon(t: String) = when (t) { "video" -> "▶"; "image" -> "🖼"; "audio" -> "♪"; else -> "🗎" }
 private fun effectiveType(e: Entry): String {
-    if (e.type in listOf("video", "image", "audio")) return e.type
-    // Sin cifrar, la ficha puede venir como «other» con el título
-    // de la descripción sin extensión: se deduce del MIME y del
-    // nombre real del archivo en el trozo, para que «Reproducir»
-    // reproduzca en vez de reabrir el menú sin hacer nada.
-    val inferred = Service.typeOf(
-        e.parts.firstOrNull()?.remoteName ?: e.title, e.mimeType)
-    return if (inferred != "other") inferred
-        else if (e.streaming) "video" else e.type.ifEmpty { "other" }
+    // Tipo efectivo: una ficha heredada «other» con título
+    // .mp4/.jpg y trozo opaco .bin es vídeo/imagen aunque su
+    // type guardado no lo diga (misma detección que Multimedia).
+    if (isCoverImage(e)) return "image"
+    val t = e.type.trim().lowercase()
+    if (t == "video" || t == "audio") return t
+    val mime = (e.mimeType ?: "").trim().lowercase()
+    if (mime.startsWith("video/")) return "video"
+    if (mime.startsWith("audio/")) return "audio"
+    val exts = entryNames(e).map { nameExt(it) }
+    if (exts.any { it in VIDEO_EXTS }) return "video"
+    if (exts.any { it in AUDIO_EXTS }) return "audio"
+    return if (e.streaming) "video" else "other"
 }
 
 
@@ -324,20 +329,20 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>
 private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack: () -> Unit) {
     val ctx = LocalContext.current; val scope = rememberCoroutineScope()
     var cat by remember(channel.chatId) { mutableStateOf(Catalog()) }
-    var query by remember { mutableStateOf("") }
+    var query by remember(channel.chatId) { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
     var view by remember { mutableStateOf(Store.get(ctx, "view", "Galería")) }
     var sort by remember { mutableStateOf(Store.get(ctx, "sort", "recientes")) }
-    var favOnly by remember { mutableStateOf(false) }
-    var typeFilter by remember { mutableStateOf(channel.typeFilter.ifEmpty { "video" }) }
-    var playlistId by remember { mutableStateOf<String?>(null) }
+    var favOnly by remember(channel.chatId) { mutableStateOf(false) }
+    var typeFilter by remember(channel.chatId) { mutableStateOf(normalizeTypeFilter(channel.typeFilter)) }
+    var playlistId by remember(channel.chatId) { mutableStateOf<String?>(null) }
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var status by remember { mutableStateOf("") }
     var menuFor by remember { mutableStateOf<Entry?>(null) }
-    var playing by remember { mutableStateOf<Entry?>(null) }
-    var openGroup by remember { mutableStateOf<String?>(null) }
-    var viewing by remember { mutableStateOf<Entry?>(null) }
+    var playing by remember(channel.chatId) { mutableStateOf<Entry?>(null) }
+    var openGroup by remember(channel.chatId) { mutableStateOf<String?>(null) }
+    var viewing by remember(channel.chatId) { mutableStateOf<Entry?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var deadList by remember { mutableStateOf<List<Service.DeadFile>?>(null) }
     var firstCover by remember { mutableStateOf(Store.getBool(ctx, "first_cover", false)) }
@@ -574,7 +579,17 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                         if (ok > 0) Service.pushCatalog(ctx, channel.chatId, cat); "Portadas: $ok nuevas, $fail sin imagen" } }
                     item("Listas") { playlistId = if (playlistId == null) cat.playlists.firstOrNull()?.id ?: "" else null }
                     listOf("video", "image", "audio", "other", "multimedia", "todos").forEach { t ->
-                        item((if (typeFilter == t) "✓ " else "") + "Mostrar: " + typeLabel(t)) { typeFilter = t } }
+                        item((if (typeFilter == t) "✓ " else "") + "Mostrar: " + typeLabel(t)) {
+                            typeFilter = t; openGroup = null
+                            // La elección queda guardada como tipo
+                            // del canal: al volver a entrar se
+                            // aplica igual (Multimedia incluido).
+                            channel.typeFilter = t
+                            val all = Store.channels(ctx)
+                            all.find { it.chatId == channel.chatId }
+                                ?.typeFilter = t
+                            Store.saveChannels(ctx, all)
+                        } }
                 }
             }
         }
@@ -679,13 +694,17 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
 }
 
 private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: Boolean,
-                           playlistId: String?, typeFilter: String): List<Entry> {
+                           playlistId: String?, typeFilterIn: String): List<Entry> {
+    val typeFilter = normalizeTypeFilter(typeFilterIn)
     var list = cat.entries.toList()
     var multimediaGallery = false
     if (playlistId != null) { val ids = cat.playlists.find { it.id == playlistId }?.entryIds ?: emptyList()
         val byId = list.associateBy { it.id }
         list = ids.mapNotNull { byId[it] } }
-    else if (typeFilter == "multimedia") {
+    // Multimedia agrupa siempre (también dentro de una lista):
+    // la galería enseña solo portadas, nunca vídeos sueltos que
+    // pertenezcan a una portada.
+    if (typeFilter == "multimedia") {
         multimediaGallery = true
         // Galería solo portadas: una tarjeta por grupo (imagen que
         // abre + archivos siguientes), en orden ascendente del
@@ -708,12 +727,13 @@ private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: B
                     g.members.joinToString(" ") { it.title }).take(2000).trim())
         }
     }
-    else if (typeFilter != "todos") list = list.filter { effectiveType(it) == typeFilter }
+    else if (playlistId == null && typeFilter != "todos")
+        list = list.filter { effectiveType(it) == typeFilter }
     if (favOnly) list = list.filter { it.favorite }
     if (query.isNotBlank()) { val q = query.lowercase()
         list = list.filter { it.title.lowercase().contains(q) || it.userText.lowercase().contains(q) ||
             (it.artist?.lowercase()?.contains(q) == true) || it.tags.any { t -> t.lowercase().contains(q) } } }
-    if (playlistId == null) list = when (sort) {
+    if (playlistId == null || multimediaGallery) list = when (sort) {
         // Claves calculadas una vez por ficha, no en cada
         // comparación: con miles de archivos se notaba.
         "nombre", "título" -> list.map { it.title.lowercase() to it }
@@ -1783,7 +1803,9 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                     placeholder = { Text(ch.title) })
                 Spacer(Modifier.height(8.dp))
                 Text("Tipo de archivos de este canal:", color = Muted)
-                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.padding(top = 6.dp)
+                        .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("video", "image", "audio", "other", "multimedia", "todos").forEach { t ->
                         Pill(typeLabel(t), ch.typeFilter == t) {
                             ch.typeFilter = t; Store.saveChannels(ctx, channels)
@@ -1914,7 +1936,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.20 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.21 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

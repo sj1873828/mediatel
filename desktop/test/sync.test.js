@@ -280,3 +280,135 @@ test('multimedia: desordenado por message_id e imagen other por trozo', () => {
   assert.deepEqual(mezclados[0].content.map(e => e.title),
     ['002_Dos.mp4', 'extra.mp4']);
 });
+
+// --- Multimedia 1.0.20: causa raíz en datos reales ---
+test('multimedia: imagen,vídeo,imagen,vídeo cifrado heredado son 2 portadas', () => {
+  // Fichas reales cifradas/heredadas: la imagen viene «other»,
+  // sin MIME, título con extensión y trozo opaco .bin. Antes
+  // mandaba el trozo y la galería enseñaba las cuatro sueltas.
+  const bin = n => [{ messageId: n, remoteName: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4.bin' }];
+  const groups = service.multimediaGroups([
+    { id: 'v2', title: 'video2.mp4', type: 'other', encrypted: true, originalMessageId: 40, parts: bin(40) },
+    { id: 'i1', title: 'portada.jpg', type: 'other', encrypted: true, originalMessageId: 10, parts: bin(10) },
+    { id: 'v1', title: 'video1.mp4', type: 'other', encrypted: true, originalMessageId: 20, parts: bin(20) },
+    { id: 'i2', title: 'archivo.png', type: 'other', encrypted: true, originalMessageId: 30, parts: bin(30) },
+  ]);
+  assert.equal(groups.length, 2);
+  assert.deepEqual(groups.map(g => g.title), ['portada', 'archivo']);
+  assert.deepEqual(groups.map(g => g.content.map(e => e.title)),
+    [['video1.mp4'], ['video2.mp4']]);
+  assert.deepEqual(groups.map(g => g.action), ['reproducir', 'reproducir']);
+});
+
+test('multimedia: imagen + 5 vídeos, una portada con los cinco', () => {
+  const entries = [{ id: 'i', title: 'serie.jpg', type: 'image', originalMessageId: 1 }];
+  for (let n = 1; n <= 5; n++)
+    entries.push({ id: 'v' + n, title: `cap${n}.mkv`, type: 'video', originalMessageId: 1 + n });
+  const groups = service.multimediaGroups([...entries].reverse());
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].title, 'serie');
+  assert.deepEqual(groups[0].content.map(e => e.title),
+    ['cap1.mkv', 'cap2.mkv', 'cap3.mkv', 'cap4.mkv', 'cap5.mkv']);
+  assert.equal(groups[0].action, 'grupo');
+});
+
+test('multimedia: foto Telegram sin extensión y portada heredada sin señal', () => {
+  const foto = service.multimediaGroups([
+    { id: 'i', title: 'Mi película', type: 'other', mimeType: 'image/jpeg',
+      originalMessageId: 10, parts: [{ messageId: 10, remoteName: null }] },
+    { id: 'v', title: 'pelicula.mp4', type: 'video', originalMessageId: 20 },
+  ]);
+  assert.equal(foto.length, 1);
+  assert.deepEqual(foto[0].content.map(e => e.title), ['pelicula.mp4']);
+  // Sin type, sin MIME y sin extensión: manda groupTitle propio.
+  const heredada = service.multimediaGroups([
+    { id: 'i', title: 'Portada', type: 'other', encrypted: true,
+      groupId: 'g1', groupTitle: 'Portada', originalMessageId: 10,
+      parts: [{ messageId: 10, remoteName: 'aaaa.bin' }] },
+    { id: 'v', title: 'video1.mp4', type: 'video', encrypted: true,
+      groupId: 'g1', groupTitle: 'Portada', originalMessageId: 20 },
+    { id: 'i2', title: 'Otra', type: 'other', encrypted: true,
+      groupId: 'g2', groupTitle: 'Otra', originalMessageId: 30,
+      parts: [{ messageId: 30, remoteName: 'bbbb.bin' }] },
+    { id: 'v2', title: 'video2.mp4', type: 'video', encrypted: true,
+      groupId: 'g2', groupTitle: 'Otra', originalMessageId: 40 },
+  ]);
+  assert.deepEqual(heredada.map(g => g.title), ['Portada', 'Otra']);
+  assert.deepEqual(heredada.map(g => g.content.map(e => e.title)),
+    [['video1.mp4'], ['video2.mp4']]);
+});
+
+test('multimedia: duplicados de caché local y ids mezclados no rompen la secuencia', () => {
+  // Mismo mensaje con dos ids de ficha (caché antigua + wdcat) e
+  // ids de servidor mezclados con ids TDLib.
+  const groups = service.multimediaGroups([
+    { id: 'i1-vieja', title: 'portada.jpg', type: 'other', originalMessageId: 10 },
+    { id: 'v1', title: 'video1.mp4', type: 'video', originalMessageId: 11 * 1048576 },
+    { id: 'i1', title: 'portada.jpg', type: 'image', originalMessageId: 10 * 1048576, coverSmall: 'x' },
+    { id: 'i2', title: 'archivo.png', type: 'image', originalMessageId: 12 },
+    { id: 'v2', title: 'video2.mp4', type: 'video', originalMessageId: 13 * 1048576 },
+  ]);
+  assert.deepEqual(groups.map(g => g.title), ['portada', 'archivo']);
+  assert.deepEqual(groups.map(g => g.content.map(e => e.title)),
+    [['video1.mp4'], ['video2.mp4']]);
+  // Fusión: la ficha local antigua del mismo mensaje no duplica.
+  const merged = service.mergeCatalogs(
+    { revision: 1, entries: [{ id: 'vieja', title: 'portada.jpg', type: 'other', originalMessageId: 10 * 1048576 }] },
+    { revision: 2, entries: [
+      { id: 'i1', title: 'portada.jpg', type: 'image', originalMessageId: 10 * 1048576 },
+      { id: 'v1', title: 'video1.mp4', type: 'video', originalMessageId: 11 * 1048576 }] });
+  assert.equal(merged.entries.length, 2);
+  assert.equal(service.multimediaGroups(merged.entries).length, 1);
+});
+
+test('multimedia: series numeradas que reinician no se entrelazan; sueltos antes de la primera imagen', () => {
+  const groups = service.multimediaGroups([
+    { id: 'a0', title: '000_SerieA.jpg', type: 'image', originalMessageId: 10 },
+    { id: 'a1', title: '001_Uno.mp4', type: 'video', originalMessageId: 20 },
+    { id: 'a2', title: '002_Dos.mp4', type: 'video', originalMessageId: 30 },
+    { id: 'b0', title: '000_SerieB.jpg', type: 'image', originalMessageId: 40 },
+    { id: 'b1', title: '001_Uno.mp4', type: 'video', originalMessageId: 50 },
+  ]);
+  assert.deepEqual(groups.map(g => g.title), ['SerieA', 'SerieB']);
+  assert.deepEqual(groups.map(g => g.content.length), [2, 1]);
+  const sueltos = service.multimediaGroups([
+    { id: 'x', title: 'suelto.mp4', type: 'video', originalMessageId: 5 },
+    { id: 'i', title: 'portada.jpg', type: 'image', originalMessageId: 10 },
+    { id: 'v', title: 'video1.mp4', type: 'video', originalMessageId: 20 },
+  ]);
+  assert.equal(sueltos.length, 2);
+  assert.deepEqual(sueltos[0].content.map(e => e.title), ['suelto.mp4']);
+  assert.deepEqual(sueltos[1].content.map(e => e.title), ['video1.mp4']);
+  assert.equal(service.normalizeTypeFilter('todos'), 'all');
+  assert.equal(service.normalizeTypeFilter(' Multimedia '), 'multimedia');
+});
+
+test('multimedia sin cifrar: foto sin nombre queda imagen al sincronizar', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mediatel-foto-'));
+  store.init(dir, null, null);
+  store.update({ channels: [{ chatId: '-2003', title: 'M', maxSync: 100, typeFilter: 'multimedia' }] });
+  tg.history = async (chatId, offsetId, limit) => [
+    { id: 1, kind: 'photo', name: null, mime: 'image/jpeg', caption: 'Mi película' },
+    { id: 2, name: 'pelicula.mp4', mime: 'video/mp4' },
+    { id: 3, kind: 'photo', name: null, mime: 'image/jpeg', caption: 'Otra' },
+    { id: 4, name: 'otra.mp4', mime: 'video/mp4' },
+  ].filter(m => !offsetId || m.id < offsetId)
+   .sort((a, b) => b.id - a.id).slice(0, limit);
+  tg.docInfo = m => ({ kind: m.kind || 'document', name: m.name,
+    mime: m.mime || null, size: 1000, duration: 60,
+    caption: m.caption || '', fileId: String(m.id) });
+  tg.downloadThumb = async () => null;
+  tg.downloadWhole = async () => Buffer.from('imagen');
+  tg.sendDocument = async () => ({ messageId: 999999, fileId: 'wdcat' });
+  tg.deleteMessages = async () => {};
+  const cat = freshCatalog();
+  const r = await service.syncOpen('-2003', cat, false, null);
+  assert.equal(r.added, 4);
+  assert.deepEqual(cat.entries.filter(e => e.type === 'image').map(e => e.title),
+    ['Mi película', 'Otra']);
+  const groups = service.multimediaGroups(cat.entries);
+  assert.deepEqual(groups.map(g => g.title), ['Mi película', 'Otra']);
+  assert.deepEqual(groups.map(g => g.content.map(e => e.title)),
+    [['pelicula.mp4'], ['otra.mp4']]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

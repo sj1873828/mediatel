@@ -6,6 +6,28 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
+## Versión 1.0.20
+
+- **Multimedia de verdad: solo portadas en la galería**. En
+  «todos» se ve imagen, vídeo, imagen, vídeo; en Multimedia solo
+  las dos imágenes-portada, cada una con su vídeo dentro, y una
+  imagen con cinco vídeos es una portada con los cinco. Causa
+  raíz de que siguiera sin verse así: una imagen cifrada o
+  heredada puede venir como «other», sin MIME y con el trozo
+  opaco «….bin» como nombre remoto, y se miraba solo ese nombre
+  y nunca el título («portada.jpg»), así que no abría grupo.
+  Ahora se miran tipo, MIME y todos los nombres, una portada
+  heredada sin señal se reconoce por su `groupTitle`, el orden
+  es siempre el del canal/message_id (el número inicial ya no
+  entrelaza series que reinician la numeración), las fichas
+  duplicadas del mismo mensaje de la caché local se deduplican
+  al leer sin resincronizar, el tipo de canal se normaliza entre
+  Android («todos») y Linux («all») y la elección de tipo en ⋮
+  queda guardada en el canal. Igual cifrado y sin cifrar, foto
+  de Telegram sin extensión incluida; un archivo dentro se
+  reproduce directo y varios abren el detalle. Android
+  equivalente: 1.0.21.
+
 ## Versión 1.0.19
 
 - **Multimedia, orden del canal de verdad**: la primera imagen

@@ -152,7 +152,7 @@ object Store {
         put(c, "raw_secret_keys", keys.joinToString("\n"))
     fun channels(c: Context): MutableList<Channel> {
         val out = mutableListOf<Channel>(); try { val a = JSONArray(get(c, "channels", "[]"))
-            for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), o.optString("typeFilter", "video").ifEmpty { "video" }, o.optInt("maxSync", 1000).coerceIn(10, 100000))) } } catch (e: Exception) { }
+            for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), normalizeTypeFilter(o.optString("typeFilter", "video")), o.optInt("maxSync", 1000).coerceIn(10, 100000))) } } catch (e: Exception) { }
         return out
     }
     fun saveChannels(c: Context, list: List<Channel>) =

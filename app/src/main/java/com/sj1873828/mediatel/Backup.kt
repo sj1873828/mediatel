@@ -373,7 +373,7 @@ object WdFotosBackup {
                             val list = mutableListOf<Channel>()
                             for (i in 0 until a.length()) {
                                 val o = a.getJSONObject(i)
-                                list.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), o.optString("typeFilter", "video").ifEmpty { "video" }, o.optInt("maxSync", 1000).coerceIn(10, 100000)))
+                                list.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), normalizeTypeFilter(o.optString("typeFilter", "video")), o.optInt("maxSync", 1000).coerceIn(10, 100000)))
                             }
                             if (list.isNotEmpty()) savedChannels = list
                         }
@@ -451,7 +451,7 @@ object WdFotosBackup {
                     .ifEmpty { "hist-${o.optLong("originalMessageId")}" },
                 title = o.optString("name").ifEmpty { o.optString("title") },
                 artist = if (o.isNull("artist")) null else o.optString("artist").ifEmpty { null },
-                type = Service.typeOf(o.optString("name"), if (o.isNull("mimeType")) null else o.optString("mimeType")),
+                type = Service.typeOf(o.optString("name").ifEmpty { o.optString("title") }, if (o.isNull("mimeType")) null else o.optString("mimeType")),
                 durationSec = if (o.isNull("durationSec")) 0 else o.optLong("durationSec"),
                 size = o.optLong("size"),
                 uploadedAt = o.optString("uploadedAt").ifEmpty { o.optString("date") },
@@ -479,6 +479,9 @@ object WdFotosBackup {
             if (parts != null) for (j in 0 until parts.length()) {
                 entry.parts.add(Part.from(parts.getJSONObject(j)))
             }
+            // Imagen heredada «other» con título .jpg y trozo
+            // .bin: queda como imagen para abrir grupo.
+            if (isCoverImage(entry)) entry.type = "image"
             val playlists = o.optJSONArray("playlists")
             if (playlists != null) for (j in 0 until playlists.length()) {
                 entry.playlists.add(playlists.optString(j))
@@ -495,7 +498,11 @@ object WdFotosBackup {
             }
             count++
         }
-        for ((chatId, catalog) in byChat) Store.saveCatalog(context, chatId, catalog)
+        for ((chatId, catalog) in byChat) {
+            val deduped = dedupeEntries(catalog.entries)
+            catalog.entries.clear(); catalog.entries.addAll(deduped)
+            Store.saveCatalog(context, chatId, catalog)
+        }
         return count
     }
 }

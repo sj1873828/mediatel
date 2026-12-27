@@ -183,7 +183,7 @@ async function renderHome() {
 async function openChannel(c) {
   channel = c; screen = 'channel'; favOnly = false; query = ''; listFilter = null;
   selecting = false; selected.clear();
-  typeFilter = c.typeFilter || 'video'; openGroup = null;
+  typeFilter = normalizeTypeFilter(c.typeFilter); openGroup = null;
   header(); status('Leyendo wdcat.bin del canal…');
   try {
     catalog = (await call('loadChannel', c.chatId, false, true)).catalog;
@@ -203,32 +203,177 @@ async function openChannel(c) {
   }
 }
 
-// Multimedia tipo Series/Películas (misma lógica que
-// src/service.js, probada allí): cada imagen abre grupo y es la
-// portada, los archivos siguientes son su contenido hasta la
-// próxima imagen; groupId de wdcat manda y sin él se agrupa por
-// la secuencia. Episodios ordenados por número inicial «NNN_»,
-// título sin ese prefijo ni extensión, secciones según el último
-// reproducido (lastPlayedAt; si no hay, la posición guardada).
-const episodeNumber = t => { const m = String(t || '').match(/^(\d+)_/); return m ? parseInt(m[1], 10) : 0; };
-const cleanEpisodeTitle = t => String(t || '').replace(/^\d+_/, '').replace(/\.[^/.]+$/, '');
-const isCoverImage = e => {
-  if (e.type === 'image') return true;
-  if (e.type === 'video' || e.type === 'audio') return false;
-  const remote = e.parts && e.parts[0] && e.parts[0].remoteName;
-  return /\.(jpg|jpeg|png|gif|webp|bmp|heic|heif)$/i.test(remote || e.title || '') ||
-    String(e.mimeType || '').startsWith('image/');
-};
-// Posición real en el canal: mensaje original; en fichas
-// cifradas sin él, el trozo más antiguo.
-const channelOrderKey = e => {
-  if (e.originalMessageId) return e.originalMessageId;
-  const ids = (e.parts || []).map(x => x.messageId).filter(Boolean);
+// Ids de mensaje a id TDLib (misma regla que src/msgid.js):
+const toTdId = id => { const n = Number(id) || 0;
+  return n === 0 || (n >= 1048576 && n % 1048576 === 0) ? n : n * 1048576; };
+// Modo Multimedia (misma regla en Android y Linux, probada con
+// tests): orden ascendente del canal por message_id (mensaje
+// original o primer trozo, normalizando ids heredados de Linux
+// a id TDLib), cada imagen abre grupo y es su portada, y todos
+// los archivos no-imagen siguientes quedan dentro hasta la
+// próxima imagen. La galería muestra SOLO portadas: imagen,
+// vídeo, imagen, vídeo en «todos» son dos portadas en Multimedia,
+// cada una con su vídeo dentro; imagen + cinco vídeos es una
+// portada con los cinco. Con un solo archivo dentro se reproduce
+// directo y con varios se abre el detalle del grupo. Archivos
+// antes de la primera imagen quedan sueltos o en su grupo sin
+// portada, sin colapsar el resto.
+//
+// Por qué fallaba en real aunque los tests pasaban: las fichas
+// reales no siempre traen type «image». Una imagen cifrada o
+// heredada puede venir como «other», sin MIME y con el trozo
+// opaco «….bin» como remoteName; antes se miraba solo ese nombre
+// y nunca el título («portada.jpg»), así que la imagen no abría
+// grupo y la galería enseñaba imagen, vídeo, imagen, vídeo.
+// Ahora se miran tipo, MIME y TODOS los nombres (título y trozos),
+// y una portada heredada sin ninguna señal se reconoce porque
+// su groupTitle es su propio título y los siguientes comparten
+// su groupId. Además: el número inicial «NNN_» ya no ordena todo
+// el canal (con series que reinician la numeración entrelazaba
+// los grupos; solo ordena dentro del grupo y como último recurso
+// sin message_id), y las fichas duplicadas del mismo mensaje
+// (caché local antigua fusionada con el wdcat) se deduplican por
+// mensaje al leer, sin exigir resincronizar.
+const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif', 'avif', 'tif', 'tiff', 'jfif'];
+const VIDEO_EXTS = ['mp4', 'm4v', 'mkv', 'webm', 'mov', 'avi', 'ts', 'm2ts', 'mts', 'mpg', 'mpeg', 'mpe', 'wmv', 'flv', 'ogv', 'ogm', 'f4v', 'vob', 'asf', 'rm', 'rmvb', 'divx', '3g2', '3gp', 'qt', 'mxf', 'wtv'];
+const AUDIO_EXTS = ['mp3', 'flac', 'ogg', 'opus', 'm4a', 'aac', 'wav', 'oga', 'mka', 'wma', 'aif', 'aiff', 'amr', 'awb', 'm4b'];
+function nameExt(name) {
+  let n = String(name || '').trim().toLowerCase().split(/[?#]/)[0];
+  n = n.replace(/\.part\d+$/, '');
+  const i = n.lastIndexOf('.');
+  return i > 0 ? n.slice(i + 1).replace(/[^a-z0-9]/g, '') : '';
+}
+function entryNames(e) {
+  return [e && e.title, ...(((e && e.parts) || []).map(p => p && p.remoteName))]
+    .filter(Boolean);
+}
+function episodeNumber(title) {
+  const m = String(title || '').match(/^(\d+)_/);
+  return m ? parseInt(m[1], 10) : 0;
+}
+function cleanEpisodeTitle(title) {
+  return String(title || '').replace(/^\d+_/, '').replace(/\.[^/.]+$/, '');
+}
+function isCoverImage(e) {
+  if (!e) return false;
+  const t = String(e.type || '').trim().toLowerCase();
+  if (['image', 'photo', 'imagen', 'picture'].includes(t)) return true;
+  if (t === 'video' || t === 'audio') return false;
+  const mime = String(e.mimeType || '').trim().toLowerCase();
+  if (mime.startsWith('image/')) return true;
+  if (mime.startsWith('video/') || mime.startsWith('audio/')) return false;
+  // Título y trozos: el trozo cifrado es «….bin» y no dice nada;
+  // el título «portada.jpg» sí. Antes mandaba el trozo y la
+  // imagen heredada no abría grupo.
+  return entryNames(e).some(n => IMAGE_EXTS.includes(nameExt(n)));
+}
+// Portada heredada sin señal de imagen (type «other», título sin
+// extensión, trozo .bin): al sincronizar/subir se guardó con
+// groupTitle = su propio título y los archivos de su grupo
+// comparten su groupId. Un vídeo no cumple esto (type, MIME,
+// extensión, duración o streaming lo delatan).
+function isStoredHead(e, groupCounts) {
+  if (!e || !e.groupId || !e.groupTitle) return false;
+  if ((groupCounts.get(e.groupId) || 0) < 2) return false;
+  const t = String(e.type || '').trim().toLowerCase();
+  if (t === 'video' || t === 'audio') return false;
+  const mime = String(e.mimeType || '').trim().toLowerCase();
+  if (mime.startsWith('video/') || mime.startsWith('audio/')) return false;
+  if (e.durationSec > 0 || e.streaming) return false;
+  if (entryNames(e).some(n => VIDEO_EXTS.includes(nameExt(n)) ||
+      AUDIO_EXTS.includes(nameExt(n)))) return false;
+  const own = cleanEpisodeTitle(e.title).trim().toLowerCase();
+  return own !== '' &&
+    own === cleanEpisodeTitle(e.groupTitle).trim().toLowerCase();
+}
+// Posición real en el canal: el mensaje más antiguo de la ficha
+// (original o trozos), normalizado a id TDLib para que fichas
+// heredadas de Linux (id de servidor) no se entrelacen con las
+// de Android/ytdltel (id << 20).
+function channelOrderKey(e) {
+  const ids = [e && e.originalMessageId,
+    ...(((e && e.parts) || []).map(p => p && p.messageId))]
+    .map(id => toTdId(id)).filter(Boolean);
   return ids.length ? Math.min(...ids) : Infinity;
-};
-const fmtSize = b => !b ? '' : b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB'
-  : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : b >= 1e3 ? Math.round(b / 1e3) + ' KB' : b + ' B';
+}
+function entryScore(e) {
+  const t = String((e && e.type) || '').trim().toLowerCase();
+  return (e.coverSmall ? 2 : 0) + (e.coverNormal ? 2 : 0) +
+    (e.groupId ? 1 : 0) +
+    (['image', 'photo', 'video', 'audio'].includes(t) ? 1 : 0);
+}
+function absorbEntry(dst, src) {
+  if (!dst.coverSmall && src.coverSmall) dst.coverSmall = src.coverSmall;
+  if (!dst.coverNormal && src.coverNormal) dst.coverNormal = src.coverNormal;
+  if (src.favorite) dst.favorite = true;
+  if ((src.lastPlayedAt || '') > (dst.lastPlayedAt || '')) {
+    dst.lastPlayedAt = src.lastPlayedAt;
+    dst.positionSec = src.positionSec || 0;
+  } else if (!dst.lastPlayedAt && (src.positionSec || 0) > (dst.positionSec || 0)) {
+    dst.positionSec = src.positionSec;
+  }
+  return dst;
+}
+// Una ficha por mensaje: la caché local antigua y el wdcat
+// pueden traer el mismo archivo con ids de ficha distintos y la
+// galería lo enseñaba dos veces, rompiendo la secuencia
+// imagen/vídeo. Manda la ficha más completa y se le conservan
+// portadas, favorito y posición de la otra.
+function dedupeEntries(entries) {
+  const out = [], byKey = new Map(), byId = new Map();
+  for (const e of entries || []) {
+    if (!e) continue;
+    const key = channelOrderKey(e);
+    let slot = key !== Infinity ? byKey.get(key) : undefined;
+    if (!slot && e.id) slot = byId.get(e.id);
+    if (!slot) {
+      slot = { index: out.length, entry: e };
+      out.push(e);
+      if (key !== Infinity) byKey.set(key, slot);
+      if (e.id) byId.set(e.id, slot);
+      continue;
+    }
+    if (entryScore(e) > entryScore(slot.entry)) {
+      absorbEntry(e, slot.entry);
+      out[slot.index] = e;
+      slot.entry = e;
+    } else {
+      absorbEntry(slot.entry, e);
+    }
+    if (key !== Infinity) byKey.set(key, slot);
+    if (e.id) byId.set(e.id, slot);
+  }
+  return out;
+}
+function seriesOrder(entries) {
+  const list = dedupeEntries(entries);
+  const indexed = list.map((e, i) => [e, i]);
+  if (list.some(e => channelOrderKey(e) !== Infinity)) {
+    // Manda el canal, nunca el número inicial: dos series con
+    // 000_/001_… se entrelazaban si ordenaba el número.
+    return indexed.sort((a, b) => {
+      const ka = channelOrderKey(a[0]), kb = channelOrderKey(b[0]);
+      if (ka !== kb) return ka < kb ? -1 : 1;
+      return String(a[0].uploadedAt || '').localeCompare(
+        String(b[0].uploadedAt || '')) || a[1] - b[1];
+    }).map(x => x[0]);
+  }
+  if (list.length > 1 && list.every(e => e.uploadedAt) &&
+      new Set(list.map(e => e.uploadedAt)).size > 1) {
+    return indexed.sort((a, b) =>
+      String(a[0].uploadedAt).localeCompare(String(b[0].uploadedAt)) ||
+      a[1] - b[1]).map(x => x[0]);
+  }
+  if (list.length > 1 && list.every(e => /^\d+_/.test(e.title || ''))) {
+    return indexed.sort((a, b) =>
+      episodeNumber(a[0].title) - episodeNumber(b[0].title) ||
+      a[1] - b[1]).map(x => x[0]);
+  }
+  return list;
+}
 function sortEpisodes(content) {
+  // Solo manda el número si TODOS lo llevan; mezclados, el orden
+  // del canal (antes un archivo sin número saltaba al principio).
   if (!(content.length > 1 && content.every(e => /^\d+_/.test(e.title || ''))))
     return [...content];
   return [...content].map((e, i) => [e, i])
@@ -236,53 +381,62 @@ function sortEpisodes(content) {
     .map(x => x[0]);
 }
 function multimediaGroups(entries) {
-  let list = [...(entries || [])];
-  if (list.length > 1 && list.every(e => /^\d+_/.test(e.title || ''))) {
-    list = list.map((e, i) => [e, i])
-      .sort((a, b) => episodeNumber(a[0].title) - episodeNumber(b[0].title) || a[1] - b[1])
-      .map(x => x[0]);
-  } else if (list.some(e => channelOrderKey(e) !== Infinity)) {
-    // Secuencia real del canal: las tandas llegan de nuevo a
-    // viejo; manda el message_id, imagen primero.
-    list = list.map((e, i) => [e, i])
-      .sort((a, b) => (channelOrderKey(a[0]) - channelOrderKey(b[0])) ||
-        a[1] - b[1])
-      .map(x => x[0]);
-  }
-  const groups = new Map(); let current = null, currentIsImage = false;
-  const groupFor = (key, head) => {
-    if (!groups.has(key)) groups.set(key, { key, head, members: [] });
+  const list = seriesOrder(entries);
+  const groupCounts = new Map();
+  for (const e of list) if (e.groupId)
+    groupCounts.set(e.groupId, (groupCounts.get(e.groupId) || 0) + 1);
+  const groups = new Map();
+  let current = null, currentIsCover = false;
+  const groupFor = (key, head, headIsCover) => {
+    if (!groups.has(key))
+      groups.set(key, { key, head, headIsCover, members: [] });
     return groups.get(key);
   };
   for (const e of list) {
-    if (isCoverImage(e)) {
-      // Cada imagen abre SU grupo, siempre: en canales sin cifrar
-      // las fichas podían compartir el mismo groupId guardado y
-      // todo colapsaba en la primera portada. Manda la secuencia:
-      // imagen abre, vídeos siguientes dentro hasta la próxima.
-      current = groupFor('portada-' + e.id, e); currentIsImage = true;
+    if (isCoverImage(e) || isStoredHead(e, groupCounts)) {
+      // Cada imagen abre SU grupo, siempre, aunque comparta el
+      // groupId guardado con la anterior (colapso antiguo).
+      current = groupFor('portada-' + e.id, e, true);
+      currentIsCover = true;
       current.members.push(e);
-    } else if (current && currentIsImage) {
+    } else if (current && currentIsCover) {
       current.members.push(e);
     } else if (e.groupId) {
-      current = groupFor(e.groupId, e); currentIsImage = false;
+      // Sin imagen previa (portada consumida al sincronizar en
+      // versiones antiguas): manda el groupId guardado.
+      current = groupFor(e.groupId, e, false);
+      currentIsCover = false;
       current.members.push(e);
     } else if (current) {
       current.members.push(e);
     } else {
-      groupFor('solo-' + e.id, e).members.push(e);
+      // Antes de la primera imagen: suelto, sin perderlo y sin
+      // colapsar lo que venga después.
+      groupFor('solo-' + e.id, e, false).members.push(e);
     }
   }
   return [...groups.values()].map(g => {
-    const head = g.members.find(isCoverImage) || g.members[0];
-    const content = sortEpisodes(g.members.filter(e => !isCoverImage(e)));
-    const rawTitle = isCoverImage(head) ? head.title : (head.groupTitle || g.members[0].groupTitle || head.title);
-    return { groupId: g.key, key: g.key, head,
+    const members = g.members;
+    const head = g.head;
+    const content = sortEpisodes(members.filter(e =>
+      !(e === head && g.headIsCover) && !isCoverImage(e)));
+    const rawTitle = g.headIsCover ? head.title
+      : (head.groupTitle || members[0].groupTitle || head.title);
+    return { groupId: g.key, key: g.key, head, headIsCover: g.headIsCover,
       title: cleanEpisodeTitle(rawTitle) || rawTitle,
-      members: g.members, content,
+      members, content,
       action: content.length > 1 ? 'grupo' : 'reproducir',
       entry: content.length === 1 ? content[0] : head };
   });
+}
+// Tipo de canal normalizado: Android guarda «todos» y Linux
+// «all» para lo mismo; una copia importada del otro lado no
+// debe dejar el canal sin tipo o con un filtro imposible.
+function normalizeTypeFilter(t) {
+  const v = String(t || '').trim().toLowerCase();
+  if (['all', 'todos', 'todo'].includes(v)) return 'all';
+  return ['video', 'image', 'audio', 'other', 'multimedia'].includes(v)
+    ? v : 'video';
 }
 function groupSections(content) {
   const ordered = sortEpisodes(content || []);
@@ -299,6 +453,21 @@ function groupSections(content) {
     pendientesCount: ordered.length - vistos.length,
     focus: continuar[0] || pendientes[0] || vistos[0] || null };
 }
+// Tipo efectivo al pintar/reproducir: una ficha heredada
+// «other» con título .mp4/.jpg y trozo .bin es vídeo/imagen
+// aunque su type guardado no lo diga.
+function effType(e) {
+  if (isCoverImage(e)) return 'image';
+  const t = String((e && e.type) || '').trim().toLowerCase();
+  if (t === 'video' || t === 'audio') return t;
+  const mime = String((e && e.mimeType) || '').trim().toLowerCase();
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('audio/')) return 'audio';
+  const exts = entryNames(e).map(nameExt);
+  if (exts.some(x => VIDEO_EXTS.includes(x))) return 'video';
+  if (exts.some(x => AUDIO_EXTS.includes(x))) return 'audio';
+  return e && e.streaming ? 'video' : 'other';
+}
 function visibleEntries() {
   let list = [...(catalog.entries || [])];
   if (listFilter) {
@@ -306,7 +475,7 @@ function visibleEntries() {
     if (pl) { const byId = new Map(list.map(e => [e.id, e]));
       list = pl.entryIds.map(id => byId.get(id)).filter(Boolean); }
   }
-  const multimediaGallery = typeFilter === 'multimedia' && !openGroup && !listFilter;
+  const multimediaGallery = typeFilter === 'multimedia' && !openGroup;
   if (typeFilter === 'multimedia' && !openGroup) {
     // Galería solo portadas: una tarjeta por grupo. La imagen que
     // abre el grupo es la portada, no contenido: con un solo
@@ -325,7 +494,7 @@ function visibleEntries() {
         _members: g.content.length };
     });
   } else if (typeFilter !== 'all' && typeFilter !== 'multimedia') {
-    list = list.filter(e => typeFilter === 'other' ? e.type === 'other' : e.type === typeFilter);
+    list = list.filter(e => effType(e) === typeFilter);
   }
   if (favOnly) list = list.filter(e => e.favorite);
   if (query) {
@@ -364,7 +533,7 @@ function renderGallery(reset) {
     const row = (e, visto) => {
       const pct = e.durationSec && e.positionSec
         ? Math.min(100, e.positionSec / e.durationSec * 100) : 0;
-      const meta = [{video:'Vídeo',image:'Imagen',audio:'Audio',other:'Archivo'}[e.type] || e.type,
+      const meta = [{video:'Vídeo',image:'Imagen',audio:'Audio',other:'Archivo'}[effType(e)],
         fmtDur(e.durationSec), fmtSize(e.size), e.favorite ? '★' : '', visto ? '✓ Visto' : '']
         .filter(Boolean).join(' · ');
       return `<div class="row episode${visto ? ' visto' : ''}" data-id="${e.id}" tabindex="0">
@@ -410,7 +579,7 @@ function renderGallery(reset) {
   }
   const card = e => {
     const pct = e.durationSec && e.positionSec ? Math.min(100, e.positionSec / e.durationSec * 100) : 0;
-    const badge = e.type === 'audio' ? '♪ Audio' : e.type === 'image' ? '🖼' : fmtDur(e.durationSec);
+    const badge = effType(e) === 'audio' ? '♪ Audio' : effType(e) === 'image' ? '🖼' : fmtDur(e.durationSec);
     const check = selecting ? `<div class="check">${selected.has(e.id) ? '☑' : '☐'}</div>` : '';
     const img = cover(e) ? `<img loading="lazy" decoding="async" src="${cover(e)}" alt="">` : '<img alt="">';
     if (view === 'lista') return `<div class="row" data-id="${e.id}" tabindex="0">${img}
@@ -625,7 +794,7 @@ async function showDiagnostics() {
 }
 async function playEntry(e, queue) {
   playing = e; playQueue = queue || [];
-  if (e.type === 'video' || e.type === 'audio') e.lastPlayedAt = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  if (effType(e) === 'video' || effType(e) === 'audio') e.lastPlayedAt = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
   $('player').classList.remove('hidden');
   $('playerTitle').textContent = e.title;
   const video = $('video'), audio = $('audio'), photo = $('photo');
@@ -634,7 +803,7 @@ async function playEntry(e, queue) {
   try {
     const info = await call('streamUrl', channel.chatId, e);
     lastPlayInfo = info; lastPlayerError = '';
-    const media = e.type === 'audio' ? audio : e.type === 'image' ? photo : video;
+    const media = effType(e) === 'audio' ? audio : effType(e) === 'image' ? photo : video;
     media.classList.remove('hidden');
     if (info.error) { status('No se pudo leer de Telegram: ' + info.error); return; }
     if (info.playable === false && media !== photo) {
@@ -679,7 +848,7 @@ async function playEntry(e, queue) {
       }
     }
     status('');
-  } catch (x) { status('No se pudo reproducir: ' + x.message); if (e.type !== 'image') await openExternalAuto(e, 'No se pudo reproducir dentro: ' + x.message); }
+  } catch (x) { status('No se pudo reproducir: ' + x.message); if (effType(e) !== 'image') await openExternalAuto(e, 'No se pudo reproducir dentro: ' + x.message); }
 }
 
 // Pistas de audio/subtítulos en el reproductor interno de
@@ -772,7 +941,7 @@ $('audioBtn').onclick = () => chooseTrack('audio');
 $('subBtn').onclick = () => chooseTrack('text');
 function nextInQueue() {
   const i = playQueue.findIndex(e => playing && e.id === playing.id);
-  const next = playQueue.slice(i + 1).find(e => e.type === 'video' || e.type === 'audio');
+  const next = playQueue.slice(i + 1).find(e => effType(e) === 'video' || effType(e) === 'audio');
   if (next && (listFilter || openGroup)) playEntry(next, playQueue);
 }
 async function savePosition() {
@@ -840,7 +1009,14 @@ $('menuBtn').onclick = () => {
     { label: `🎞 Tipo: ${typeName}`, fn: async () => {
         const opts = [['video', 'Vídeo'], ['image', 'Imagen'], ['audio', 'Audio'], ['other', 'Archivos'], ['multimedia', 'Multimedia'], ['all', 'Todo']];
         const i = await chooseModal('Filtrar por tipo', opts.map(o => o[1]));
-        if (i !== null) { typeFilter = opts[i][0]; renderGallery(true); } } },
+        if (i !== null) { typeFilter = opts[i][0]; openGroup = null;
+          // La elección queda guardada como tipo del canal: al
+          // volver a entrar se aplica igual (Multimedia incluido).
+          channel.typeFilter = typeFilter;
+          S = await call('saveSettings', { channels: S.channels.map(c =>
+            String(c.chatId) === String(channel.chatId)
+              ? { ...c, typeFilter } : c) });
+          renderGallery(true); } } },
     { label: '☰ Listas', fn: async () => {
         const pls = catalog.playlists || [];
         const i = await chooseModal('Listas', ['Todo el canal', ...pls.map(p => p.name)]);

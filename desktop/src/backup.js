@@ -10,7 +10,7 @@ const path = require('path');
 const AdmZip = require('adm-zip');
 const C = require('./crypto');
 const store = require('./store');
-const { typeOf } = require('./service');
+const { typeOf, isCoverImage, dedupeEntries } = require('./service');
 const { normalizeEntry } = require('./msgid');
 
 // Canales a exportar: null = todos; si viene la lista de ids
@@ -144,7 +144,7 @@ function importBytes(data, password) {
     if (text) {
       const list = JSON.parse(text).map(o => ({
         chatId: String(o.chatId), title: o.title || '', customName: o.customName || '',
-        typeFilter: o.typeFilter || 'video', maxSync: Math.min(100000, Math.max(10, o.maxSync || 1000)), password: '',
+        typeFilter: store.normalizeTypeFilter(o.typeFilter), maxSync: Math.min(100000, Math.max(10, o.maxSync || 1000)), password: '',
       }));
       if (list.length) savedChannels = list;
     }
@@ -195,7 +195,7 @@ function importBytes(data, password) {
       const entry = {
         id: o.key || o.localId || `hist-${o.originalMessageId}`,
         title: o.name || o.title || '', artist: o.artist || null,
-        type: typeOf(o.name || '', o.mimeType), durationSec: o.durationSec || 0,
+        type: typeOf(o.name || o.title || '', o.mimeType), durationSec: o.durationSec || 0,
         size: o.size || 0, uploadedAt: o.uploadedAt || o.date || '', encrypted: !!o.encrypted,
         chunkMb: o.partSizeMb || 1, mimeType: o.mimeType || null, chatId,
         viaClient: o.viaClient !== false, format: o.format || null, streaming: !!o.streaming,
@@ -209,6 +209,9 @@ function importBytes(data, password) {
       if (!byChat.has(String(chatId))) byChat.set(String(chatId), store.loadCatalog(chatId));
       const cat = byChat.get(String(chatId));
       normalizeEntry(entry); // ids TDLib, vengan de Android o de Linux heredado
+      // Imagen heredada «other» con título .jpg y trozo .bin:
+      // queda como imagen para abrir grupo en Multimedia.
+      if (isCoverImage(entry)) entry.type = 'image';
       const ix = (cat.entries || []).findIndex(e => e.id === entry.id);
       if (ix >= 0) {
         if (!entry.coverSmall) entry.coverSmall = cat.entries[ix].coverSmall;
@@ -217,7 +220,10 @@ function importBytes(data, password) {
       } else cat.entries.push(entry);
       entries++;
     }
-    for (const [chatId, cat] of byChat) store.saveCatalog(chatId, cat);
+    for (const [chatId, cat] of byChat) {
+    cat.entries = dedupeEntries(cat.entries || []);
+    store.saveCatalog(chatId, cat);
+  }
   }
   return { channels: s.channels.length, entries, hasTdlibSession: tdlibFiles.length > 0 };
 }

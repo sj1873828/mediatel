@@ -2,37 +2,151 @@ package com.sj1873828.mediatel
 
 // Autor: Ángel
 // Agrupado Multimedia (misma regla en Android y Linux, probada
-// con tests): orden ascendente del canal (número inicial «NNN_»
-// si TODAS las fichas lo llevan; si no, message_id: el mensaje
-// original y, en fichas cifradas sin él, el primer trozo), cada
-// imagen abre colección y es su portada, y todos los archivos
-// no-imagen siguientes quedan dentro hasta la próxima imagen.
-// La galería muestra las portadas en orden descendente y el
-// interior en ascendente; un solo archivo dentro se reproduce
-// directo y varios abren el detalle. Sin imagen previa (portada
-// tragada al sincronizar en versiones antiguas) manda el groupId
-// guardado, como antes.
+// con tests): orden ascendente del canal por message_id (mensaje
+// original o primer trozo, normalizando ids heredados de Linux
+// a id TDLib), cada imagen abre grupo y es su portada, y todos
+// los archivos no-imagen siguientes quedan dentro hasta la
+// próxima imagen. La galería muestra SOLO portadas: imagen,
+// vídeo, imagen, vídeo en «todos» son dos portadas en Multimedia,
+// cada una con su vídeo dentro; imagen + cinco vídeos es una
+// portada con los cinco. Con un solo archivo dentro se reproduce
+// directo y con varios se abre el detalle del grupo. Archivos
+// antes de la primera imagen quedan sueltos o en su grupo sin
+// portada, sin colapsar el resto.
+//
+// Por qué fallaba en real aunque los tests pasaban: las fichas
+// reales no siempre traen type «image». Una imagen cifrada o
+// heredada puede venir como «other», sin MIME y con el trozo
+// opaco «….bin» como remoteName; antes se miraba solo ese nombre
+// y nunca el título («portada.jpg»), así que la imagen no abría
+// grupo y la galería enseñaba imagen, vídeo, imagen, vídeo.
+// Ahora se miran tipo, MIME y TODOS los nombres (título y trozos),
+// y una portada heredada sin ninguna señal se reconoce porque
+// su groupTitle es su propio título y los siguientes comparten
+// su groupId. Además: el número inicial «NNN_» ya no ordena todo
+// el canal (con series que reinician la numeración entrelazaba
+// los grupos; solo ordena dentro del grupo y como último recurso
+// sin message_id), y las fichas duplicadas del mismo mensaje
+// (caché local antigua fusionada con el wdcat) se deduplican por
+// mensaje al leer, sin exigir resincronizar.
+internal val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp",
+    "heic", "heif", "avif", "tif", "tiff", "jfif")
+internal val VIDEO_EXTS = setOf("mp4", "m4v", "mkv", "webm", "mov", "avi",
+    "ts", "m2ts", "mts", "mpg", "mpeg", "mpe", "wmv", "flv", "ogv", "ogm",
+    "f4v", "vob", "asf", "rm", "rmvb", "divx", "3g2", "3gp", "qt", "mxf", "wtv")
+internal val AUDIO_EXTS = setOf("mp3", "flac", "ogg", "opus", "m4a", "aac",
+    "wav", "oga", "mka", "wma", "aif", "aiff", "amr", "awb", "m4b")
+internal fun nameExt(name: String?): String {
+    var n = (name ?: "").trim().lowercase()
+        .substringBefore('?').substringBefore('#')
+    n = n.replace(Regex("\\.part\\d+$"), "")
+    val i = n.lastIndexOf('.')
+    return if (i > 0) n.substring(i + 1).filter { it.isLetterOrDigit() } else ""
+}
+internal fun entryNames(e: Entry): List<String> =
+    (listOf(e.title) + e.parts.mapNotNull { it.remoteName })
+        .filter { it.isNotEmpty() }
 internal fun episodeNumber(title: String): Int =
     Regex("^(\\d+)_").find(title)?.groupValues?.get(1)?.toIntOrNull() ?: 0
 internal fun cleanEpisodeTitle(title: String): String =
     title.replace(Regex("^\\d+_"), "").replace(Regex("\\.[^/.]+$"), "")
 internal fun isCoverImage(e: Entry): Boolean {
-    if (e.type == "image") return true
-    if (e.type in listOf("video", "audio")) return false
-    // Sin cifrar, la ficha puede venir como «other» con el título
-    // sin extensión: se deduce del MIME y del nombre real del
-    // archivo en el trozo, igual que effectiveType.
-    if (e.mimeType?.startsWith("image/") == true) return true
-    val name = e.parts.firstOrNull()?.remoteName ?: e.title
-    return name.substringAfterLast('.', "").lowercase() in
-        setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
+    val t = e.type.trim().lowercase()
+    if (t in setOf("image", "photo", "imagen", "picture")) return true
+    if (t == "video" || t == "audio") return false
+    val mime = (e.mimeType ?: "").trim().lowercase()
+    if (mime.startsWith("image/")) return true
+    if (mime.startsWith("video/") || mime.startsWith("audio/")) return false
+    // Título y trozos: el trozo cifrado es «….bin» y no dice
+    // nada; el título «portada.jpg» sí. Antes mandaba el trozo y
+    // la imagen heredada no abría grupo.
+    return entryNames(e).any { nameExt(it) in IMAGE_EXTS }
 }
-// Posición real en el canal: mensaje original; en fichas
-// cifradas de wdcat que no lo traen, el trozo más antiguo.
+// Portada heredada sin señal de imagen (type «other», título sin
+// extensión, trozo .bin): al sincronizar/subir se guardó con
+// groupTitle = su propio título y los archivos de su grupo
+// comparten su groupId. Un vídeo no cumple esto (type, MIME,
+// extensión, duración o streaming lo delatan).
+internal fun isStoredHead(e: Entry, groupCounts: Map<String, Int>): Boolean {
+    val gid = e.groupId ?: return false
+    val gtitle = e.groupTitle ?: return false
+    if ((groupCounts[gid] ?: 0) < 2) return false
+    val t = e.type.trim().lowercase()
+    if (t == "video" || t == "audio") return false
+    val mime = (e.mimeType ?: "").trim().lowercase()
+    if (mime.startsWith("video/") || mime.startsWith("audio/")) return false
+    if (e.durationSec > 0 || e.streaming) return false
+    if (entryNames(e).any { nameExt(it) in VIDEO_EXTS || nameExt(it) in AUDIO_EXTS })
+        return false
+    val own = cleanEpisodeTitle(e.title).trim().lowercase()
+    return own.isNotEmpty() &&
+        own == cleanEpisodeTitle(gtitle).trim().lowercase()
+}
+// Posición real en el canal: el mensaje más antiguo de la ficha
+// (original o trozos), normalizado a id TDLib para que fichas
+// heredadas de Linux (id de servidor) no se entrelacen con las
+// de Android/ytdltel (id << 20).
 internal fun channelOrderKey(e: Entry): Long {
-    if (e.originalMessageId != 0L) return e.originalMessageId
-    return e.parts.map { it.messageId }.filter { it != 0L }
-        .minOrNull() ?: Long.MAX_VALUE
+    val ids = (listOf(e.originalMessageId) + e.parts.map { it.messageId })
+        .map { MsgId.td(it) }.filter { it != 0L }
+    return ids.minOrNull() ?: Long.MAX_VALUE
+}
+private fun entryScore(e: Entry): Int =
+    (if (e.coverSmall != null) 2 else 0) +
+    (if (e.coverNormal != null) 2 else 0) +
+    (if (e.groupId != null) 1 else 0) +
+    (if (e.type.trim().lowercase() in
+        setOf("image", "photo", "video", "audio")) 1 else 0)
+internal fun absorbEntry(dst: Entry, src: Entry): Entry {
+    if (dst.coverSmall == null) dst.coverSmall = src.coverSmall
+    if (dst.coverNormal == null) dst.coverNormal = src.coverNormal
+    if (src.favorite) dst.favorite = true
+    if (src.lastPlayedAt > dst.lastPlayedAt) {
+        dst.lastPlayedAt = src.lastPlayedAt; dst.positionSec = src.positionSec
+    } else if (dst.lastPlayedAt.isEmpty() && src.positionSec > dst.positionSec)
+        dst.positionSec = src.positionSec
+    return dst
+}
+// Una ficha por mensaje: la caché local antigua y el wdcat
+// pueden traer el mismo archivo con ids de ficha distintos y la
+// galería lo enseñaba dos veces, rompiendo la secuencia
+// imagen/vídeo. Manda la ficha más completa y se le conservan
+// portadas, favorito y posición de la otra.
+internal fun dedupeEntries(entries: List<Entry>): List<Entry> {
+    val out = mutableListOf<Entry>()
+    val byKey = HashMap<Long, Int>(); val byId = HashMap<String, Int>()
+    for (e in entries) {
+        val key = channelOrderKey(e)
+        var index = if (key != Long.MAX_VALUE) byKey[key] else null
+        if (index == null && e.id.isNotEmpty()) index = byId[e.id]
+        if (index == null) {
+            index = out.size; out.add(e)
+        } else if (entryScore(e) > entryScore(out[index])) {
+            absorbEntry(e, out[index]); out[index] = e
+        } else absorbEntry(out[index], e)
+        if (key != Long.MAX_VALUE) byKey[key] = index
+        if (e.id.isNotEmpty()) byId[e.id] = index
+    }
+    return out
+}
+internal fun seriesOrder(entries: List<Entry>): List<Entry> {
+    val list = dedupeEntries(entries)
+    val indexed = list.withIndex().toList()
+    if (list.any { channelOrderKey(it) != Long.MAX_VALUE }) {
+        // Manda el canal, nunca el número inicial: dos series con
+        // 000_/001_… se entrelazaban si ordenaba el número.
+        return indexed.sortedWith(compareBy(
+            { channelOrderKey(it.value) }, { it.value.uploadedAt },
+            { it.index })).map { it.value }
+    }
+    if (list.size > 1 && list.all { it.uploadedAt.isNotEmpty() } &&
+        list.map { it.uploadedAt }.toSet().size > 1)
+        return indexed.sortedWith(compareBy(
+            { it.value.uploadedAt }, { it.index })).map { it.value }
+    if (list.size > 1 && list.all { Regex("^\\d+_").containsMatchIn(it.title) })
+        return indexed.sortedWith(compareBy(
+            { episodeNumber(it.value.title) }, { it.index })).map { it.value }
+    return list
 }
 internal fun sortEpisodes(content: List<Entry>): List<Entry> =
     // Solo manda el número si TODOS lo llevan; mezclados, el
@@ -44,40 +158,65 @@ internal fun sortEpisodes(content: List<Entry>): List<Entry> =
             .map { it.value }
     else content
 internal data class MultimediaGroup(val key: String, val head: Entry, val title: String,
-                                    val members: List<Entry>, val content: List<Entry>)
+                                    val members: List<Entry>, val content: List<Entry>,
+                                    val headIsCover: Boolean = false)
 internal fun multimediaGroups(entries: List<Entry>): List<MultimediaGroup> {
-    var list = entries
-    if (list.size > 1 && list.all { Regex("^\\d+_").containsMatchIn(it.title) })
-        list = list.withIndex()
-            .sortedWith(compareBy({ episodeNumber(it.value.title) }, { it.index }))
-            .map { it.value }
-    else if (list.any { channelOrderKey(it) != Long.MAX_VALUE })
-        list = list.withIndex().sortedWith(compareBy(
-            { channelOrderKey(it.value) }, { it.index })).map { it.value }
+    val list = seriesOrder(entries)
+    val groupCounts = HashMap<String, Int>()
+    for (e in list) e.groupId?.let { groupCounts[it] = (groupCounts[it] ?: 0) + 1 }
     val groups = LinkedHashMap<String, MutableList<Entry>>()
-    var current: String? = null; var currentIsImage = false
+    val heads = HashMap<String, Entry>(); val headCover = HashMap<String, Boolean>()
+    var current: String? = null; var currentIsCover = false
+    fun groupFor(key: String, head: Entry, isCover: Boolean): String {
+        if (key !in groups) {
+            groups[key] = mutableListOf(); heads[key] = head; headCover[key] = isCover
+        }
+        return key
+    }
     for (e in list) {
         when {
-            // Cada imagen abre SU grupo, siempre: en canales sin
-            // cifrar las fichas podían compartir el mismo groupId
-            // guardado y todo colapsaba en la primera portada.
-            isCoverImage(e) -> { current = "portada-" + e.id; currentIsImage = true
-                groups.getOrPut(current!!) { mutableListOf() }.add(e) }
-            current != null && currentIsImage ->
-                groups.getOrPut(current!!) { mutableListOf() }.add(e)
-            e.groupId != null -> { current = e.groupId; currentIsImage = false
-                groups.getOrPut(current!!) { mutableListOf() }.add(e) }
-            current != null -> groups.getOrPut(current!!) { mutableListOf() }.add(e)
-            else -> groups.getOrPut("solo-" + e.id) { mutableListOf() }.add(e)
+            // Cada imagen abre SU grupo, siempre, aunque comparta
+            // el groupId guardado con la anterior (colapso antiguo).
+            isCoverImage(e) || isStoredHead(e, groupCounts) -> {
+                current = groupFor("portada-" + e.id, e, true)
+                currentIsCover = true
+                groups[current!!]!!.add(e) }
+            current != null && currentIsCover ->
+                groups[current!!]!!.add(e)
+            e.groupId != null -> {
+                // Sin imagen previa (portada consumida al
+                // sincronizar en versiones antiguas): manda el
+                // groupId guardado.
+                current = groupFor(e.groupId!!, e, false)
+                currentIsCover = false
+                groups[current!!]!!.add(e) }
+            current != null -> groups[current!!]!!.add(e)
+            // Antes de la primera imagen: suelto, sin perderlo y
+            // sin colapsar lo que venga después.
+            else -> groups[groupFor("solo-" + e.id, e, false)]!!.add(e)
         }
     }
     return groups.map { (key, members) ->
-        val head = members.firstOrNull { isCoverImage(it) } ?: members.first()
-        val rawTitle = if (isCoverImage(head)) head.title
+        val head = heads[key] ?: members.first()
+        val isCover = headCover[key] ?: false
+        val rawTitle = if (isCover) head.title
             else head.groupTitle ?: members.first().groupTitle ?: head.title
-        MultimediaGroup(key, head, cleanEpisodeTitle(rawTitle).ifEmpty { rawTitle },
-            members, sortEpisodes(members.filter { !isCoverImage(it) }))
+        MultimediaGroup(key, head,
+            cleanEpisodeTitle(rawTitle).ifEmpty { rawTitle },
+            members,
+            sortEpisodes(members.filter {
+                !(it === head && isCover) && !isCoverImage(it) }),
+            isCover)
     }
+}
+// Tipo de canal normalizado: Linux guarda «all» y Android
+// «todos» para lo mismo; una copia importada del otro lado no
+// debe dejar el canal sin tipo o con un filtro imposible.
+internal fun normalizeTypeFilter(t: String?): String {
+    val v = (t ?: "").trim().lowercase()
+    if (v in setOf("all", "todos", "todo")) return "todos"
+    return if (v in setOf("video", "image", "audio", "other", "multimedia"))
+        v else "video"
 }
 internal data class GroupSections(val ordered: List<Entry>, val continuar: List<Entry>,
     val pendientes: List<Entry>, val vistos: List<Entry>) {

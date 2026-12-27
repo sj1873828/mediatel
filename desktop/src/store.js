@@ -13,6 +13,15 @@ const defaults = () => ({
   view: 'caratula', sort: 'recent', deviceType: 'movil', firstImageCover: false, deviceId: crypto.randomUUID(),
   rawPrefs: {}, rawSecure: {},
 });
+// Tipo de canal normalizado (Android guarda «todos», Linux
+// «all»): sin esto una copia importada dejaba el canal con un
+// filtro imposible y Multimedia no se aplicaba al abrirlo.
+function normalizeTypeFilter(t) {
+  const v = String(t || '').trim().toLowerCase();
+  if (['all', 'todos', 'todo'].includes(v)) return 'all';
+  return ['video', 'image', 'audio', 'other', 'multimedia'].includes(v)
+    ? v : 'video';
+}
 let settings = defaults();
 let secretUnreadable = false;
 let rawProtected = {}; // sec_* originales ilegibles: nunca se pisan al guardar
@@ -47,7 +56,9 @@ function init(userDataDir, electronSafeStorage, legacyDirs) {
       settings = Object.assign(defaults(), raw);
       rawProtected = {};
       for (const k of SECRET_KEYS) { rawProtected[k] = raw['sec_' + k] || ''; settings[k] = unprotect(rawProtected[k]); }
-      settings.channels = (raw.channels || []).map(c => ({ ...c, password: unprotect(c.sec_password || ''), accessHash: unprotect(c.sec_access || ''),
+      settings.channels = (raw.channels || []).map(c => ({ ...c,
+        typeFilter: normalizeTypeFilter(c.typeFilter),
+        password: unprotect(c.sec_password || ''), accessHash: unprotect(c.sec_access || ''),
         _rawPassword: c.sec_password || '', _rawAccess: c.sec_access || '' }));
       settings.rawSecure = {}; rawProtected.rawSecure = {};
       for (const [k, v] of Object.entries(raw.rawSecure || {})) { rawProtected.rawSecure[k] = v; settings.rawSecure[k] = unprotect(v); }
@@ -112,7 +123,7 @@ function update(patch) {
       let accessHash = c.accessHash || (old && old.accessHash) || '';
       if (accessEnabled === false) accessHash = '';
       else if (accessPassword) accessHash = hashAccess(accessPassword);
-      return { ...rest, accessHash, _rawPassword: c.password ? '' : (old && old._rawPassword) || '', _rawAccess: accessPassword || accessEnabled === false ? '' : (old && old._rawAccess) || '' };
+      return { ...rest, typeFilter: normalizeTypeFilter(rest.typeFilter), accessHash, _rawPassword: c.password ? '' : (old && old._rawPassword) || '', _rawAccess: accessPassword || accessEnabled === false ? '' : (old && old._rawAccess) || '' };
     }) };
   }
   Object.assign(settings, patch); save(); return settings;
@@ -128,4 +139,4 @@ function loadCatalog(chatId) {
 }
 function saveCatalog(chatId, cat) { fs.writeFileSync(catalogFile(chatId), JSON.stringify(normalizeCatalog(cat))); }
 function tdlibPreservedDir() { return path.join(dir, 'tdlib-preserved'); }
-module.exports = { init, get, secretUnreadable: () => secretUnreadable, update, save, effectivePassword, checkAccess, hashAccess, loadCatalog, saveCatalog, tdlibPreservedDir, dataDir: () => dir };
+module.exports = { init, get, normalizeTypeFilter, secretUnreadable: () => secretUnreadable, update, save, effectivePassword, checkAccess, hashAccess, loadCatalog, saveCatalog, tdlibPreservedDir, dataDir: () => dir };

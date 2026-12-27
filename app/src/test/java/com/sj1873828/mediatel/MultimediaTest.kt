@@ -8,9 +8,10 @@ class MultimediaTest {
     private fun e(id: String, title: String, type: String, msg: Long = 0,
                   groupId: String? = null, groupTitle: String? = null,
                   encrypted: Boolean = false, partMsg: Long = 0,
-                  remoteName: String? = null) = Entry(
+                  remoteName: String? = null, mime: String? = null) = Entry(
         id = id, title = title, type = type, originalMessageId = msg,
         groupId = groupId, groupTitle = groupTitle, encrypted = encrypted,
+        mimeType = mime,
         parts = if (partMsg != 0L) mutableListOf(
             Part(partMsg, null, null, remoteName, 1, 1, null)) else mutableListOf())
 
@@ -83,5 +84,93 @@ class MultimediaTest {
             e("3", "vide1.mkv", "video", groupId = "g2", groupTitle = "archivo")))
         assertEquals(listOf("portada", "archivo"), groups.map { it.title })
         assertEquals(2, groups[0].content.size)
+    }
+
+    @Test fun ejemploDeAngelCifradoHeredado() {
+        // Fichas reales cifradas/heredadas: imagen «other», sin
+        // MIME, título con extensión y trozo opaco .bin. Antes
+        // mandaba el trozo y se veían las cuatro sueltas.
+        val bin = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4.bin"
+        val groups = multimediaGroups(listOf(
+            e("v2", "video2.mp4", "other", 40, encrypted = true,
+                partMsg = 40, remoteName = bin),
+            e("i1", "portada.jpg", "other", 10, encrypted = true,
+                partMsg = 10, remoteName = bin),
+            e("v1", "video1.mp4", "other", 20, encrypted = true,
+                partMsg = 20, remoteName = bin),
+            e("i2", "archivo.png", "other", 30, encrypted = true,
+                partMsg = 30, remoteName = bin)))
+        assertEquals(listOf("portada", "archivo"), groups.map { it.title })
+        assertEquals(listOf(listOf("video1.mp4"), listOf("video2.mp4")),
+            groups.map { g -> g.content.map { it.title } })
+    }
+
+    @Test fun imagenConCincoVideos() {
+        val entries = mutableListOf(e("i", "serie.jpg", "image", 1))
+        for (n in 1..5) entries.add(
+            e("v$n", "cap$n.mkv", "video", 1L + n))
+        val groups = multimediaGroups(entries.reversed())
+        assertEquals(1, groups.size)
+        assertEquals("serie", groups[0].title)
+        assertEquals((1..5).map { "cap$it.mkv" },
+            groups[0].content.map { it.title })
+    }
+
+    @Test fun fotoSinExtensionYPortadaHeredadaSinSenal() {
+        val foto = multimediaGroups(listOf(
+            e("i", "Mi película", "other", 10, partMsg = 10,
+                mime = "image/jpeg"),
+            e("v", "pelicula.mp4", "video", 20)))
+        assertEquals(1, foto.size)
+        assertEquals(listOf("pelicula.mp4"),
+            foto[0].content.map { it.title })
+        val heredada = multimediaGroups(listOf(
+            e("i", "Portada", "other", 10, groupId = "g1",
+                groupTitle = "Portada", encrypted = true,
+                partMsg = 10, remoteName = "aaaa.bin"),
+            e("v", "video1.mp4", "video", 20, groupId = "g1",
+                groupTitle = "Portada", encrypted = true),
+            e("i2", "Otra", "other", 30, groupId = "g2",
+                groupTitle = "Otra", encrypted = true,
+                partMsg = 30, remoteName = "bbbb.bin"),
+            e("v2", "video2.mp4", "video", 40, groupId = "g2",
+                groupTitle = "Otra", encrypted = true)))
+        assertEquals(listOf("Portada", "Otra"), heredada.map { it.title })
+        assertEquals(listOf(listOf("video1.mp4"), listOf("video2.mp4")),
+            heredada.map { g -> g.content.map { it.title } })
+    }
+
+    @Test fun duplicadosEIdsMezclados() {
+        val groups = multimediaGroups(listOf(
+            e("i1-vieja", "portada.jpg", "other", 10),
+            e("v1", "video1.mp4", "video", 11L * 1048576),
+            e("i1", "portada.jpg", "image", 10L * 1048576),
+            e("i2", "archivo.png", "image", 12),
+            e("v2", "video2.mp4", "video", 13L * 1048576)))
+        assertEquals(listOf("portada", "archivo"), groups.map { it.title })
+        assertEquals(listOf(listOf("video1.mp4"), listOf("video2.mp4")),
+            groups.map { g -> g.content.map { it.title } })
+    }
+
+    @Test fun seriesNumeradasQueReinicianYSueltos() {
+        val groups = multimediaGroups(listOf(
+            e("a0", "000_SerieA.jpg", "image", 10),
+            e("a1", "001_Uno.mp4", "video", 20),
+            e("a2", "002_Dos.mp4", "video", 30),
+            e("b0", "000_SerieB.jpg", "image", 40),
+            e("b1", "001_Uno.mp4", "video", 50)))
+        assertEquals(listOf("SerieA", "SerieB"), groups.map { it.title })
+        assertEquals(listOf(2, 1), groups.map { it.content.size })
+        val sueltos = multimediaGroups(listOf(
+            e("x", "suelto.mp4", "video", 5),
+            e("i", "portada.jpg", "image", 10),
+            e("v", "video1.mp4", "video", 20)))
+        assertEquals(2, sueltos.size)
+        assertEquals(listOf("suelto.mp4"),
+            sueltos[0].content.map { it.title })
+        assertEquals(listOf("video1.mp4"),
+            sueltos[1].content.map { it.title })
+        assertEquals("todos", normalizeTypeFilter("all"))
+        assertEquals("multimedia", normalizeTypeFilter(" Multimedia "))
     }
 }

@@ -120,26 +120,22 @@ object Service {
     // Fusión wdcat: manda el remoto; se conservan fichas solo
     // locales, portadas, favoritos y posición de ambos lados.
     fun mergeCatalogs(local: Catalog, remote: Catalog): Catalog {
-        val byId = LinkedHashMap<String, Entry>()
-        for (e in local.entries) byId[e.id] = e
+        // Manda el remoto; lo solo local se conserva, pero una
+        // ficha local antigua del mismo mensaje con otro id de
+        // ficha no se duplica (eso rompía la secuencia
+        // imagen/vídeo en Multimedia).
+        val localById = local.entries.associateBy { it.id }
+        val merged = mutableListOf<Entry>()
         for (e in remote.entries) {
-            val old = byId[e.id]
-            if (old != null) {
-                if (e.coverSmall == null) e.coverSmall = old.coverSmall
-                if (e.coverNormal == null) e.coverNormal = old.coverNormal
-                // Último reproducido: manda el lado más reciente y
-                // su posición; sin ese dato, la posición mayor.
-                if (old.lastPlayedAt > e.lastPlayedAt) {
-                    e.lastPlayedAt = old.lastPlayedAt; e.positionSec = old.positionSec
-                } else if (e.lastPlayedAt.isEmpty() && old.positionSec > e.positionSec)
-                    e.positionSec = old.positionSec
-                if (old.favorite) e.favorite = true
-            }
-            byId[e.id] = e
+            localById[e.id]?.let { absorbEntry(e, it) }
+            merged.add(e)
         }
+        val remoteIds = remote.entries.map { it.id }.toSet()
+        for (e in local.entries) if (e.id !in remoteIds) merged.add(e)
         val src = if (remote.revision >= local.revision) remote else local
         return Catalog(maxOf(remote.revision, local.revision),
-            maxOf(remote.updatedAt, local.updatedAt), byId.values.toMutableList(),
+            maxOf(remote.updatedAt, local.updatedAt),
+            dedupeEntries(merged).toMutableList(),
             if (remote.playlists.isNotEmpty()) remote.playlists else local.playlists,
             src.syncCursor, src.syncScanned, src.syncComplete,
             src.syncGroupId, src.syncGroupTitle, src.syncGroupSmall, src.syncGroupNormal)
@@ -320,17 +316,21 @@ object Service {
         // portada; los archivos siguientes (vídeo, audio, ebook o
         // cualquiera, cifrados o no) entran en ese grupo con esa
         // portada, hasta que otra imagen abra el siguiente grupo.
-        val channelType = Store.channels(ctx).find { it.chatId == chatId }?.typeFilter
+        val channelType = normalizeTypeFilter(
+            Store.channels(ctx).find { it.chatId == chatId }?.typeFilter)
         if (channelType == "multimedia") {
             if (type == "image") {
                 entry.groupId = UUID.randomUUID().toString()
                 entry.groupTitle = displayName.substringBeforeLast('.')
             } else {
-                val last = cat.entries.lastOrNull { it.groupId != null }
-                if (last != null) {
-                    entry.groupId = last.groupId; entry.groupTitle = last.groupTitle
-                    if (last.coverSmall != null) entry.coverSmall = last.coverSmall
-                    if (last.coverNormal != null) entry.coverNormal = last.coverNormal
+                // Último grupo por orden de canal, no el último
+                // del catálogo (que puede venir de nuevo a viejo).
+                val last = multimediaGroups(cat.entries).lastOrNull()
+                if (last != null && last.headIsCover) {
+                    entry.groupId = last.head.groupId ?: last.key
+                    entry.groupTitle = last.title
+                    if (last.head.coverSmall != null) entry.coverSmall = last.head.coverSmall
+                    if (last.head.coverNormal != null) entry.coverNormal = last.head.coverNormal
                 } else {
                     entry.groupId = UUID.randomUUID().toString()
                     entry.groupTitle = displayName.substringBeforeLast('.')
@@ -380,21 +380,12 @@ object Service {
         }
     }
     fun downloadGroup(ctx: Context, chatId: Long, cat: Catalog, groupId: String, progress: (String) -> Unit): File {
-        var members = cat.entries.filter { it.groupId == groupId }
-        if (members.isEmpty()) {
-            // Grupo derivado de la secuencia (sin groupId en wdcat):
-            // la clave es «portada-<id de la imagen>» y el grupo son
-            // los archivos siguientes hasta la próxima imagen.
-            val headId = groupId.removePrefix("portada-")
-            val start = cat.entries.indexOfFirst { it.id == headId }
-            if (start >= 0) {
-                members = mutableListOf(cat.entries[start])
-                for (e in cat.entries.drop(start + 1)) {
-                    if (typeOf(e.title, e.mimeType) == "image" || e.type == "image") break
-                    members.add(e)
-                }
-            }
-        }
+        // Misma regla que la galería Multimedia (orden de canal,
+        // imagen abre grupo), también para grupos derivados de la
+        // secuencia sin groupId guardado.
+        var members = multimediaGroups(cat.entries)
+            .firstOrNull { it.key == groupId }?.members ?: emptyList()
+        if (members.isEmpty()) members = cat.entries.filter { it.groupId == groupId }
         require(members.isNotEmpty()) { "Grupo vacío" }
         val name = (members.first().groupTitle
             ?: members.first().title.substringBeforeLast('.')).replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifEmpty { "grupo" }
@@ -427,7 +418,8 @@ object Service {
     // tanda posterior a sus vídeos.
     fun syncOpen(ctx: Context, chatId: Long, cat: Catalog, firstImageCoverIn: Boolean, progress: (String) -> Unit): Int {
         val firstImageCover = firstImageCoverIn ||
-            Store.channels(ctx).find { it.chatId == chatId }?.typeFilter == "multimedia"
+            normalizeTypeFilter(Store.channels(ctx)
+                .find { it.chatId == chatId }?.typeFilter) == "multimedia"
         val limit = maxSync(ctx, chatId)
         val known = HashSet<Long>()
         val knownByMsg = HashMap<Long, Entry>()
@@ -488,7 +480,11 @@ object Service {
         for (m in msgs) {
             if (m.id in known) {
                 val ke = knownByMsg[m.id]
-                if (firstImageCover && ke?.groupId != null) {
+                if (firstImageCover && ke != null && isCoverImage(ke)) {
+                    groupId = ke.groupId ?: ("g-" + ke.id)
+                    groupTitle = ke.groupTitle ?: cleanEpisodeTitle(ke.title)
+                    groupSmall = ke.coverSmall; groupNormal = ke.coverNormal
+                } else if (firstImageCover && ke?.groupId != null) {
                     groupId = ke.groupId; groupTitle = ke.groupTitle
                     groupSmall = ke.coverSmall; groupNormal = ke.coverNormal
                 }
@@ -497,7 +493,14 @@ object Service {
             val name = docName(m.content); if (name == "wdcat.bin") continue
             val file = Td.fileOf(m.content) ?: continue
             val cap = caption(m.content).trim()
-            val isImage = m.content is TdApi.MessagePhoto || typeOf(name ?: "", null) == "image"
+            val contentMime = when (val c = m.content) {
+                is TdApi.MessageVideo -> c.video?.mimeType
+                is TdApi.MessageDocument -> c.document?.mimeType
+                is TdApi.MessageAudio -> c.audio?.mimeType
+                is TdApi.MessagePhoto -> "image/jpeg"
+                else -> null }
+            val isImage = m.content is TdApi.MessagePhoto ||
+                typeOf(name ?: "", contentMime) == "image"
             // Trozos cifrados huérfanos no se indexan: son archivos
             // muertos (se buscan desde ⋮), no fichas sin sentido.
             if (isDeadName(name)) continue
@@ -506,17 +509,12 @@ object Service {
             // solo por la extensión: un vídeo sin nombre de archivo
             // o con descripción sin extensión no debe quedar como
             // «other» y luego no reproducir desde el menú.
-            val mime = when (val c = m.content) {
-                is TdApi.MessageVideo -> c.video?.mimeType
-                is TdApi.MessageDocument -> c.document?.mimeType
-                is TdApi.MessageAudio -> c.audio?.mimeType
-                is TdApi.MessagePhoto -> "image/jpeg"
-                else -> null }
+            val mime = contentMime ?: if (isImage) "image/jpeg" else null
             val type = when (m.content) {
                 is TdApi.MessageVideo, is TdApi.MessageAnimation -> "video"
                 is TdApi.MessageAudio -> "audio"
                 is TdApi.MessagePhoto -> "image"
-                else -> typeOf(name ?: title, mime) }
+                else -> if (isImage) "image" else typeOf(name ?: title, mime) }
             var small: String? = null; var normal: String? = null
             if (isImage) {
                 // La portada se descarga entera (es una imagen) para
@@ -555,15 +553,13 @@ object Service {
         // por secuencia (imagen abre grupo, resto dentro), igual
         // para cifrados sin grupo y sin cifrar; los cifrados que ya
         // traen grupo de la subida se respetan.
-        cat.entries.sortWith(compareBy { e ->
-            val k = if (e.originalMessageId != 0L) e.originalMessageId
-                else e.parts.firstOrNull()?.messageId ?: 0L
-            if (k == 0L) Long.MAX_VALUE else k })
+        val ordered = seriesOrder(cat.entries)
+        cat.entries.clear(); cat.entries.addAll(ordered)
         if (firstImageCover) {
             var curId: String? = null; var curTitle: String? = null
             var curSmall: String? = null; var curNormal: String? = null
             for (e in cat.entries) {
-                val isImg = e.type == "image"
+                val isImg = isCoverImage(e)
                 if (isImg && (!e.encrypted || e.groupId == null)) {
                     curId = "g-" + e.id; curTitle = e.title.substringBeforeLast('.')
                     curSmall = e.coverSmall; curNormal = e.coverNormal

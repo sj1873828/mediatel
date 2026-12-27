@@ -23,7 +23,7 @@ const settings = {
 };
 
 test('markdown con canales, credenciales y contraseñas', () => {
-  const md = plain.markdown(settings, new Date(2026, 11, 27, 15, 5), '1.0.13');
+  const md = plain.markdown(settings, new Date(2026, 11, 27, 15, 5), '1.0.14');
   assert.match(md, /# Backup de mediatel \(Linux\)/);
   assert.match(md, /Archivo en claro con secretos/);
   assert.match(md, /api_id/); assert.match(md, /12345/);
@@ -41,7 +41,7 @@ test('exportar-backup exige confirmación y guarda con 600', async () => {
     store: { get: () => settings, checkAccess: () => true },
     tg: {}, service: {}, cover: {},
     log: t => lines.push(t), error: t => errors.push(t),
-    version: '1.0.13', env: {}, isTTY: false,
+    version: '1.0.14', env: {}, isTTY: false,
   };
   assert.equal(await cli.run(['exportar-backup', target], deps), 2);
   assert.equal(fs.existsSync(target), false);

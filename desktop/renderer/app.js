@@ -537,11 +537,28 @@ $('menuBtn').onclick = () => {
         const i = await chooseModal('Listas', ['Todo el canal', ...pls.map(p => p.name)]);
         if (i !== null) { listFilter = i === 0 ? null : pls[i - 1].id; renderGallery(); } } },
     { label: '⟳ Sincronizar', fn: async () => {
-        try { const n = await call('syncOpen', channel.chatId, catalog, S.firstImageCover);
-          status(`Sincronizado: ${n} archivos nuevos en wdcat`); renderGallery(); }
+        try { const r = await call('syncOpen', channel.chatId, catalog, S.firstImageCover);
+          status(r.message); renderGallery(); }
         catch (e) { status(e.message); } } },
     { label: (S.firstImageCover ? '☑' : '☐') + ' La primera imagen es la portada', fn: async () => {
         S = await call('saveSettings', { firstImageCover: !S.firstImageCover }); } },
+    { label: '🧹 Buscar archivos muertos', fn: async () => {
+        try {
+          status('Buscando archivos muertos…');
+          const dead = await call('findDead', channel.chatId, catalog);
+          if (!dead.length) { status('No se encontraron archivos muertos en los mensajes revisados'); return; }
+          const list = dead.slice(0, 100).map(d =>
+            `• ${esc(d.name)} · ${(d.size / 1048576).toFixed(1)} MB · ${esc(d.date)}`).join('<br>');
+          const ok = await modal(`<h2>Archivos muertos (${dead.length})</h2>
+            <p class="muted">Mensajes del canal que no están en el wdcat y no se pueden indexar
+            (trozos cifrados huérfanos o previews sueltas). Nunca se borra nada referenciado
+            por el wdcat ni el propio wdcat.</p><p>${list}${dead.length > 100 ? `<br>… y ${dead.length - 100} más` : ''}</p>
+            <div class="btnrow"><button class="btn primary" onclick="_modalClose(true)">Borrar ${dead.length}</button>
+            <button class="btn" onclick="_modalClose(false)">Cancelar</button></div>`);
+          if (!ok) { status('Cancelado: no se ha borrado nada'); return; }
+          const n = await call('deleteDead', channel.chatId, catalog, dead.map(d => d.messageId));
+          status(`Borrados ${n} archivos muertos del canal`);
+        } catch (e) { status(e.message); } } },
     { label: '🩺 Diagnóstico', fn: showDiagnostics },
     { label: '🖼 Completar portadas', fn: async () => {
         try { const r = await call('completeCovers', channel.chatId, catalog); catalog = r.catalog;
@@ -612,6 +629,8 @@ async function renderSettings() {
     <span class="muted">${esc(c.title)}</span>
     <select class="ctype">${['video','image','audio','other','multimedia','all'].map(t =>
       `<option value="${t}" ${c.typeFilter === t ? 'selected' : ''}>${{video:'Vídeos',image:'Imágenes',audio:'Audios',other:'Archivos',multimedia:'Multimedia',all:'Todo'}[t]}</option>`).join('')}</select>
+    <label class="muted">Número máximo de sincronizados
+      <input class="cmaxsync" type="number" min="10" max="100000" value="${c.maxSync || 1000}"></label>
     <input class="cpass" type="password" value="${esc(c.password || '')}" placeholder="Contraseña de cifrado propia (vacío = general)">
     <label class="muted"><input type="checkbox" class="caccessOn" ${c.hasAccess ? 'checked' : ''} style="width:auto"> Proteger con contraseña de acceso (sin imagen en inicio)</label>
     <input class="caccessPass" type="password" value="" placeholder="${c.hasAccess ? 'Ya tiene contraseña de acceso: escribe una nueva para cambiarla' : 'Contraseña de acceso a este canal'}">
@@ -676,7 +695,7 @@ async function renderSettings() {
   const collectChannels = () => [...document.querySelectorAll('.chanrow')].map(row => {
     const c = S.channels[+row.dataset.i];
     return { ...c, customName: row.querySelector('.cname').value.trim(),
-      typeFilter: row.querySelector('.ctype').value, password: row.querySelector('.cpass').value,
+      typeFilter: row.querySelector('.ctype').value, maxSync: Math.min(100000, Math.max(10, parseInt(row.querySelector('.cmaxsync').value) || 1000)), password: row.querySelector('.cpass').value,
       accessEnabled: row.querySelector('.caccessOn').checked,
       accessPassword: row.querySelector('.caccessPass').value };
   });

@@ -46,7 +46,7 @@ function collectMeta() {
   put('wd_telegram_encrypt', 'b', !!s.encrypt);
   put('wd_device_id', 's', s.deviceId);
   put('mediatel_channels', 's', JSON.stringify(s.channels.map(c => ({
-    chatId: Number(c.chatId) || c.chatId, title: c.title, customName: c.customName || '', typeFilter: c.typeFilter || 'video',
+    chatId: Number(c.chatId) || c.chatId, title: c.title, customName: c.customName || '', typeFilter: c.typeFilter || 'video', maxSync: c.maxSync || 1000,
   }))));
   put('mediatel_chunk_mb', 'i', s.chunkMb || 1);
   put('mediatel_capture_sec', 'i', s.captureSec ?? 30);
@@ -66,7 +66,7 @@ function collectMeta() {
   if (s.generalPassword) secure.encryption_password_secure = s.generalPassword;
   if (s.webdavPassword) secure.mediatel_webdav_password = s.webdavPassword;
   if (s.botChatId) secure.telegram_chat_id = s.botChatId;
-  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.13', prefs, secure };
+  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.14', prefs, secure };
 }
 function exportBytes(password) {
   const zip = new AdmZip();
@@ -133,7 +133,7 @@ function importBytes(data, password) {
     if (text) {
       const list = JSON.parse(text).map(o => ({
         chatId: String(o.chatId), title: o.title || '', customName: o.customName || '',
-        typeFilter: o.typeFilter || 'video', password: '',
+        typeFilter: o.typeFilter || 'video', maxSync: Math.min(100000, Math.max(10, o.maxSync || 1000)), password: '',
       }));
       if (list.length) savedChannels = list;
     }

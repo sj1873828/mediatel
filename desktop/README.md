@@ -6,7 +6,7 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
-## Versión 1.0.13
+## Versión 1.0.14
 
 - **Backup en claro (Markdown)**: en Ajustes, «Descargar backup
   Markdown en claro» genera `mediatel-backup-AAAAMMDD-HHMM.md`
@@ -24,7 +24,19 @@ Autor: Ángel
   (Ctrl+V o botón), arrastrarla o elegir un archivo; se guarda
   embebida en wdcat (320 y 720 px, WebP) y se republica, así
   que se ve en el otro dispositivo tras Actualizar.
-  Android equivalente: 1.0.14.
+  Android equivalente: 1.0.15.
+- **Número máximo de sincronizados** por canal en Ajustes
+  (defecto 1000): cada sincronización procesa como máximo esa
+  tanda de mensajes, guarda el avance (cursor) en el wdcat y la
+  siguiente continúa desde ahí, con aviso de si quedan mensajes
+  más antiguos. Buscar/abrir lo ya sincronizado va directo a su
+  mensaje desde la ficha, sin resincronizar.
+- **Buscar archivos muertos** en el ⋮ del canal: lista trozos
+  cifrados huérfanos y previews sueltas que no están en el
+  wdcat ni se pueden indexar, con tamaño y fecha, y tras
+  confirmación expresa los elimina del canal. Nunca borra nada
+  referenciado por el wdcat ni el propio wdcat, y respeta el
+  límite de sincronizados al escanear.
 - **Canal Multimedia**: nuevo tipo de canal en Ajustes. La
   primera imagen es la portada y los archivos que le siguen
   (vídeo, audio, ebooks o cualquiera) quedan dentro de esa

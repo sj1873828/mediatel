@@ -52,12 +52,16 @@ object Service {
     @Volatile var lastCatalogError = ""
     @Volatile var lastCatalogFound = 0
     @Volatile var lastCatalogCreated = false
+    @Volatile var lastSyncInfo = ""
+    fun maxSync(ctx: Context, chatId: Long): Int =
+        (Store.channels(ctx).find { it.chatId == chatId }?.maxSync ?: 1000).coerceIn(10, 100000)
+    data class DeadFile(val messageId: Long, val name: String, val size: Long, val date: String)
     // Busca wdcat.bin en el historial y devuelve el de mayor revisión.
     fun fetchCatalog(ctx: Context, chatId: Long): Catalog? {
         val password = Store.effectivePassword(ctx, chatId)
         var best: Catalog? = null; var from = 0L; var scanned = 0; var found = 0
         lastCatalogError = ""; lastCatalogCreated = false
-        while (scanned < 2000) {
+        while (scanned < maxSync(ctx, chatId)) {
             val msgs = Td.history(chatId, from, 100); if (msgs.isEmpty()) break
             for (m in msgs) {
                 scanned++; from = m.id
@@ -119,9 +123,12 @@ object Service {
             }
             byId[e.id] = e
         }
+        val src = if (remote.revision >= local.revision) remote else local
         return Catalog(maxOf(remote.revision, local.revision),
             maxOf(remote.updatedAt, local.updatedAt), byId.values.toMutableList(),
-            if (remote.playlists.isNotEmpty()) remote.playlists else local.playlists)
+            if (remote.playlists.isNotEmpty()) remote.playlists else local.playlists,
+            src.syncCursor, src.syncScanned, src.syncComplete,
+            src.syncGroupId, src.syncGroupTitle, src.syncGroupSmall, src.syncGroupNormal)
     }
     // «Actualizar»: relee wdcat.bin remoto ignorando la caché local
     // (p. ej. tras subir desde otro dispositivo), fusiona sin perder
@@ -158,7 +165,7 @@ object Service {
         val bytes = Crypto.wdcatEncode(cat.json(), password)
         val tmp = File(ctx.cacheDir, "wdcat.bin"); tmp.writeBytes(bytes)
         val oldIds = mutableListOf<Long>(); var from = 0L; var scanned = 0
-        try { while (scanned < 2000) { val msgs = Td.history(chatId, from, 100); if (msgs.isEmpty()) break
+        try { while (scanned < maxSync(ctx, chatId)) { val msgs = Td.history(chatId, from, 100); if (msgs.isEmpty()) break
             for (m in msgs) { scanned++; from = m.id; if (docName(m.content) == "wdcat.bin") oldIds.add(m.id) }
             if (msgs.size < 100) break } } catch (e: Exception) { }
         Td.sendDocument(tmp, chatId)
@@ -363,26 +370,37 @@ object Service {
         return dir
     }
 
-    // Sincronizar en abierto: cataloga lo sin cifrar no catalogado.
+    // Sincronizar en abierto por tandas: como máximo
+    // «Número máximo de sincronizados» mensajes por vez (defecto
+    // 1000, para evitar baneos en canales enormes). El avance
+    // (cursor = mensaje más antiguo procesado) se guarda en el
+    // wdcat y la siguiente sincronización continúa desde ahí;
+    // lo ya indexado se reconoce por su mensaje y no se rehace.
     fun syncOpen(ctx: Context, chatId: Long, cat: Catalog, firstImageCoverIn: Boolean, progress: (String) -> Unit): Int {
-        // En un canal Multimedia la primera imagen siempre es la
-        // portada del grupo que sigue, sin depender del interruptor.
         val firstImageCover = firstImageCoverIn ||
             Store.channels(ctx).find { it.chatId == chatId }?.typeFilter == "multimedia"
+        val limit = maxSync(ctx, chatId)
         val known = cat.entries.flatMap { e -> e.parts.map { it.messageId } + listOf(e.originalMessageId, e.previewMessageId) }.toSet()
         val knownByMsg = HashMap<Long, Entry>()
         for (e in cat.entries) { knownByMsg[e.originalMessageId] = e
             for (part in e.parts) knownByMsg[part.messageId] = e }
-        val msgs = mutableListOf<TdApi.Message>(); var from = 0L
-        while (msgs.size < 2000) { val batch = Td.history(chatId, from, 100); if (batch.isEmpty()) break
-            msgs.addAll(batch); from = batch.last().id; if (batch.size < 100) break }
-        msgs.reverse() // orden cronológico
-        var added = 0; var groupId: String? = null; var groupTitle: String? = null
-        var groupSmall: String? = null; var groupNormal: String? = null
+        val msgs = mutableListOf<TdApi.Message>()
+        var from = cat.syncCursor
+        while (msgs.size < limit) {
+            val batch = Td.history(chatId, from, minOf(100, limit - msgs.size))
+            // TDLib puede repetir el mensaje cursor: fuera duplicados.
+            val fresh = batch.filter { m -> msgs.none { it.id == m.id } && m.id != cat.syncCursor }
+            if (fresh.isEmpty()) break
+            msgs.addAll(fresh); from = fresh.last().id
+            if (batch.size < 100) break
+        }
+        val reachedEnd = msgs.size < limit
+        msgs.reverse() // orden cronológico dentro de la tanda
+        var added = 0
+        var groupId: String? = cat.syncGroupId; var groupTitle: String? = cat.syncGroupTitle
+        var groupSmall: String? = cat.syncGroupSmall; var groupNormal: String? = cat.syncGroupNormal
         for (m in msgs) {
             if (m.id in known) {
-                // Recuperar el grupo vigente para archivos nuevos que
-                // sigan a mensajes ya catalogados.
                 val ke = knownByMsg[m.id]
                 if (firstImageCover && ke?.groupId != null) {
                     groupId = ke.groupId; groupTitle = ke.groupTitle
@@ -401,10 +419,12 @@ object Service {
                     groupSmall = coverB64(bmp, 320); groupNormal = coverB64(bmp, 720) } catch (e: Exception) { groupSmall = null; groupNormal = null }
                 continue
             }
+            // Trozos cifrados huérfanos no se indexan: son archivos
+            // muertos (se buscan desde ⋮), no fichas sin sentido.
+            if (isDeadName(name)) continue
             val title = cap.ifEmpty { name ?: "Archivo ${m.id}" }
             val type = typeOf(name ?: title, null)
             var small: String? = null; var normal: String? = null
-            // Miniatura de Telegram si existe.
             try { val thumb = when (val c = m.content) {
                     is TdApi.MessageVideo -> c.video?.thumbnail?.file
                     is TdApi.MessageDocument -> c.document?.thumbnail?.file
@@ -422,11 +442,62 @@ object Service {
                 originalMessageId = m.id, parts = mutableListOf(Part(m.id, file.remote?.id, file.remote?.uniqueId, name, size, size, null)),
                 coverSmall = small, coverNormal = normal,
                 groupId = if (firstImageCover) groupId else null, groupTitle = if (firstImageCover) groupTitle else null))
-            added++; progress("Sincronizando: $added añadidos")
+            added++; progress("Sincronizando: $added añadidos (${msgs.size} mensajes en esta tanda)")
         }
-        // Sincronizar también crea el wdcat si el canal era nuevo.
-        if (added > 0 || cat.revision == 0L) pushCatalog(ctx, chatId, cat)
+        cat.syncScanned += msgs.size
+        if (reachedEnd) {
+            cat.syncCursor = 0; cat.syncComplete = true
+            lastSyncInfo = "Sincronización completa: ${cat.syncScanned} mensajes revisados en total, $added nuevos en esta tanda."
+            cat.syncScanned = 0
+        } else {
+            cat.syncCursor = from; cat.syncComplete = false
+            lastSyncInfo = "Tanda de ${msgs.size} mensajes ($added nuevos; ${cat.syncScanned} revisados en total). " +
+                "Quedan mensajes más antiguos por sincronizar: vuelve a sincronizar para seguir desde donde quedó."
+        }
+        cat.syncGroupId = groupId; cat.syncGroupTitle = groupTitle
+        cat.syncGroupSmall = groupSmall; cat.syncGroupNormal = groupNormal
+        pushCatalog(ctx, chatId, cat)
         return added
+    }
+    // Archivo muerto: no está en el wdcat y no se puede indexar
+    // (trozo cifrado huérfano, preview suelta, parte .partNNN).
+    fun isDeadName(name: String?): Boolean {
+        val n = (name ?: "").lowercase()
+        return n == "preview.bin" || n == "preview.jpg" ||
+            Regex("^[0-9a-f]{32}\\.bin$").matches(n) ||
+            Regex(".*\\.part\\d{3}$").matches(n)
+    }
+    fun findDead(ctx: Context, chatId: Long, cat: Catalog, progress: (String) -> Unit): List<DeadFile> {
+        val refs = cat.entries.flatMap { e -> e.parts.map { it.messageId } + listOf(e.originalMessageId, e.previewMessageId) }.toSet()
+        val limit = maxSync(ctx, chatId)
+        val out = mutableListOf<DeadFile>(); var from = 0L; var scanned = 0
+        while (scanned < limit) {
+            val batch = Td.history(chatId, from, minOf(100, limit - scanned))
+            if (batch.isEmpty()) break
+            for (m in batch) {
+                scanned++; from = m.id
+                if (m.id in refs) continue
+                val name = docName(m.content)
+                if (name == "wdcat.bin" || caption(m.content).trim().lowercase() == "wdcat.bin") continue
+                val file = Td.fileOf(m.content) ?: continue
+                if (!isDeadName(name)) continue
+                val size = if (file.size > 0) file.size else file.expectedSize
+                val date = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale("es", "ES"))
+                    .format(Date(m.date.toLong() * 1000))
+                out.add(DeadFile(m.id, name ?: "(sin nombre)", size, date))
+            }
+            progress("Buscando archivos muertos: $scanned mensajes revisados, ${out.size} encontrados")
+            if (batch.size < 100) break
+        }
+        return out
+    }
+    fun deleteDead(ctx: Context, chatId: Long, cat: Catalog, ids: List<Long>): Int {
+        // Nunca nada referenciado por el wdcat ni el propio wdcat:
+        // se comprueba otra vez justo antes de borrar.
+        val refs = cat.entries.flatMap { e -> e.parts.map { it.messageId } + listOf(e.originalMessageId, e.previewMessageId) }.toSet()
+        val safe = ids.filter { it !in refs }
+        if (safe.isNotEmpty()) Td.deleteMessages(chatId, safe.toLongArray())
+        return safe.size
     }
 
     // Portada barata: mensaje preview, miniatura de Telegram del

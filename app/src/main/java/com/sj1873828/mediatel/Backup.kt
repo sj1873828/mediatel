@@ -104,7 +104,7 @@ object WdFotosBackup {
         // como claves originales al reexportar).
         putPref("mediatel_channels", JSONArray().apply {
             Store.channels(context).forEach {
-                put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter))
+                put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter).put("maxSync", it.maxSync))
             }
         }.toString())
         putPref("mediatel_chunk_mb", Store.getInt(context, "chunk_mb", 1))
@@ -145,7 +145,7 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.14")
+            .put("appVersion", "mediatel-1.0.15")
             .put("prefs", prefMap)
             .put("secure", secure)
     }
@@ -307,7 +307,7 @@ object WdFotosBackup {
                             val list = mutableListOf<Channel>()
                             for (i in 0 until a.length()) {
                                 val o = a.getJSONObject(i)
-                                list.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), o.optString("typeFilter", "video").ifEmpty { "video" }))
+                                list.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), o.optString("typeFilter", "video").ifEmpty { "video" }, o.optInt("maxSync", 1000).coerceIn(10, 100000)))
                             }
                             if (list.isNotEmpty()) savedChannels = list
                         }

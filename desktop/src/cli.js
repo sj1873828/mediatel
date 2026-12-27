@@ -47,15 +47,15 @@ Datos en ~/.config/mediatel, los mismos en gráfica y terminal.
 Por SSH funciona igual: la terminal no necesita pantalla (DISPLAY).
 
 Ejemplos:
-  ./mediatel-linux-1.0.13.AppImage canales
-  ./mediatel-linux-1.0.13.AppImage estado
-  ./mediatel-linux-1.0.13.AppImage iniciar-sesion
-  ./mediatel-linux-1.0.13.AppImage subir pelicula.mp4 --canal 2
-  ./mediatel-linux-1.0.13.AppImage subir *.mp4 --canal "Videoclips"
-  MEDIATEL_CANAL=2 ./mediatel-linux-1.0.13.AppImage subir video.mp4
-  ./mediatel-linux-1.0.13.AppImage sincronizar --canal 1
-  ./mediatel-linux-1.0.13.AppImage actualizar --canal 1
-  ./mediatel-linux-1.0.13.AppImage exportar-backup ~/mediatel-backup.md
+  ./mediatel-linux-1.0.14.AppImage canales
+  ./mediatel-linux-1.0.14.AppImage estado
+  ./mediatel-linux-1.0.14.AppImage iniciar-sesion
+  ./mediatel-linux-1.0.14.AppImage subir pelicula.mp4 --canal 2
+  ./mediatel-linux-1.0.14.AppImage subir *.mp4 --canal "Videoclips"
+  MEDIATEL_CANAL=2 ./mediatel-linux-1.0.14.AppImage subir video.mp4
+  ./mediatel-linux-1.0.14.AppImage sincronizar --canal 1
+  ./mediatel-linux-1.0.14.AppImage actualizar --canal 1
+  ./mediatel-linux-1.0.14.AppImage exportar-backup ~/mediatel-backup.md
 
 La subida hace lo mismo que la interfaz: preview primero, troceo,
 cifrado del canal o general, portada y ficha en wdcat.bin.
@@ -273,8 +273,8 @@ async function run(argv, deps) {
   if (loaded.error) log('Aviso: ' + loaded.error);
   if (opts.cmd === 'sincronizar') {
     try {
-      const n = await service.syncOpen(channel.chatId, catalog, !!s.firstImageCover, t => log(t));
-      log(`Sincronizado «${visibleName(channel)}»: ${n} archivo(s) nuevos en wdcat (${(catalog.entries || []).length} en total).`);
+      const r = await service.syncOpen(channel.chatId, catalog, !!s.firstImageCover, t => log(t));
+      log(`Sincronizado «${visibleName(channel)}»: ${r.message} (${(catalog.entries || []).length} fichas en total).`);
       return 0;
     } catch (e) { error('Error sincronizando: ' + e.message); return 1; }
   }

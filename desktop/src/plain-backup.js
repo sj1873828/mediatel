@@ -27,7 +27,7 @@ function line(out, label, value) {
   out.push(`- ${label}: ${v}`);
 }
 
-function markdown(s, now = new Date(), version = '1.0.13') {
+function markdown(s, now = new Date(), version = '1.0.14') {
   const out = [];
   out.push('# Backup de mediatel (Linux)', '');
   out.push('> ⚠️ **Archivo en claro con secretos.** Contiene credenciales de Telegram, la sesión ' +
@@ -65,6 +65,7 @@ function markdown(s, now = new Date(), version = '1.0.13') {
     line(out, 'Nombre a mostrar', c.customName);
     line(out, 'Id del canal (chatId)', c.chatId);
     line(out, 'Tipo de archivos', c.typeFilter || 'video');
+    line(out, 'Número máximo de sincronizados', c.maxSync || 1000);
     if (!c.password) out.push('- Contraseña de cifrado propia: (sin guardar; usa la general)', '');
     else secret(out, 'Contraseña de cifrado propia', c.password);
     if (!c.accessHash) out.push('- Contraseña de acceso: no está protegido', '');

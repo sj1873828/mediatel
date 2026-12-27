@@ -20,11 +20,20 @@ function typeOf(name, mime) {
 let lastCatalogError = '';
 let lastCatalogFound = 0;
 let lastCatalogCreated = false;
+function maxSync(chatId) {
+  const c = store.get().channels.find(x => String(x.chatId) === String(chatId));
+  return Math.min(100000, Math.max(10, (c && c.maxSync) || 1000));
+}
+function isDeadName(name) {
+  const n = (name || '').toLowerCase();
+  return n === 'preview.bin' || n === 'preview.jpg' ||
+    /^[0-9a-f]{32}\.bin$/.test(n) || /\.part\d{3}$/.test(n);
+}
 async function fetchCatalog(chatId) {
   const password = store.effectivePassword(chatId);
   let best = null, offsetId = 0, scanned = 0, found = 0;
   lastCatalogError = ''; lastCatalogCreated = false;
-  while (scanned < 2000) {
+  while (scanned < maxSync(chatId)) {
     const msgs = await tg.history(chatId, offsetId, 100);
     if (!msgs.length) break;
     for (const m of msgs) {
@@ -90,8 +99,13 @@ function mergeCatalogs(local, remote) {
     }
     byId.set(e.id, e);
   }
+  const src = (remote.revision || 0) >= (local.revision || 0) ? remote : local;
   return {
     format: 'wdcat', version: 1,
+    syncCursor: src.syncCursor || 0, syncScanned: src.syncScanned || 0,
+    syncComplete: !!src.syncComplete, syncGroupId: src.syncGroupId || null,
+    syncGroupTitle: src.syncGroupTitle || null,
+    syncGroupSmall: src.syncGroupSmall || null, syncGroupNormal: src.syncGroupNormal || null,
     revision: Math.max(remote.revision || 0, local.revision || 0),
     updatedAt: [remote.updatedAt || '', local.updatedAt || ''].sort().pop(),
     entries: [...byId.values()],
@@ -136,7 +150,7 @@ async function pushCatalog(chatId, cat) {
   const bytes = C.wdcatEncode(JSON.stringify(cat), store.effectivePassword(chatId));
   const oldIds = []; let offsetId = 0, scanned = 0;
   try {
-    while (scanned < 2000) {
+    while (scanned < maxSync(chatId)) {
       const msgs = await tg.history(chatId, offsetId, 100);
       if (!msgs.length) break;
       for (const m of msgs) { scanned++; offsetId = m.id; const i = tg.docInfo(m); if (i && i.name === 'wdcat.bin') oldIds.push(m.id); }
@@ -370,21 +384,25 @@ async function deleteEntries(chatId, cat, ids) {
   return { ok, fail };
 }
 async function syncOpen(chatId, cat, firstImageCoverIn, progress) {
-  // En Multimedia la primera imagen siempre es la portada.
   const firstImageCover = firstImageCoverIn ||
     (store.get().channels.find(c => String(c.chatId) === String(chatId)) || {}).typeFilter === 'multimedia';
+  const limit = maxSync(chatId);
   const known = new Set(); const knownByMsg = new Map();
   for (const e of cat.entries) { (e.parts || []).forEach(p => { known.add(p.messageId); knownByMsg.set(p.messageId, e); });
     known.add(e.originalMessageId); known.add(e.previewMessageId); knownByMsg.set(e.originalMessageId, e); }
-  const msgs = []; let offsetId = 0;
-  while (msgs.length < 2000) {
-    const batch = await tg.history(chatId, offsetId, 100);
+  const msgs = [];
+  let offsetId = cat.syncCursor ? Math.floor(cat.syncCursor / 1048576) : 0;
+  while (msgs.length < limit) {
+    const batch = await tg.history(chatId, offsetId, Math.min(100, limit - msgs.length));
     if (!batch.length) break;
     msgs.push(...batch); offsetId = batch[batch.length - 1].id;
     if (batch.length < 100) break;
   }
+  const reachedEnd = msgs.length < limit;
   msgs.reverse();
-  let added = 0, groupId = null, groupTitle = null, groupCover = null;
+  let added = 0;
+  let groupId = cat.syncGroupId || null, groupTitle = cat.syncGroupTitle || null;
+  let groupCover = cat.syncGroupNormal || cat.syncGroupSmall || null;
   for (const m of msgs) {
     if (known.has(toTdId(m.id))) {
       const ke = knownByMsg.get(toTdId(m.id));
@@ -403,6 +421,7 @@ async function syncOpen(chatId, cat, firstImageCoverIn, progress) {
       catch (e) { groupCover = null; }
       continue;
     }
+    if (isDeadName(info.name)) continue; // huérfano cifrado: no se indexa
     const title = (info.caption || '').trim() || info.name || `Archivo ${m.id}`;
     const type = typeOf(info.name || title, info.mime);
     let cover = null;
@@ -419,10 +438,54 @@ async function syncOpen(chatId, cat, firstImageCoverIn, progress) {
       groupId: firstImageCover ? groupId : null, groupTitle: firstImageCover ? groupTitle : null,
     });
     added++;
-    if (progress) progress(`Sincronizando: ${added} añadidos`);
+    if (progress) progress(`Sincronizando: ${added} añadidos (${msgs.length} mensajes en esta tanda)`);
   }
-  if (added || !cat.revision) await pushCatalog(chatId, cat); // sincronizar crea el wdcat si era nuevo
-  return added;
+  cat.syncScanned = (cat.syncScanned || 0) + msgs.length;
+  let message;
+  if (reachedEnd) {
+    message = `Sincronización completa: ${cat.syncScanned} mensajes revisados en total, ${added} nuevos en esta tanda.`;
+    cat.syncCursor = 0; cat.syncComplete = true; cat.syncScanned = 0;
+  } else {
+    cat.syncCursor = toTdId(offsetId); cat.syncComplete = false;
+    message = `Tanda de ${msgs.length} mensajes (${added} nuevos; ${cat.syncScanned} revisados en total). ` +
+      'Quedan mensajes más antiguos por sincronizar: vuelve a sincronizar para seguir desde donde quedó.';
+  }
+  cat.syncGroupId = groupId; cat.syncGroupTitle = groupTitle;
+  cat.syncGroupSmall = groupCover; cat.syncGroupNormal = groupCover;
+  await pushCatalog(chatId, cat);
+  return { added, message, complete: reachedEnd };
+}
+async function findDead(chatId, cat, progress) {
+  const refs = new Set();
+  for (const e of cat.entries) { (e.parts || []).forEach(p => refs.add(p.messageId));
+    refs.add(e.originalMessageId); refs.add(e.previewMessageId); }
+  const limit = maxSync(chatId);
+  const out = []; let offsetId = 0, scanned = 0;
+  while (scanned < limit) {
+    const batch = await tg.history(chatId, offsetId, Math.min(100, limit - scanned));
+    if (!batch.length) break;
+    for (const m of batch) {
+      scanned++; offsetId = m.id;
+      if (refs.has(toTdId(m.id))) continue;
+      const info = tg.docInfo(m);
+      if (!info || info.name === 'wdcat.bin') continue;
+      if (!isDeadName(info.name)) continue;
+      out.push({ messageId: toTdId(m.id), name: info.name || '(sin nombre)',
+        size: info.size || 0,
+        date: m.date ? new Date(m.date * 1000).toISOString().slice(0, 16).replace('T', ' ') : '' });
+    }
+    if (progress) progress(`Buscando archivos muertos: ${scanned} mensajes revisados, ${out.length} encontrados`);
+    if (batch.length < 100) break;
+  }
+  return out;
+}
+async function deleteDead(chatId, cat, ids) {
+  const refs = new Set();
+  for (const e of cat.entries) { (e.parts || []).forEach(p => refs.add(p.messageId));
+    refs.add(e.originalMessageId); refs.add(e.previewMessageId); }
+  const safe = ids.filter(id => !refs.has(id));
+  if (safe.length) await tg.deleteMessages(chatId, safe);
+  return safe.length;
 }
 async function fetchPreview(chatId, entry) {
   const password = store.effectivePassword(chatId);
@@ -443,4 +506,4 @@ async function fetchPreview(chatId, entry) {
   }
   return false;
 }
-module.exports = { typeOf, loadChannel, refreshChannel, mergeCatalogs, createWdcatIfMissing, catalogCreated: () => lastCatalogCreated, pushCatalog, webdavRestore, readEntryRange, downloadEntry, downloadGroup, upload, deleteEntries, syncOpen, fetchPreview, lastError: () => lastCatalogError };
+module.exports = { typeOf, loadChannel, refreshChannel, mergeCatalogs, createWdcatIfMissing, catalogCreated: () => lastCatalogCreated, pushCatalog, webdavRestore, readEntryRange, downloadEntry, downloadGroup, upload, deleteEntries, syncOpen, findDead, deleteDead, isDeadName, maxSync, fetchPreview, lastError: () => lastCatalogError };

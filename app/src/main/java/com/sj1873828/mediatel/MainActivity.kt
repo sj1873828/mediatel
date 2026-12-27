@@ -73,7 +73,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.14 — Autor: Ángel
+// mediatel 1.0.15 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -278,6 +278,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
     var openGroup by remember { mutableStateOf<String?>(null) }
     var viewing by remember { mutableStateOf<Entry?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var deadList by remember { mutableStateOf<List<Service.DeadFile>?>(null) }
     var firstCover by remember { mutableStateOf(Store.getBool(ctx, "first_cover", false)) }
     var externalPlayer by remember { mutableStateOf(Store.getBool(ctx, "external_player", false)) }
     fun playExternal(e: Entry) {
@@ -414,9 +415,15 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
                     item("Sincronizar") { run("Sincronizando canal…") {
                         if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
                         val n = Service.syncOpen(ctx, channel.chatId, cat, firstCover) { s -> scope.launch { status = s } }
-                        "Sincronizado: $n archivos nuevos en wdcat" } }
+                        Service.lastSyncInfo.ifEmpty { "Sincronizado: $n archivos nuevos en wdcat" } } }
                     item((if (firstCover) "✓ " else "") + "La primera imagen es la portada") {
                         firstCover = !firstCover; Store.putBool(ctx, "first_cover", firstCover) }
+                    item("Buscar archivos muertos") { run("Buscando archivos muertos…") {
+                        if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                        val dead = Service.findDead(ctx, channel.chatId, cat) { s -> scope.launch { status = s } }
+                        scope.launch { deadList = dead }
+                        if (dead.isEmpty()) "No se encontraron archivos muertos en los mensajes revisados"
+                        else "Encontrados ${dead.size} archivos muertos: revísalos antes de borrar" } }
                     item("Completar portadas") { run("Completando portadas…") {
                         var ok = 0; var fail = 0
                         for (e in cat.entries.filter { it.coverSmall == null && it.coverNormal == null }) {
@@ -497,6 +504,27 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
         onPlay = { menuFor = null; if (effectiveType(e) in listOf("video", "audio")) playing = e else openEntry(e) },
         onExternal = { menuFor = null; playExternal(e) },
         onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
+    deadList?.let { dead ->
+        AlertDialog(onDismissRequest = { deadList = null },
+            title = { Text("Archivos muertos (${dead.size})") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (dead.isEmpty()) Text("Ninguno en los mensajes revisados.", color = Muted)
+                else {
+                    Text("Mensajes del canal que no están en el wdcat y no se pueden indexar " +
+                        "(trozos cifrados huérfanos o previews sueltas). Nunca se borra nada " +
+                        "referenciado por el wdcat ni el propio wdcat.", color = Muted)
+                    Spacer(Modifier.height(10.dp))
+                    dead.take(100).forEach { d ->
+                        Text("• ${d.name} · ${fmtSize(d.size)} · ${d.date}", color = OnBg, fontSize = 14.sp) }
+                    if (dead.size > 100) Text("… y ${dead.size - 100} más", color = Muted)
+                } } },
+            confirmButton = { if (dead.isNotEmpty()) TextButton(onClick = {
+                val ids = dead.map { it.messageId }; deadList = null
+                run("Borrando archivos muertos…") {
+                    val n = Service.deleteDead(ctx, channel.chatId, cat, ids)
+                    "Borrados $n archivos muertos del canal" } }) { Text("Borrar ${dead.size}") } },
+            dismissButton = { TextButton(onClick = { deadList = null }) { Text("Cancelar") } })
+    }
 }
 
 private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: Boolean,
@@ -1087,6 +1115,16 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                             channels = Store.channels(ctx); status = "${ch.displayName}: se mostrarán ${typeLabel(t).lowercase()}" }
                     }
                 }
+                var maxSyncText by remember(ch.chatId) { mutableStateOf(ch.maxSync.toString()) }
+                RoundedField(maxSyncText, { v -> maxSyncText = v.filter { it.isDigit() }
+                        ch.maxSync = maxSyncText.toIntOrNull()?.coerceIn(10, 100000) ?: 1000
+                        Store.saveChannels(ctx, channels) },
+                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    label = { Text("Número máximo de sincronizados") },
+                    placeholder = { Text("1000") })
+                Text("Mensajes por tanda al sincronizar (defecto 1000, para evitar baneos " +
+                    "en canales enormes). El avance se guarda en el wdcat y la siguiente " +
+                    "sincronización continúa desde ahí.", color = Muted, modifier = Modifier.padding(top = 4.dp))
                 var chPass by remember(ch.chatId) { mutableStateOf(Store.channelPassword(ctx, ch.chatId)) }
                 RoundedField(chPass, { chPass = it; Store.putSecret(ctx, "channel_password_${ch.chatId}", it) },
                     Modifier.fillMaxWidth().padding(top = 10.dp),
@@ -1201,7 +1239,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.14 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.15 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

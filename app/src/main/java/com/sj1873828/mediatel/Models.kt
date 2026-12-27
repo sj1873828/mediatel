@@ -28,7 +28,7 @@ object MsgId {
     fun td(id: Long): Long =
         if (id == 0L || (id >= 1_048_576L && id % 1_048_576L == 0L)) id else id shl 20
 }
-data class Channel(val chatId: Long, val title: String, var customName: String = "", var typeFilter: String = "video") {
+data class Channel(val chatId: Long, val title: String, var customName: String = "", var typeFilter: String = "video", var maxSync: Int = 1000) {
     val displayName get() = customName.trim().ifEmpty { title }
 }
 data class Part(val messageId: Long, val fileId: String?, val uniqueId: String?, val remoteName: String?, val size: Long, val remoteSize: Long, val format: String?) {
@@ -78,16 +78,32 @@ data class Entry(
     }
 }
 data class Playlist(val id: String, var name: String, val entryIds: MutableList<String> = mutableListOf())
-data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entries: MutableList<Entry> = mutableListOf(), val playlists: MutableList<Playlist> = mutableListOf()) {
+data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entries: MutableList<Entry> = mutableListOf(), val playlists: MutableList<Playlist> = mutableListOf(),
+    // Avance de sincronización guardado en el propio wdcat:
+    // cursor = mensaje más antiguo ya procesado (0 = empezar por
+    // el más reciente), para seguir en la siguiente tanda sin
+    // resincronizar lo ya indexado.
+    var syncCursor: Long = 0, var syncScanned: Long = 0, var syncComplete: Boolean = false,
+    var syncGroupId: String? = null, var syncGroupTitle: String? = null,
+    var syncGroupSmall: String? = null, var syncGroupNormal: String? = null) {
     fun json(): String {
         val o = JSONObject().put("format", "wdcat").put("version", 1).put("revision", revision).put("updatedAt", updatedAt)
         o.put("entries", JSONArray().apply { entries.forEach { put(it.json()) } })
         o.put("playlists", JSONArray().apply { playlists.forEach { p -> put(JSONObject().put("id", p.id).put("name", p.name).put("entryIds", JSONArray(p.entryIds))) } })
+        o.put("syncCursor", syncCursor); o.put("syncScanned", syncScanned); o.put("syncComplete", syncComplete)
+        o.put("syncGroupId", syncGroupId ?: JSONObject.NULL); o.put("syncGroupTitle", syncGroupTitle ?: JSONObject.NULL)
+        o.put("syncGroupSmall", syncGroupSmall ?: JSONObject.NULL); o.put("syncGroupNormal", syncGroupNormal ?: JSONObject.NULL)
         return o.toString()
     }
     companion object {
         fun parse(s: String): Catalog {
-            val o = JSONObject(s); val c = Catalog(o.optLong("revision"), o.optString("updatedAt"))
+            val o = JSONObject(s); val c = Catalog(o.optLong("revision"), o.optString("updatedAt"),
+                syncCursor = o.optLong("syncCursor"), syncScanned = o.optLong("syncScanned"),
+                syncComplete = o.optBoolean("syncComplete"),
+                syncGroupId = o.optString("syncGroupId").ifEmpty { null },
+                syncGroupTitle = o.optString("syncGroupTitle").ifEmpty { null },
+                syncGroupSmall = o.optString("syncGroupSmall").ifEmpty { null },
+                syncGroupNormal = o.optString("syncGroupNormal").ifEmpty { null })
             val e = o.optJSONArray("entries"); if (e != null) for (i in 0 until e.length()) c.entries.add(Entry.from(e.getJSONObject(i)))
             val p = o.optJSONArray("playlists"); if (p != null) for (i in 0 until p.length()) { val x = p.getJSONObject(i)
                 val ids = mutableListOf<String>(); val a = x.optJSONArray("entryIds"); if (a != null) for (j in 0 until a.length()) ids.add(a.optString(j))
@@ -134,11 +150,11 @@ object Store {
         put(c, "raw_secret_keys", keys.joinToString("\n"))
     fun channels(c: Context): MutableList<Channel> {
         val out = mutableListOf<Channel>(); try { val a = JSONArray(get(c, "channels", "[]"))
-            for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), o.optString("typeFilter", "video").ifEmpty { "video" })) } } catch (e: Exception) { }
+            for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), o.optString("typeFilter", "video").ifEmpty { "video" }, o.optInt("maxSync", 1000).coerceIn(10, 100000))) } } catch (e: Exception) { }
         return out
     }
     fun saveChannels(c: Context, list: List<Channel>) =
-        put(c, "channels", JSONArray().apply { list.forEach { put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter)) } }.toString())
+        put(c, "channels", JSONArray().apply { list.forEach { put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter).put("maxSync", it.maxSync)) } }.toString())
     // Contraseña de cifrado por canal: la propia si el usuario
     // puso una en Ajustes; si está vacía, la general para todos.
     fun channelPassword(c: Context, chatId: Long) = secret(c, "channel_password_$chatId")

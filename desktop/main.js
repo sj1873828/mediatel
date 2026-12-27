@@ -109,6 +109,8 @@ const handlers = {
   createWdcat: async chatId => service.createWdcatIfMissing(chatId),
   saveCatalogLocal: async (chatId, cat) => { store.saveCatalog(chatId, cat); return true; },
   syncOpen: async (chatId, cat, firstImageCover) => service.syncOpen(chatId, cat, firstImageCover, progress),
+  findDead: async (chatId, cat) => service.findDead(chatId, cat, progress),
+  deleteDead: async (chatId, cat, ids) => service.deleteDead(chatId, cat, ids),
   deleteEntries: async (chatId, cat, ids) => service.deleteEntries(chatId, cat, ids),
   fetchPreview: async (chatId, entry) => { const ok = await service.fetchPreview(chatId, entry); return { ok, entry }; },
   completeCovers: async (chatId, cat) => {

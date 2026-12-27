@@ -25,7 +25,20 @@ Autor: Ángel
 - **Ojo 👁/🙈** a la derecha en los campos de contraseña
   (cifrado general, cifrado por canal, acceso, copia, 2FA y
   demás) para mostrar u ocultar lo escrito.
-- La misma función en Linux 1.0.1 (`desktop/`).
+- **Reproductor externo**: en el ⋮ del canal, «Reproductor
+  externo» (y en la pulsación larga de cada vídeo/audio). El
+  contenido cifrado/troceado se sirve al reproductor del sistema
+  desde un servidor local en `127.0.0.1` con token efímero, por
+  rangos, sin descargar el archivo entero ni exponerlo fuera del
+  dispositivo. Si no hay reproductor que acepte el tipo, o no
+  acepta http local, se dice en pantalla.
+- **Pantalla completa inmersiva revisada de raíz**: al girar a
+  horizontal el sistema restauraba las barras y no se reaplicaba;
+  ahora se reaplica tras la rotación, al volver a primer plano y
+  cuando las barras reaparezcan, con WindowInsets y flags
+  clásicos, en móvil y TV. Vídeo al 100 % sin cortinilla ni
+  navegación; al salir se restauran.
+- La misma función de canal protegido en Linux 1.0.1 (`desktop/`).
 
 ## Versión 1.0.4
 

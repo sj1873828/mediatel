@@ -8,9 +8,15 @@ import android.os.Bundle
 import android.util.Base64
 import android.widget.Toast
 import android.app.Activity
+import android.os.Build
+import android.view.View
+import android.view.WindowManager
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -271,6 +277,17 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
     var viewing by remember { mutableStateOf<Entry?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var firstCover by remember { mutableStateOf(Store.getBool(ctx, "first_cover", false)) }
+    var externalPlayer by remember { mutableStateOf(Store.getBool(ctx, "external_player", false)) }
+    fun playExternal(e: Entry) {
+        scope.launch {
+            status = "Preparando reproductor externo…"
+            val ready = withContext(Dispatchers.IO) { Td.ensure(ctx, 30_000) }
+            if (!ready) { status = "Sin sesión de Telegram: inicia sesión en Ajustes para reproducir."; return@launch }
+            val problem = ExternalPlayer.play(ctx, channel, e)
+            status = problem ?: "Reproduciendo en el reproductor externo (servido desde 127.0.0.1, sin descargar el archivo entero). " +
+                "Si ese reproductor no acepta http local, usa el interno o Descargar."
+        }
+    }
     var refresh by remember { mutableStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
     var sortOpen by remember { mutableStateOf(false) }
@@ -283,7 +300,8 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
     }
     fun openEntry(e: Entry) {
         if (selecting) { selected = if (e.id in selected) selected - e.id else selected + e.id; return }
-        when (effectiveType(e)) { "image" -> viewing = e; "other" -> menuFor = e; else -> playing = e }
+        when (effectiveType(e)) { "image" -> viewing = e; "other" -> menuFor = e
+            else -> if (externalPlayer) playExternal(e) else playing = e }
     }
     LaunchedEffect(refresh) {
         if (refresh == 0) { status = "Cargando wdcat.bin…"
@@ -352,6 +370,11 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
                         DropdownMenuItem(text = { Text(label) }, onClick = { menuOpen = false; action() }) }
                     item("Subir") { uploadLauncher.launch(arrayOf("*/*")) }
                     item("Seleccionar") { selecting = true }
+                    item((if (externalPlayer) "✓ " else "") + "Reproductor externo") {
+                        externalPlayer = !externalPlayer
+                        Store.putBool(ctx, "external_player", externalPlayer)
+                        status = if (externalPlayer) "Al tocar un vídeo o audio se abrirá el reproductor del sistema"
+                                 else "Reproductor interno de mediatel" }
                     listOf("Carátula", "Galería", "Lista", "Tarjeta").forEach { v ->
                         item((if (view == v) "✓ " else "") + "Vista: $v") { view = v; Store.put(ctx, "view", v) } }
                     item("Sincronizar") { run("Sincronizando canal…") {
@@ -437,7 +460,9 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
                 scope.launch { selecting = false; selected = emptySet() }; "Borrados $ok, fallos $fail" } }) { Text("Borrar") } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar") } })
     menuFor?.let { e -> EntryMenu(ctx, channel, cat, e, onClose = { menuFor = null },
-        onPlay = { menuFor = null; openEntry(e) }, onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
+        onPlay = { menuFor = null; if (effectiveType(e) in listOf("video", "audio")) playing = e else openEntry(e) },
+        onExternal = { menuFor = null; playExternal(e) },
+        onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
 }
 
 private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: Boolean,
@@ -547,7 +572,8 @@ private fun EntryCard(e: Entry, wide: Boolean, selecting: Boolean, selected: Boo
 
 @Composable
 private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catalog, e: Entry,
-                      onClose: () -> Unit, onPlay: () -> Unit, onChanged: () -> Unit, run: (String, () -> String) -> Unit) {
+                      onClose: () -> Unit, onPlay: () -> Unit, onExternal: () -> Unit,
+                      onChanged: () -> Unit, run: (String, () -> String) -> Unit) {
     var rename by remember { mutableStateOf(false) }; var newTitle by remember { mutableStateOf(e.title) }
     var tags by remember { mutableStateOf(false) }; var tagText by remember { mutableStateOf(e.tags.joinToString(", ")) }
     if (rename) { AlertDialog(onDismissRequest = { rename = false }, title = { Text("Cambiar título") },
@@ -566,6 +592,8 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
             @Composable fun item(label: String, action: () -> Unit) {
                 Text(label, color = OnBg, fontSize = 17.sp, modifier = Modifier.fillMaxWidth().clickable { action() }.padding(vertical = 10.dp)) }
             item(if (effectiveType(e) == "image") "Ver imagen" else "Reproducir") { onPlay() }
+            if (effectiveType(e) in listOf("video", "audio"))
+                item("Reproducir en reproductor externo") { onExternal() }
             item("Descargar") { run("Descargando…") { val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
                 "Descargado en " + Service.downloadEntry(ctx, channel.chatId, e, dir) { }.absolutePath }; onClose() }
             item("Compartir") { run("Preparando…") { val dir = File(ctx.cacheDir, "share")
@@ -626,17 +654,35 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     // móvil con cabecera y botón ⛶ para pasar a pantalla completa.
     var fullscreen by remember { mutableStateOf(tv) }
     BackHandler { if (fullscreen && !tv) fullscreen = false else onBack() }
-    DisposableEffect(fullscreen) {
+    // Inmersivo de raíz: al girar a horizontal el sistema restaura
+    // las barras y el efecto no se reaplicaba solo, por eso se
+    // veían cortinilla y navegación. Ahora se aplica al entrar,
+    // tras la rotación (post y retardos), al volver a primer plano
+    // y cada vez que las barras reaparezcan, con WindowInsets y
+    // además los flags clásicos para TV/OEM.
+    val fullscreenState = rememberUpdatedState(fullscreen)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(fullscreen, lifecycleOwner) {
         val act = ctx as? Activity
-        if (fullscreen) {
-            act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            // Inmersivo real: vídeo al 100 % de la superficie, sin
-            // barra de navegación ni cortinilla formando marco.
-            // Al tocar aparecen los controles del reproductor; las
-            // barras del sistema solo salen un momento al deslizar
-            // desde el borde y se vuelven a ocultar solas.
-            act?.window?.let { w ->
+        fun applyImmersive() {
+            val a = act ?: return
+            if (!fullscreenState.value) return
+            a.window?.let { w ->
                 WindowCompat.setDecorFitsSystemWindows(w, false)
+                if (Build.VERSION.SDK_INT >= 28)
+                    w.attributes = w.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
+                @Suppress("DEPRECATION")
+                w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                @Suppress("DEPRECATION")
+                w.decorView.systemUiVisibility =
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                 WindowCompat.getInsetsController(w, w.decorView).apply {
                     hide(WindowInsetsCompat.Type.systemBars())
                     systemBarsBehavior =
@@ -644,10 +690,58 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                 }
             }
         }
+        fun clearImmersive() {
+            val a = act ?: return
+            a.window?.let { w ->
+                @Suppress("DEPRECATION")
+                w.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                @Suppress("DEPRECATION")
+                w.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                WindowCompat.setDecorFitsSystemWindows(w, true)
+                WindowCompat.getInsetsController(w, w.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                applyImmersive()
+                act?.window?.decorView?.postDelayed({ applyImmersive() }, 350)
+            }
+        }
+        if (fullscreen) {
+            act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            applyImmersive()
+            act?.window?.decorView?.post { applyImmersive() }
+            act?.window?.decorView?.postDelayed({ applyImmersive() }, 350)
+            act?.window?.decorView?.postDelayed({ applyImmersive() }, 900)
+            // Si las barras reaparecen (rotación, foco del mando,
+            // controles), se vuelven a ocultar solas.
+            act?.window?.decorView?.setOnApplyWindowInsetsListener { v, insets ->
+                if (fullscreenState.value) v.postDelayed({ applyImmersive() }, 120)
+                insets
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+        }
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            act?.window?.decorView?.setOnApplyWindowInsetsListener(null)
+            if (!fullscreenState.value) {
+                if (!tv) act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                clearImmersive()
+            }
+        }
+    }
+    // Al salir del reproductor, barras y orientación restauradas
+    // siempre, aunque se salga desde pantalla completa.
+    DisposableEffect(Unit) {
+        onDispose {
+            val act = ctx as? Activity
             if (!tv) act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            // Al salir de pantalla completa, barras restauradas.
             act?.window?.let { w ->
+                @Suppress("DEPRECATION")
+                w.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                @Suppress("DEPRECATION")
+                w.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 WindowCompat.setDecorFitsSystemWindows(w, true)
                 WindowCompat.getInsetsController(w, w.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())

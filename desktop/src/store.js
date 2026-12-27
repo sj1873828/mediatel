@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { normalizeCatalog } = require('./msgid');
 
 let dir = null, safeStorage = null;
 const defaults = () => ({
@@ -88,9 +89,9 @@ function effectivePassword(chatId) {
 }
 function catalogFile(chatId) { return path.join(dir, `catalog-${chatId}.json`); }
 function loadCatalog(chatId) {
-  try { return JSON.parse(fs.readFileSync(catalogFile(chatId), 'utf8')); }
+  try { return normalizeCatalog(JSON.parse(fs.readFileSync(catalogFile(chatId), 'utf8'))); }
   catch (e) { return { format: 'wdcat', version: 1, revision: 0, updatedAt: '', entries: [], playlists: [] }; }
 }
-function saveCatalog(chatId, cat) { fs.writeFileSync(catalogFile(chatId), JSON.stringify(cat)); }
+function saveCatalog(chatId, cat) { fs.writeFileSync(catalogFile(chatId), JSON.stringify(normalizeCatalog(cat))); }
 function tdlibPreservedDir() { return path.join(dir, 'tdlib-preserved'); }
 module.exports = { init, get, update, save, effectivePassword, checkAccess, hashAccess, loadCatalog, saveCatalog, tdlibPreservedDir, dataDir: () => dir };

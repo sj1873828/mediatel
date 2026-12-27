@@ -36,8 +36,8 @@
   "scripts": {
     "dist": "node scripts/make-icon.js && electron-builder --linux AppImage --x64 --publish never",
     "start": "electron .",
-    "test": "node --test test/formatos.test.js test/cli.test.js test/stream.test.js",
+    "test": "node --test test/formatos.test.js test/cli.test.js test/stream.test.js test/msgid.test.js",
     "icon": "node scripts/make-icon.js"
   },
-  "version": "1.0.4"
+  "version": "1.0.5"
 }

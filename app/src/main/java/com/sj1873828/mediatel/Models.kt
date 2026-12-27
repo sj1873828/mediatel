@@ -17,6 +17,17 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
 // Autor: Ángel
+// Ids de mensaje en wdcat: el formato común (ytdltel/wdFotos,
+// viaClient) guarda el id de TDLib = id del servidor << 20.
+// Linux (teleproto) usa el id del servidor a secas y hasta su
+// 1.0.4 lo guardaba tal cual en wdcat: esas fichas no se
+// encontraban en el móvil y las de Android no se encontraban en
+// Linux, aunque el cifrado fuera correcto. Al leer se aceptan
+// ambos y se normaliza a id TDLib.
+object MsgId {
+    fun td(id: Long): Long =
+        if (id == 0L || (id >= 1_048_576L && id % 1_048_576L == 0L)) id else id shl 20
+}
 data class Channel(val chatId: Long, val title: String, var customName: String = "", var typeFilter: String = "video") {
     val displayName get() = customName.trim().ifEmpty { title }
 }
@@ -24,7 +35,7 @@ data class Part(val messageId: Long, val fileId: String?, val uniqueId: String?,
     fun json() = JSONObject().put("messageId", messageId).put("fileId", fileId ?: JSONObject.NULL)
         .put("fileUniqueId", uniqueId ?: JSONObject.NULL).put("remoteName", remoteName ?: JSONObject.NULL)
         .put("size", size).put("remoteSize", remoteSize).put("format", format ?: JSONObject.NULL)
-    companion object { fun from(o: JSONObject) = Part(o.optLong("messageId"), o.optString("fileId").ifEmpty { null },
+    companion object { fun from(o: JSONObject) = Part(MsgId.td(o.optLong("messageId")), o.optString("fileId").ifEmpty { null },
         o.optString("fileUniqueId").ifEmpty { null }, o.optString("remoteName").ifEmpty { null },
         o.optLong("size"), o.optLong("remoteSize"), o.optString("format").ifEmpty { null }) }
 }
@@ -57,7 +68,7 @@ data class Entry(
             val e = Entry(o.optString("id"), o.optString("title"), o.optString("artist").ifEmpty { null }, o.optString("type", "other"),
                 o.optLong("durationSec"), o.optLong("size"), o.optString("uploadedAt"), o.optBoolean("encrypted"),
                 o.optInt("chunkMb", 1), o.optString("mimeType").ifEmpty { null }, o.optLong("chatId"), o.optBoolean("viaClient", true),
-                o.optString("format").ifEmpty { null }, o.optBoolean("streaming"), o.optLong("originalMessageId"), o.optLong("previewMessageId"),
+                o.optString("format").ifEmpty { null }, o.optBoolean("streaming"), MsgId.td(o.optLong("originalMessageId")), MsgId.td(o.optLong("previewMessageId")),
                 arr("tags"), o.optString("userText"), mutableListOf(), o.optString("coverSmall").ifEmpty { null },
                 o.optString("coverNormal").ifEmpty { null }, o.optBoolean("favorite"), o.optLong("positionSec"), arr("playlists"),
                 o.optString("groupId").ifEmpty { null }, o.optString("groupTitle").ifEmpty { null })

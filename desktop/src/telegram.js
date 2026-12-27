@@ -4,6 +4,7 @@ const { TelegramClient, Api, utils } = require('teleproto');
 const { StringSession } = require('teleproto/sessions');
 const { CustomFile } = require('teleproto/client/uploads');
 const store = require('./store');
+const { toTdId, toServerId } = require('./msgid');
 
 let client = null;
 let entities = new Map(); // chatId marcado (string) -> entidad
@@ -16,7 +17,7 @@ function build() {
   if (!s.apiId || !s.apiHash) throw new Error('Faltan api_id y api_hash en Ajustes');
   client = new TelegramClient(new StringSession(s.session || ''), parseInt(s.apiId, 10), s.apiHash, {
     connectionRetries: 5, deviceModel: 'mediatel Linux', systemVersion: 'Linux',
-    appVersion: '1.0.4', langCode: 'es',
+    appVersion: '1.0.5', langCode: 'es',
   });
   client.setLogLevel('error');
   return client;
@@ -97,6 +98,7 @@ async function history(chatId, offsetId = 0, limit = 100) {
 }
 const messageCache = new Map(); // chatId:id -> mensaje (evita un getMessages por trozo al reproducir)
 async function message(chatId, id) {
+  id = toServerId(id); // wdcat guarda id TDLib; teleproto quiere el del servidor
   await ensure();
   const k = chatId + ':' + id;
   if (messageCache.has(k)) return messageCache.get(k);
@@ -156,10 +158,10 @@ async function sendDocument(chatId, buffer, name) {
   const file = new CustomFile(name, buffer.length, '', buffer);
   const msg = await client.sendFile(await entity(chatId), { file, forceDocument: true });
   const info = docInfo(msg);
-  return { messageId: msg.id, fileId: info && info.fileId, uniqueId: null };
+  return { messageId: toTdId(msg.id), fileId: info && info.fileId, uniqueId: null }; // a wdcat, id TDLib
 }
 async function deleteMessages(chatId, ids) {
-  const list = [...new Set(ids.filter(x => x))].map(Number);
+  const list = [...new Set(ids.filter(x => x))].map(toServerId);
   if (list.length) await client.deleteMessages(await entity(chatId), list, { revoke: true });
 }
-module.exports = { connect, login, submitCode, submitPassword, logout, ready, state, listChats, history, message, docInfo, downloadWhole, downloadThumb, downloadRange, sendDocument, deleteMessages };
+module.exports = { toTdId, toServerId, connect, login, submitCode, submitPassword, logout, ready, state, listChats, history, message, docInfo, downloadWhole, downloadThumb, downloadRange, sendDocument, deleteMessages };

@@ -8,6 +8,20 @@ de ytdltel.
 
 Autor: Ángel
 
+## Versión 1.0.6
+
+- **Compatibilidad cruzada con Linux arreglada**: el cifrado era
+  idéntico, pero cada lado guardaba el identificador de mensaje
+  en otra escala en `wdcat.bin`. Android/ytdltel guardan el id de
+  TDLib (id del servidor << 20) y Linux guardaba el id del
+  servidor a secas, así que un vídeo subido desde un dispositivo
+  no se encontraba en el otro, aunque las portadas —que van
+  dentro de wdcat— se veían en ambos. Ahora el formato común es
+  el id de TDLib y ambos lectores aceptan también los ids
+  heredados de Linux ≤ 1.0.4, normalizándolos al leer: los
+  vídeos ya subidos desde cualquiera de los dos lados quedan
+  legibles sin resubir nada. Linux equivalente: 1.0.5.
+
 ## Versión 1.0.5
 
 - **Canal protegido con contraseña de acceso**: en Ajustes, en la

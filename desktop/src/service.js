@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const C = require('./crypto');
 const store = require('./store');
 const tg = require('./telegram');
+const { toTdId, normalizeCatalog } = require('./msgid');
 
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 function typeOf(name, mime) {
@@ -31,7 +32,7 @@ async function fetchCatalog(chatId) {
       if (name === 'wdcat.bin' || (m.message || '').trim().toLowerCase() === 'wdcat.bin') {
         found++;
         try {
-          const cat = JSON.parse(C.wdcatDecode(await tg.downloadWhole(chatId, m.id), password));
+          const cat = normalizeCatalog(JSON.parse(C.wdcatDecode(await tg.downloadWhole(chatId, m.id), password)));
           if (!best || cat.revision > best.revision || (cat.revision === best.revision && cat.updatedAt > best.updatedAt)) best = cat;
         } catch (e) {
           lastCatalogError = !password
@@ -86,6 +87,7 @@ async function webdav(chatId, method, body) {
   return res;
 }
 async function pushCatalog(chatId, cat) {
+  normalizeCatalog(cat); // ids TDLib en wdcat, como Android/ytdltel
   cat.revision = (cat.revision || 0) + 1; cat.updatedAt = nowIso();
   const bytes = C.wdcatEncode(JSON.stringify(cat), store.effectivePassword(chatId));
   const oldIds = []; let offsetId = 0, scanned = 0;
@@ -277,7 +279,7 @@ async function syncOpen(chatId, cat, firstImageCover, progress) {
   msgs.reverse();
   let added = 0, groupId = null, groupTitle = null, groupCover = null;
   for (const m of msgs) {
-    if (known.has(m.id)) continue;
+    if (known.has(toTdId(m.id))) continue;
     const info = tg.docInfo(m);
     if (!info || info.name === 'wdcat.bin') continue;
     const isImage = info.kind === 'photo' || typeOf(info.name || '', info.mime) === 'image';
@@ -298,8 +300,8 @@ async function syncOpen(chatId, cat, firstImageCover, progress) {
       durationSec: info.duration || 0, size: info.size || 0, uploadedAt: nowIso(),
       encrypted: false, chunkMb: 1, mimeType: info.mime, chatId: Number(chatId) || chatId,
       viaClient: true, format: null, streaming: type === 'video' || type === 'audio',
-      originalMessageId: m.id, previewMessageId: 0, tags: [], userText: '',
-      parts: [{ messageId: m.id, fileId: info.fileId, fileUniqueId: null, remoteName: info.name, size: info.size || 0, remoteSize: info.size || 0, format: null }],
+      originalMessageId: toTdId(m.id), previewMessageId: 0, tags: [], userText: '',
+      parts: [{ messageId: toTdId(m.id), fileId: info.fileId, fileUniqueId: null, remoteName: info.name, size: info.size || 0, remoteSize: info.size || 0, format: null }],
       coverSmall: cover, coverNormal: cover, favorite: false, positionSec: 0, playlists: [],
       groupId: firstImageCover ? groupId : null, groupTitle: firstImageCover ? groupTitle : null,
     });

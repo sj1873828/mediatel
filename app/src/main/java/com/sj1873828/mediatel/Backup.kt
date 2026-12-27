@@ -144,7 +144,7 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.5")
+            .put("appVersion", "mediatel-1.0.6")
             .put("prefs", prefMap)
             .put("secure", secure)
     }
@@ -395,8 +395,8 @@ object WdFotosBackup {
                 viaClient = if (o.isNull("viaClient")) true else o.optBoolean("viaClient", true),
                 format = if (o.isNull("format")) null else o.optString("format").ifEmpty { null },
                 streaming = o.optBoolean("streaming"),
-                originalMessageId = if (o.isNull("originalMessageId")) 0 else o.optLong("originalMessageId"),
-                previewMessageId = if (o.isNull("previewMessageId")) 0 else o.optLong("previewMessageId"),
+                originalMessageId = if (o.isNull("originalMessageId")) 0 else MsgId.td(o.optLong("originalMessageId")),
+                previewMessageId = if (o.isNull("previewMessageId")) 0 else MsgId.td(o.optLong("previewMessageId")),
                 tags = o.optString("tags").split(",").map { it.trim() }
                     .filter { it.isNotEmpty() }.toMutableList(),
                 userText = o.optString("userText"),

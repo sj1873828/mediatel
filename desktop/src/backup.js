@@ -10,6 +10,7 @@ const AdmZip = require('adm-zip');
 const C = require('./crypto');
 const store = require('./store');
 const { typeOf } = require('./service');
+const { normalizeEntry } = require('./msgid');
 
 function historyEntries() {
   const out = [];
@@ -64,7 +65,7 @@ function collectMeta() {
   if (s.generalPassword) secure.encryption_password_secure = s.generalPassword;
   if (s.webdavPassword) secure.mediatel_webdav_password = s.webdavPassword;
   if (s.botChatId) secure.telegram_chat_id = s.botChatId;
-  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.1', prefs, secure };
+  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.5', prefs, secure };
 }
 function exportBytes(password) {
   const zip = new AdmZip();
@@ -195,6 +196,7 @@ function importBytes(data, password) {
       };
       if (!byChat.has(String(chatId))) byChat.set(String(chatId), store.loadCatalog(chatId));
       const cat = byChat.get(String(chatId));
+      normalizeEntry(entry); // ids TDLib, vengan de Android o de Linux heredado
       const ix = (cat.entries || []).findIndex(e => e.id === entry.id);
       if (ix >= 0) {
         if (!entry.coverSmall) entry.coverSmall = cat.entries[ix].coverSmall;

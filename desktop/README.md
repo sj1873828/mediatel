@@ -6,6 +6,18 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
+## Versión 1.0.5
+
+- **Compatibilidad cruzada con Android arreglada**: el cifrado era
+  idéntico, pero Linux guardaba en `wdcat.bin` el id de mensaje
+  del servidor a secas (teleproto) mientras Android/ytdltel
+  guardan el id de TDLib (id del servidor << 20). Un vídeo subido
+  desde un lado no se encontraba en el otro, aunque las portadas
+  se veían en ambos. Ahora Linux guarda el id de TDLib como el
+  resto y al leer acepta ambos, así que los vídeos ya subidos
+  desde Linux ≤ 1.0.4 y desde Android quedan legibles en los dos
+  sin resubir nada. Android equivalente: 1.0.6.
+
 ## Vía elegida y por qué
 
 **Electron + teleproto + electron-builder**, como wdTube:

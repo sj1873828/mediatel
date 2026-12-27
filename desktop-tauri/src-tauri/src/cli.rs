@@ -53,15 +53,15 @@ en la versión Electron. Por SSH funciona igual: la terminal no
 necesita pantalla (DISPLAY).
 
 Ejemplos:
-  ./mediatel-tauri-0.1.0.AppImage canales
-  ./mediatel-tauri-0.1.0.AppImage estado
-  ./mediatel-tauri-0.1.0.AppImage iniciar-sesion
-  ./mediatel-tauri-0.1.0.AppImage subir pelicula.mp4 --canal 2
-  ./mediatel-tauri-0.1.0.AppImage subir *.mp4 --canal \"Videoclips\"
-  MEDIATEL_CANAL=2 ./mediatel-tauri-0.1.0.AppImage subir video.mp4
-  ./mediatel-tauri-0.1.0.AppImage sincronizar --canal 1
-  ./mediatel-tauri-0.1.0.AppImage actualizar --canal 1
-  ./mediatel-tauri-0.1.0.AppImage exportar-backup ~/mediatel-backup.md
+  ./mediatel-tauri-0.1.1.AppImage canales
+  ./mediatel-tauri-0.1.1.AppImage estado
+  ./mediatel-tauri-0.1.1.AppImage iniciar-sesion
+  ./mediatel-tauri-0.1.1.AppImage subir pelicula.mp4 --canal 2
+  ./mediatel-tauri-0.1.1.AppImage subir *.mp4 --canal \"Videoclips\"
+  MEDIATEL_CANAL=2 ./mediatel-tauri-0.1.1.AppImage subir video.mp4
+  ./mediatel-tauri-0.1.1.AppImage sincronizar --canal 1
+  ./mediatel-tauri-0.1.1.AppImage actualizar --canal 1
+  ./mediatel-tauri-0.1.1.AppImage exportar-backup ~/mediatel-backup.md
 
 La subida hace lo mismo que la interfaz: preview primero, troceo,
 cifrado del canal o general, portada y ficha en wdcat.bin.

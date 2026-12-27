@@ -46,13 +46,19 @@ si un secreto sigue en `enc:` del llavero antiguo, no se pisa).
 ## Compilar
 
 ```sh
-cd src-tauri
-cargo build --release
-# AppImage (si está cargo-tauri):
-cargo tauri build --bundles appimage
+./make-appimage.sh
 ```
 
-Requiere las librerías de WebKitGTK 4.1/GTK 3 para compilar y
-ejecutar la gráfica; la CLI no necesita pantalla.
+El script compila y empaqueta la AppImage con los procesos
+auxiliares de WebKitGTK dentro (`usr/lib/webkit2gtk-4.1/`:
+WebKitNetworkProcess, WebKitWebProcess, WebKitGPUProcess e
+injected-bundle) y la ruta compilada de la librería parcheada a
+relativa, porque la 0.1.0 moría en Arch buscando
+`/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitNetworkProcess`
+(ruta Debian que allí no existe). No necesita WebKitGTK del
+sistema para ejecutar la gráfica; si faltara algo, avisa en
+español con el comando `sudo pacman -S webkit2gtk-4.1 gtk3` en
+vez de morir con SIGTRAP. Para compilar sí hacen falta las
+librerías de WebKitGTK 4.1/GTK 3; la CLI no necesita pantalla.
 
 Autor: Ángel

@@ -1,6 +1,6 @@
 [package]
 name = "mediatel-tauri"
-version = "0.1.0"
+version = "0.1.1"
 description = "mediatel para Linux (prueba Tauri/Rust): galería de canales de Telegram con wdcat, cifrado y streaming por trozos"
 authors = ["Ángel"]
 license = "GPL-3.0-or-later"

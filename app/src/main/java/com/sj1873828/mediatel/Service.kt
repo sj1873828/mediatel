@@ -65,6 +65,7 @@ object Service {
     // cada wdcat encontrado, con todas las portadas dentro, y
     // abrir el canal se hacía eterno.
     fun fetchCatalog(ctx: Context, chatId: Long): Catalog? {
+        Td.openChat(chatId)
         val password = Store.effectivePassword(ctx, chatId)
         var best: Catalog? = null; var from = 0L; var scanned = 0; var found = 0
         var firstFoundAt = -1
@@ -170,6 +171,19 @@ object Service {
     }
     // Sube wdcat.bin nuevo, borra versiones anteriores y copia a WebDAV si está configurado.
     fun pushCatalog(ctx: Context, chatId: Long, cat: Catalog) {
+        // No pisar un wdcat más nuevo subido por otro dispositivo
+        // mientras este trabajaba (p. ej. completando portadas en
+        // segundo plano al abrir): si el remoto va por delante, se
+        // fusiona antes de publicar.
+        try { val remote = fetchCatalog(ctx, chatId)
+            if (remote != null && remote.revision > cat.revision) {
+                val merged = mergeCatalogs(cat, remote)
+                cat.entries.clear(); cat.entries.addAll(merged.entries)
+                cat.playlists.clear(); cat.playlists.addAll(merged.playlists)
+                cat.revision = merged.revision
+                cat.syncCursor = merged.syncCursor; cat.syncScanned = merged.syncScanned
+                cat.syncComplete = merged.syncComplete
+            } } catch (e: Exception) { }
         cat.revision += 1; cat.updatedAt = nowIso()
         val password = Store.effectivePassword(ctx, chatId)
         val bytes = Crypto.wdcatEncode(cat.json(), password)
@@ -627,13 +641,14 @@ object Service {
         return out
     }
     data class EncryptedCount(val scanned: Int, val limit: Int, val encryptedEntries: Int,
-        val encryptedChunks: Int, val unloadedChunks: Int, val plainFiles: Int, val reachedEnd: Boolean)
+        val encryptedChunks: Int, val unloadedChunks: Int, val plainFiles: Int, val reachedEnd: Boolean, val totalEntries: Int)
     // «Saber el número de archivos»: escaneo por tandas (como
     // máximo «Número máximo de sincronizados» mensajes, para no
     // arriesgar un baneo) que cuenta los trozos cifrados del canal
     // y cuántos no están cargados en el wdcat. No modifica nada:
     // cargar/sincronizar es el paso siguiente, si Ángel quiere.
     fun countEncrypted(ctx: Context, chatId: Long, cat: Catalog, progress: (String) -> Unit): EncryptedCount {
+        Td.openChat(chatId)
         val refs = cat.entries.flatMap { e -> e.parts.map { it.messageId } + listOf(e.originalMessageId, e.previewMessageId) }.toSet()
         val limit = maxSync(ctx, chatId)
         var from = 0L; var scanned = 0; var chunks = 0; var unloaded = 0; var plain = 0
@@ -654,7 +669,7 @@ object Service {
             if (batch.size < 100) { reachedEnd = true; break }
         }
         return EncryptedCount(scanned, limit, cat.entries.count { it.encrypted },
-            chunks, unloaded, plain, reachedEnd)
+            chunks, unloaded, plain, reachedEnd, cat.entries.size)
     }
     fun deleteDead(ctx: Context, chatId: Long, cat: Catalog, ids: List<Long>): Int {
         // Nunca nada referenciado por el wdcat ni el propio wdcat:

@@ -683,9 +683,10 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                 Text("Mensajes revisados: ${r.scanned} de un máximo de ${r.limit} por tanda" +
                     if (r.reachedEnd) " (canal revisado entero)." else " (quedan mensajes más antiguos: sincroniza por tandas para seguir).", color = Muted)
                 Spacer(Modifier.height(10.dp))
-                Text("• Archivos cifrados en el wdcat: ${r.encryptedEntries}", color = OnBg)
+                Text("• Fichas en el wdcat: ${r.totalEntries} en total, ${r.encryptedEntries} cifradas", color = OnBg)
                 Text("• Trozos cifrados en el canal: ${r.encryptedChunks}", color = OnBg)
-                Text("• Trozos cifrados aún no cargados en el wdcat: ${r.unloadedChunks}", color = OnBg)
+                Text("• Diferencia (trozos cifrados en el canal que no están en el wdcat): ${r.unloadedChunks}", color = OnBg,
+                    fontWeight = FontWeight.Bold)
                 Text("• Archivos sin cifrar: ${r.plainFiles}", color = OnBg)
                 Spacer(Modifier.height(10.dp))
                 Text("«Cargar esos archivos» relee el wdcat y sincroniza la siguiente tanda, " +

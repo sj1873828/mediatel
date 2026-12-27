@@ -125,6 +125,14 @@ object Td {
         return Sent(msg.id, if (msg.chatId != 0L) msg.chatId else chatId, doc?.remote?.id, doc?.remote?.uniqueId)
     }
     fun deleteMessages(chatId: Long, ids: LongArray) { if (ids.isNotEmpty()) request(TdApi.DeleteMessages(chatId, ids, true)) }
+    fun openChat(chatId: Long) {
+        // Sin abrir el chat, TDLib puede servir el historial de su
+        // caché local sin traer aún los mensajes nuevos de otro
+        // dispositivo: al abrir un canal a veces cargaba el wdcat
+        // viejo y a veces el actualizado.
+        try { request(TdApi.OpenChat(chatId)) } catch (e: Exception) { }
+        try { request(TdApi.GetChat(chatId)) } catch (e: Exception) { }
+    }
     fun history(chatId: Long, fromId: Long, limit: Int): Array<TdApi.Message> {
         val r = request(TdApi.GetChatHistory(chatId, fromId, 0, limit, false)) as TdApi.Messages
         return r.messages ?: emptyArray()

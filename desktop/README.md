@@ -6,6 +6,20 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
+## Versión 1.0.16
+
+- **Exportar `.mediatel` de verdad y con selector de canales**:
+  al exportar aparecen los canales actuales marcados con check;
+  se desmarcan los que no se quieran y la copia incluye solo los
+  marcados, con sus contraseñas y ajustes por canal y su
+  histórico, además de la configuración general. Antes de
+  exportar se guardan los ajustes editados en pantalla, la
+  contraseña vacía usa la general de cifrado (antes no hacía
+  nada en silencio) y la copia se verifica descifrándola y
+  comprobando el archivo escrito antes de darla por exportada,
+  con ruta, canales y tamaño en el aviso. Android equivalente:
+  1.0.17, con el mismo selector al exportar.
+
 ## Versión 1.0.15
 
 - **Multimedia, un solo archivo dentro**: en la galería se ven

@@ -41,5 +41,5 @@
     "test": "node --test test/formatos.test.js test/cli.test.js test/stream.test.js test/msgid.test.js test/grande.test.js test/plain-backup.test.js test/sync.test.js",
     "icon": "node scripts/make-icon.js"
   },
-  "version": "1.0.15"
+  "version": "1.0.16"
 }

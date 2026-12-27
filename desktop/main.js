@@ -179,11 +179,27 @@ const handlers = {
     return r.canceled ? null : r.filePaths[0];
   },
   importBackup: async (filePath, password) => backup.importBytes(fs.readFileSync(filePath), password),
-  exportBackup: async password => {
-    const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), 'mediatel.mediatel') });
-    if (r.canceled) return null;
-    fs.writeFileSync(r.filePath, backup.exportBytes(password));
-    return r.filePath;
+  exportBackup: async (password, selectedIds) => {
+    // Contraseña vacía = la general de cifrado, como en Android;
+    // antes no hacía nada en silencio y parecía que no exportaba.
+    const pass = password || store.get().generalPassword;
+    if (!pass) throw new Error('Escribe una contraseña para la copia o guarda primero ' +
+      'la contraseña de cifrado general en Ajustes.');
+    const r = await dialog.showSaveDialog(win, {
+      defaultPath: path.join(app.getPath('downloads'), 'mediatel.mediatel'),
+      filters: [{ name: 'Copia mediatel', extensions: ['mediatel'] }, { name: 'Todos', extensions: ['*'] }],
+    });
+    if (r.canceled || !r.filePath) return null;
+    const bytes = backup.exportBytes(pass, selectedIds);
+    // Verificar antes y después de escribir: descifrar la copia
+    // y comprobar los canales marcados, y que el archivo en
+    // disco es exactamente esa copia.
+    const check = backup.verifyBytes(bytes, pass, selectedIds);
+    fs.writeFileSync(r.filePath, bytes);
+    const written = fs.readFileSync(r.filePath);
+    if (written.length !== bytes.length || !written.equals(bytes))
+      throw new Error('La copia no quedó bien escrita en ' + r.filePath);
+    return { path: r.filePath, bytes: written.length, channels: check.channels, entries: check.entries };
   },
   exportPlainBackup: async () => {
     const r = await dialog.showSaveDialog(win, {

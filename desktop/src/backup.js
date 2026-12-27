@@ -13,9 +13,18 @@ const store = require('./store');
 const { typeOf } = require('./service');
 const { normalizeEntry } = require('./msgid');
 
-function historyEntries() {
+// Canales a exportar: null = todos; si viene la lista de ids
+// marcados en el selector, solo esos, con sus contraseñas y
+// ajustes por canal y su histórico. Los desmarcados no viajan.
+function selectedChannels(selectedIds) {
+  const all = store.get().channels || [];
+  if (!Array.isArray(selectedIds)) return all;
+  const wanted = new Set(selectedIds.map(String));
+  return all.filter(c => wanted.has(String(c.chatId)));
+}
+function historyEntries(selectedIds) {
   const out = [];
-  for (const ch of store.get().channels) {
+  for (const ch of selectedChannels(selectedIds)) {
     for (const e of store.loadCatalog(ch.chatId).entries || []) {
       out.push({
         key: e.id, localId: e.id, name: e.title, date: e.uploadedAt, uploadedAt: e.uploadedAt,
@@ -36,16 +45,17 @@ function historyEntries() {
   }
   return out;
 }
-function collectMeta() {
+function collectMeta(selectedIds) {
   const s = store.get();
+  const channels = selectedChannels(selectedIds);
   const prefs = { ...(s.rawPrefs || {}) };
   const put = (k, t, v) => { prefs[k] = { t, v }; };
-  const first = s.channels[0];
+  const first = channels[0];
   put('wd_telegram_target_chat_id', 's', first ? String(first.chatId) : '');
   put('wd_telegram_target_chat_title', 's', first ? first.title : '');
   put('wd_telegram_encrypt', 'b', !!s.encrypt);
   put('wd_device_id', 's', s.deviceId);
-  put('mediatel_channels', 's', JSON.stringify(s.channels.map(c => ({
+  put('mediatel_channels', 's', JSON.stringify(channels.map(c => ({
     chatId: Number(c.chatId) || c.chatId, title: c.title, customName: c.customName || '', typeFilter: c.typeFilter || 'video', maxSync: c.maxSync || 1000,
   }))));
   put('mediatel_chunk_mb', 'i', s.chunkMb || 1);
@@ -56,9 +66,9 @@ function collectMeta() {
   for (const [k, v] of Object.entries(s.rawSecure || {})) {
     if (v && !k.startsWith('mediatel_channel_password_') && !k.startsWith('mediatel_channel_access_')) secure[k] = v;
   }
-  for (const c of s.channels) if (c.password) secure[`mediatel_channel_password_${c.chatId}`] = c.password;
+  for (const c of channels) if (c.password) secure[`mediatel_channel_password_${c.chatId}`] = c.password;
   // Acceso: viaja solo el verificador PBKDF2, nunca la contraseña.
-  for (const c of s.channels) if (c.accessHash) secure[`mediatel_channel_access_${c.chatId}`] = c.accessHash;
+  for (const c of channels) if (c.accessHash) secure[`mediatel_channel_access_${c.chatId}`] = c.accessHash;
   if (s.botToken) secure.telegram_bot_token = s.botToken;
   if (s.apiId) secure.telegram_api_id = String(s.apiId);
   if (s.apiHash) secure.telegram_api_hash = s.apiHash;
@@ -66,13 +76,14 @@ function collectMeta() {
   if (s.generalPassword) secure.encryption_password_secure = s.generalPassword;
   if (s.webdavPassword) secure.mediatel_webdav_password = s.webdavPassword;
   if (s.botChatId) secure.telegram_chat_id = s.botChatId;
-  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.14', prefs, secure };
+  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.16', prefs, secure };
 }
-function exportBytes(password) {
+function exportBytes(password, selectedIds) {
+  if (!password) throw new Error('Falta la contraseña para cifrar la copia .mediatel');
   const zip = new AdmZip();
-  zip.addFile('meta.json', Buffer.from(JSON.stringify(collectMeta())));
+  zip.addFile('meta.json', Buffer.from(JSON.stringify(collectMeta(selectedIds))));
   zip.addFile('wdfotos_telegram.json', Buffer.from(JSON.stringify({
-    app: 'wdFotos', kind: 'telegram-history', version: 1, entries: historyEntries(),
+    app: 'wdFotos', kind: 'telegram-history', version: 1, entries: historyEntries(selectedIds),
   })));
   const td = store.tdlibPreservedDir();
   if (fs.existsSync(td)) {
@@ -210,4 +221,31 @@ function importBytes(data, password) {
   }
   return { channels: s.channels.length, entries, hasTdlibSession: tdlibFiles.length > 0 };
 }
-module.exports = { exportBytes, importBytes, collectMeta };
+// Verificación real de una copia recién exportada: se descifra
+// con su contraseña y se comprueba que dentro van exactamente
+// los canales marcados (ni uno desmarcado, con sus contraseñas
+// por canal solo de los marcados) y su histórico.
+function verifyBytes(data, password, selectedIds) {
+  if (!C.isWdf1(data)) throw new Error('La copia exportada no tiene cabecera WDF1');
+  const zip = new AdmZip(C.decrypt1(data, password));
+  const metaEntry = zip.getEntry('meta.json');
+  if (!metaEntry) throw new Error('La copia exportada no lleva meta.json');
+  const meta = JSON.parse(metaEntry.getData().toString('utf8'));
+  const wanted = selectedChannels(selectedIds).map(c => String(c.chatId));
+  const inside = JSON.parse(meta.prefs.mediatel_channels.v || '[]')
+    .map(c => String(c.chatId));
+  if (JSON.stringify(inside) !== JSON.stringify(wanted))
+    throw new Error('La copia exportada no lleva los canales marcados');
+  for (const k of Object.keys(meta.secure || {})) {
+    const m = k.match(/^mediatel_channel_(?:password|access)_(.+)$/);
+    if (m && !wanted.includes(m[1]))
+      throw new Error('La copia exportada lleva secretos de un canal desmarcado');
+  }
+  const histEntry = zip.getEntry('wdfotos_telegram.json');
+  const entries = histEntry
+    ? (JSON.parse(histEntry.getData().toString('utf8')).entries || []) : [];
+  if (entries.some(e => !wanted.includes(String(e.chatId))))
+    throw new Error('La copia exportada lleva histórico de un canal desmarcado');
+  return { channels: inside.length, entries: entries.length };
+}
+module.exports = { exportBytes, importBytes, collectMeta, verifyBytes, selectedChannels };

@@ -1256,12 +1256,33 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Store.putSecret(ctx, "webdav_password", webdavPass)
         Store.saveChannels(ctx, channels)
     }
-    // Igual que ytdltel/wdFotos: primero se elige el archivo y
-    // después se pide la contraseña de la copia en un diálogo.
-    var pendingExport by remember { mutableStateOf<Uri?>(null) }
+    // Exportar .mediatel: primero el selector con los canales
+    // actuales marcados con check (se desmarcan los que no se
+    // quieran y la copia incluye solo los marcados, con sus
+    // contraseñas y ajustes por canal) y la contraseña; después
+    // se elige el archivo, para no dejar un .mediatel vacío si
+    // se cancela. Importar: primero el archivo, luego la clave.
+    var showExport by remember { mutableStateOf(false) }
+    var exportSelection by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var exportPassword by remember { mutableStateOf("") }
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        if (uri != null) pendingExport = uri }
+        if (uri != null) run("Exportando copia cifrada…") { saveAll()
+            val bytes = WdFotosBackup.exportBytes(ctx, exportPassword, exportSelection)
+            ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                ?: throw Exception("No se pudo escribir el archivo")
+            // Verificar de verdad: releer lo escrito, que sea
+            // exactamente la copia y que dentro vayan solo los
+            // canales marcados.
+            val written = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw Exception("No se pudo releer el archivo exportado")
+            if (!written.contentEquals(bytes))
+                throw Exception("La copia no quedó bien escrita en el archivo elegido")
+            val (nChannels, nEntries) =
+                WdFotosBackup.verifyExport(ctx, written, exportPassword, exportSelection)
+            "Copia .mediatel exportada y verificada donde elegiste: " +
+                "$nChannels canal(es) marcado(s), $nEntries ficha(s), " +
+                "${written.size / 1024} KB. Se puede importar en mediatel, ytdltel y wdFotos" } }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) pendingImport = uri }
     val plainBackupLauncher = rememberLauncherForActivityResult(
@@ -1279,20 +1300,68 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         webdavUrl = Store.get(ctx, "webdav_url"); webdavUser = Store.get(ctx, "webdav_user")
         webdavPass = Store.secret(ctx, "webdav_password")
     }
-    if (pendingExport != null || pendingImport != null) {
-        val importing = pendingImport != null
-        var pass by remember(pendingExport, pendingImport) { mutableStateOf("") }
-        AlertDialog(onDismissRequest = { pendingExport = null; pendingImport = null },
+    if (showExport) {
+        var pass by remember { mutableStateOf("") }
+        var selected by remember { mutableStateOf(channels.map { it.chatId }.toSet()) }
+        var dialogError by remember { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { showExport = false },
+            title = { Text("Exportar copia .mediatel") },
+            text = { Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                Text("Canales que irán en la copia, marcados. Desmarca los que no " +
+                    "quieras: la exportación incluirá solo los marcados, con sus " +
+                    "contraseñas y ajustes por canal, además de la configuración " +
+                    "general y la sesión.", color = Muted)
+                if (channels.isEmpty())
+                    Text("Sin canales: se exportará solo la configuración.",
+                        color = Muted, modifier = Modifier.padding(top = 10.dp))
+                channels.forEach { ch ->
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            selected = if (ch.chatId in selected)
+                                selected - ch.chatId else selected + ch.chatId }) {
+                        Checkbox(ch.chatId in selected, { checked ->
+                            selected = if (checked) selected + ch.chatId
+                                else selected - ch.chatId })
+                        Text(ch.displayName +
+                            if (ch.customName.isNotBlank() && ch.customName != ch.title)
+                                " (${ch.title})" else "", color = OnBg)
+                    }
+                }
+                Text("Se exportarán ${selected.size} de ${channels.size} canal(es).",
+                    color = Muted, modifier = Modifier.padding(top = 6.dp))
+                RoundedField(pass, { pass = it }, Modifier.fillMaxWidth().padding(top = 10.dp),
+                    label = { Text("Contraseña de la copia (vacía = la general)") },
+                    password = true)
+                if (dialogError.isNotEmpty())
+                    Text(dialogError, color = Color(0xFFFF8A80),
+                        modifier = Modifier.padding(top = 8.dp))
+            } },
+            confirmButton = { TextButton(onClick = {
+                if (pass.isEmpty() && encPass.isEmpty()) {
+                    dialogError = "Escribe una contraseña para la copia o guarda " +
+                        "primero la contraseña de cifrado general en Ajustes."
+                } else {
+                    exportSelection = selected
+                    exportPassword = pass.ifEmpty { encPass }
+                    showExport = false
+                    exportLauncher.launch("mediatel.mediatel")
+                }
+            }) { Text("Exportar") } },
+            dismissButton = { TextButton(onClick = { showExport = false }) {
+                Text("Cancelar") } })
+    }
+    if (pendingImport != null) {
+        var pass by remember(pendingImport) { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { pendingImport = null },
             title = { Text("Copia mediatel") },
             text = { Column {
-                Text(if (importing) "Contraseña de la copia que vas a importar (la misma con la que se exportó en ytdltel/wdFotos)."
-                     else "Contraseña para cifrar la copia. La necesitarás para importarla en ytdltel, wdFotos o mediatel.", color = Muted)
+                Text("Contraseña de la copia que vas a importar (la misma con la que se exportó en ytdltel/wdFotos).", color = Muted)
                 RoundedField(pass, { pass = it }, Modifier.fillMaxWidth().padding(top = 10.dp),
                     label = { Text("Contraseña de la copia mediatel") }, password = true)
             } },
             confirmButton = { TextButton(onClick = {
-                val uri = pendingImport ?: pendingExport!!; pendingExport = null; pendingImport = null
-                if (importing) run("Importando copia cifrada…") {
+                val uri = pendingImport!!; pendingImport = null
+                run("Importando copia cifrada…") {
                     val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                         ?: throw Exception("No se pudo leer el archivo")
                     val result = try { WdFotosBackup.importBytes(ctx, bytes, pass) }
@@ -1304,13 +1373,9 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                         if (ready) " y sesión de Telegram activa, sin pedir código."
                         else " · Estado de sesión: ${Td.authState}" +
                             if (Td.lastError.isNotEmpty()) " (${Td.lastError})" else ""
-                } else run("Exportando copia cifrada…") { saveAll()
-                    val bytes = WdFotosBackup.exportBytes(ctx, pass.ifEmpty { encPass })
-                    ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                        ?: throw Exception("No se pudo escribir el archivo")
-                    "Copia mediatel (.mediatel) exportada: se puede importar en mediatel, ytdltel y wdFotos" }
+                }
             }) { Text("Continuar") } },
-            dismissButton = { TextButton(onClick = { pendingExport = null; pendingImport = null }) { Text("Cancelar") } })
+            dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("Cancelar") } })
     }
 
     if (confirmPlainBackup) {
@@ -1477,9 +1542,9 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             "wdcat restaurado: ${cat.entries.size} fichas" } }
         Spacer(Modifier.height(16.dp))
         Text("Copia cifrada mediatel (.mediatel)", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
-        Text("Archivo .mediatel, compatible con las copias .wdfotos de ytdltel/wdFotos (por dentro sigue el mismo formato, con app wdFotos, para que se pueda importar allí). Sesión, canales y ajustes de Telegram.", color = Muted)
+        Text("Archivo .mediatel, compatible con las copias .wdfotos de ytdltel/wdFotos (por dentro sigue el mismo formato, con app wdFotos, para que se pueda importar allí). Sesión, canales y ajustes de Telegram. Al exportar aparecen tus canales marcados con check: desmarca los que no quieras y la copia llevará solo los marcados, con sus contraseñas y ajustes por canal.", color = Muted)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill("Exportar copia") { exportLauncher.launch("mediatel.mediatel") }
+            Pill("Exportar copia") { saveAll(); showExport = true }
             Pill("Importar copia") { importLauncher.launch(arrayOf("*/*")) }
         }
         Spacer(Modifier.height(16.dp))

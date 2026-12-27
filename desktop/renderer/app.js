@@ -80,6 +80,27 @@ async function promptModal(title, label, password, initial) {
   setTimeout(() => $('mInput') && $('mInput').focus(), 50);
   return p;
 }
+// Exportar .mediatel: listado de canales actuales marcados con
+// check; se desmarcan los que no se quieran y la copia incluye
+// solo los marcados, con sus contraseñas/ajustes por canal.
+async function exportModal() {
+  const rows = S.channels.map(c => `<label style="display:block;margin:6px 0">
+      <input type="checkbox" class="expChan" value="${esc(String(c.chatId))}" checked style="width:auto">
+      ${esc(c.customName || c.title)}${c.customName && c.customName !== c.title
+        ? ` <span class="muted">(${esc(c.title)})</span>` : ''}</label>`).join('');
+  const p = modal(`<h2>Exportar copia .mediatel</h2>
+    <p class="muted">Canales que irán en la copia, marcados. Desmarca los que no
+      quieras: la exportación incluirá solo los marcados, con sus contraseñas
+      y ajustes por canal, además de la configuración general.</p>
+    ${rows || '<p class="muted">Sin canales: se exportará solo la configuración.</p>'}
+    <label>Contraseña para la copia (vacía = la general de cifrado)</label>
+    <input id="mPass" type="password" value="">
+    <div class="btnrow"><button class="btn primary"
+      onclick="_modalClose({password:document.getElementById('mPass').value,ids:[...document.querySelectorAll('.expChan:checked')].map(x=>x.value)})">Exportar</button>
+    <button class="btn" onclick="_modalClose(null)">Cancelar</button></div>`);
+  addEyes($('modalBox'));
+  return p;
+}
 async function confirmModal(title, text) {
   return modal(`<h2>${esc(title)}</h2><p>${esc(text)}</p>
     <div class="btnrow"><button class="btn primary" onclick="_modalClose(true)">Sí</button>
@@ -664,7 +685,9 @@ async function renderSettings() {
       (por dentro sigue el mismo formato, con app wdFotos, para poder importarla allí).
       Al importar se aplican
       cuenta, canales y ajustes; en Linux la sesión es propia, así que la primera vez te pedirá
-      el código de Telegram una vez.</p>
+      el código de Telegram una vez. Al exportar aparecen tus canales marcados con
+      check: desmarca los que no quieras y la copia llevará solo los marcados,
+      con sus contraseñas y ajustes por canal.</p>
     <div class="btnrow"><button class="btn primary" id="importBtn">Importar copia</button>
       <button class="btn" id="exportBtn">Exportar copia</button></div>
     <h2>Backup en claro (Markdown)</h2>
@@ -739,10 +762,17 @@ async function renderSettings() {
     } catch (e) { status(e.message); }
   };
   $('exportBtn').onclick = async () => {
-    const password = await promptModal('Exportar copia', 'Contraseña para la copia', true);
-    if (!password) return;
-    try { const p = await call('exportBackup', password); if (p) status('Copia exportada en ' + p); }
-    catch (e) { status(e.message); }
+    // Guardar antes lo editado en Ajustes: la copia debe llevar
+    // la configuración y los canales tal como se ven ahora.
+    S = await call('saveSettings', { ...collect(), channels: collectChannels() });
+    const sel = await exportModal();
+    if (!sel) return;
+    try {
+      const r = await call('exportBackup', sel.password, sel.ids);
+      if (r) status(`Copia .mediatel exportada y verificada en ${r.path} ` +
+        `(${r.channels} canal(es), ${r.entries} ficha(s), ${Math.round(r.bytes / 1024)} KB)`);
+      else status('Exportación cancelada: no se ha escrito ningún archivo');
+    } catch (e) { status('No se pudo exportar: ' + e.message); }
   };
   $('plainBackupBtn').onclick = async () => {
     if (!await confirmModal('⚠️ Backup en claro con secretos',

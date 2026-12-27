@@ -36,13 +36,24 @@ object WdFotosBackup {
     private fun rawPrefs(context: Context) =
         context.getSharedPreferences("pho_prefs", Context.MODE_PRIVATE)
 
-    fun exportBytes(context: Context, password: String): ByteArray {
+    // Canales a exportar: null = todos; si viene el conjunto de
+    // ids marcados en el selector, solo esos, con sus
+    // contraseñas y ajustes por canal y su histórico. Los
+    // desmarcados no viajan en la copia.
+    private fun selectedChannels(context: Context, selectedChatIds: Set<Long>?): List<Channel> {
+        val all = Store.channels(context)
+        return if (selectedChatIds == null) all
+            else all.filter { it.chatId in selectedChatIds }
+    }
+
+    fun exportBytes(context: Context, password: String,
+                    selectedChatIds: Set<Long>? = null): ByteArray {
         val wasStarted = Td.started
         if (wasStarted) Td.close()
         try {
             val zipBytes = ByteArrayOutputStream()
             ZipOutputStream(zipBytes).use { zip ->
-                val meta = collectMeta(context).toString().toByteArray(Charsets.UTF_8)
+                val meta = collectMeta(context, selectedChatIds).toString().toByteArray(Charsets.UTF_8)
                 zip.putNextEntry(ZipEntry("meta.json"))
                 zip.write(meta)
                 zip.closeEntry()
@@ -51,7 +62,7 @@ object WdFotosBackup {
                     .put("app", "wdFotos")
                     .put("kind", "telegram-history")
                     .put("version", 1)
-                    .put("entries", historyEntries(context))
+                    .put("entries", historyEntries(context, selectedChatIds))
                     .toString().toByteArray(Charsets.UTF_8)
                 zip.putNextEntry(ZipEntry("wdfotos_telegram.json"))
                 zip.write(history)
@@ -73,7 +84,8 @@ object WdFotosBackup {
         }
     }
 
-    private fun collectMeta(context: Context): JSONObject {
+    private fun collectMeta(context: Context, selectedChatIds: Set<Long>?): JSONObject {
+        val channels = selectedChannels(context, selectedChatIds)
         val prefMap = JSONObject()
         fun putPref(key: String, value: Any) {
             val item = JSONObject()
@@ -94,7 +106,7 @@ object WdFotosBackup {
             if (value != null) putPref(key, value)
         }
         // Estado actual de mediatel, en claves de wdFotos.
-        val first = Store.channels(context).firstOrNull()
+        val first = channels.firstOrNull()
         putPref("wd_telegram_target_chat_id", first?.chatId?.toString() ?: "")
         putPref("wd_telegram_target_chat_title", first?.title ?: "")
         putPref("wd_telegram_topic_id", Store.get(context, "topic_id"))
@@ -103,7 +115,7 @@ object WdFotosBackup {
         // Ajustes propios de mediatel (las demás apps los conservan
         // como claves originales al reexportar).
         putPref("mediatel_channels", JSONArray().apply {
-            Store.channels(context).forEach {
+            channels.forEach {
                 put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter).put("maxSync", it.maxSync))
             }
         }.toString())
@@ -123,7 +135,7 @@ object WdFotosBackup {
         }
         // Contraseñas propias por canal, como claves extra que
         // ytdltel/wdFotos ignoran al importar (compatibilidad intacta).
-        for (channel in Store.channels(context)) {
+        for (channel in channels) {
             val value = Store.channelPassword(context, channel.chatId)
             if (value.isNotEmpty()) secure.put("mediatel_channel_password_${channel.chatId}", value)
             // Contraseña de acceso: viaja solo su verificador
@@ -152,9 +164,9 @@ object WdFotosBackup {
 
     // Histórico en el formato de ytdltel/wdFotos, desde los
     // catálogos locales de cada canal.
-    private fun historyEntries(context: Context): JSONArray {
+    private fun historyEntries(context: Context, selectedChatIds: Set<Long>?): JSONArray {
         val out = JSONArray()
-        for (channel in Store.channels(context)) {
+        for (channel in selectedChannels(context, selectedChatIds)) {
             for (e in Store.loadCatalog(context, channel.chatId).entries) {
                 out.put(JSONObject()
                     .put("key", e.id)
@@ -196,6 +208,59 @@ object WdFotosBackup {
             }
         }
         return out
+    }
+
+    // Verificación real de una copia recién exportada: se
+    // descifra con su contraseña y se comprueba que dentro van
+    // exactamente los canales marcados (ni uno desmarcado, con
+    // sus contraseñas por canal solo de los marcados) y su
+    // histórico. Devuelve canales y fichas que lleva.
+    fun verifyExport(context: Context, data: ByteArray, password: String,
+                     selectedChatIds: Set<Long>? = null): Pair<Int, Int> {
+        if (!Crypto.isWdf1(data))
+            throw Exception("La copia exportada no tiene cabecera WDF1")
+        val zip = Crypto.decrypt1(data, password)
+        var meta: JSONObject? = null
+        var entries = JSONArray()
+        ZipInputStream(ByteArrayInputStream(zip)).use { input ->
+            var entry = input.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val bytes = input.readBytes()
+                    when (entry.name) {
+                        "meta.json" -> meta = JSONObject(String(bytes, Charsets.UTF_8))
+                        "wdfotos_telegram.json", "mediatel_telegram.json" ->
+                            entries = JSONObject(String(bytes, Charsets.UTF_8))
+                                .optJSONArray("entries") ?: JSONArray()
+                    }
+                }
+                entry = input.nextEntry
+            }
+        }
+        val metaJson = meta ?: throw Exception("La copia exportada no lleva meta.json")
+        val wanted = selectedChannels(context, selectedChatIds).map { it.chatId }
+        val insideText = metaJson.optJSONObject("prefs")
+            ?.optJSONObject("mediatel_channels")?.optString("v") ?: "[]"
+        val insideArray = JSONArray(insideText)
+        val inside = (0 until insideArray.length())
+            .map { insideArray.getJSONObject(it).getLong("chatId") }
+        if (inside != wanted)
+            throw Exception("La copia exportada no lleva los canales marcados")
+        val secure = metaJson.optJSONObject("secure")
+        if (secure != null) for (key in secure.keys()) {
+            val id = key.removePrefix("mediatel_channel_password_")
+                .removePrefix("mediatel_channel_access_").toLongOrNull()
+            if ((key.startsWith("mediatel_channel_password_") ||
+                    key.startsWith("mediatel_channel_access_")) &&
+                id != null && id !in wanted)
+                throw Exception("La copia exportada lleva secretos de un canal desmarcado")
+        }
+        for (i in 0 until entries.length()) {
+            val chatId = entries.optJSONObject(i)?.optLong("chatId") ?: 0L
+            if (chatId != 0L && chatId !in wanted)
+                throw Exception("La copia exportada lleva histórico de un canal desmarcado")
+        }
+        return inside.size to entries.length()
     }
 
     data class ImportResult(val channels: Int, val entries: Int, val hasSession: Boolean)

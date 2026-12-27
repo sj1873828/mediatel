@@ -74,3 +74,44 @@ test('copia .wdfotos: exportar e importar con las reglas de Android', () => {
   assert.equal(store.effectivePassword('-100123'), 'propia');
   assert.throws(() => backup.importBytes(bytes, 'mala'), /Contraseña de la copia incorrecta/);
 });
+test('exportar .mediatel solo con los canales marcados', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mediatel-test-sel-'));
+  const store = require('../src/store');
+  store.init(dir, null);
+  store.update({
+    apiId: '999', apiHash: 'hash', phone: '+34000000001', generalPassword: 'general',
+    channels: [
+      { chatId: '-1001', title: 'Uno', customName: '', typeFilter: 'video', password: 'clave-uno' },
+      { chatId: '-1002', title: 'Dos', customName: 'Mi dos', typeFilter: 'audio', password: 'clave-dos' },
+    ],
+  });
+  // Verificador de acceso del canal dos, como lo guarda la app.
+  store.get().channels[1].accessHash = 'v1:c2Fs:cGFzcw==';
+  for (const id of ['-1001', '-1002']) store.saveCatalog(id, {
+    format: 'wdcat', version: 1, revision: 1, playlists: [],
+    entries: [{ id: 'e' + id, title: 'f' + id + '.mp4', type: 'video', size: 1,
+      uploadedAt: '', encrypted: true, chunkMb: 1, chatId: Number(id), tags: [], parts: [] }],
+  });
+  const backup = require('../src/backup');
+  const AdmZip = require('adm-zip');
+  const metaOf = bytes => JSON.parse(
+    new AdmZip(C.decrypt1(bytes, 'copia')).getEntry('meta.json').getData().toString());
+  // Solo el canal dos marcado: ni el uno ni sus secretos/histórico.
+  const bytes = backup.exportBytes('copia', ['-1002']);
+  assert.deepEqual(backup.verifyBytes(bytes, 'copia', ['-1002']), { channels: 1, entries: 1 });
+  const meta = metaOf(bytes);
+  assert.deepEqual(JSON.parse(meta.prefs.mediatel_channels.v).map(c => c.chatId), [-1002]);
+  assert.equal(meta.prefs.wd_telegram_target_chat_id.v, '-1002');
+  assert.equal(meta.secure['mediatel_channel_password_-1002'], 'clave-dos');
+  assert.equal(meta.secure['mediatel_channel_access_-1002'], 'v1:c2Fs:cGFzcw==');
+  assert.equal(meta.secure['mediatel_channel_password_-1001'], undefined);
+  assert.equal(meta.secure.encryption_password_secure, 'general');
+  const r = backup.importBytes(bytes, 'copia');
+  assert.equal(r.channels, 1);
+  assert.equal(store.get().channels[0].title, 'Dos');
+  assert.equal(store.get().channels[0].password, 'clave-dos');
+  // Sin selección (compatibilidad): todos los canales.
+  const all = backup.exportBytes('copia');
+  assert.equal(backup.verifyBytes(all, 'copia').channels, 1); // tras importar solo queda Dos
+  assert.throws(() => backup.exportBytes('', ['-1002']), /Falta la contraseña/);
+});

@@ -27,7 +27,7 @@ function line(out, label, value) {
   out.push(`- ${label}: ${v}`);
 }
 
-function markdown(s, now = new Date(), version = '1.0.14') {
+function markdown(s, now = new Date(), version = '1.0.16') {
   const out = [];
   out.push('# Backup de mediatel (Linux)', '');
   out.push('> ⚠️ **Archivo en claro con secretos.** Contiene credenciales de Telegram, la sesión ' +

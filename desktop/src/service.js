@@ -255,11 +255,24 @@ async function upload(chatId, cat, filePath, coverB64, durationSec, progress, op
     } catch (e) {}
   }
   const sentIds = [];
+  const startedAt = Date.now();
+  const emitProgress = (doneParts) => {
+    if (!progress) return;
+    const bytesDone = Math.min(data.length, doneParts * chunkBytes);
+    const elapsed = (Date.now() - startedAt) / 1000;
+    const speedBps = elapsed > 0.5 && bytesDone > 0 ? bytesDone / elapsed : 0;
+    const partsCount = data.length <= chunkBytes ? 1 : Math.ceil(data.length / chunkBytes);
+    progress({ kind: 'upload', file: name, part: doneParts, parts: partsCount,
+      percent: data.length ? Math.round(bytesDone / data.length * 100) : 100,
+      bytesDone, bytesTotal: data.length, speedBps,
+      etaSec: speedBps > 0 ? Math.max(0, Math.round((data.length - bytesDone) / speedBps)) : null });
+  };
   try {
     const partsCount = data.length <= chunkBytes ? 1 : Math.ceil(data.length / chunkBytes);
+    emitProgress(0);
     entry.format = partsCount > 1 ? 'PARTS' : encrypt && entry.streaming ? 'WDF2' : encrypt ? 'WDF1' : null;
     for (let idx = 0; idx < partsCount; idx++) {
-      if (progress) progress(`Subiendo ${name}: trozo ${idx + 1} de ${partsCount} (${Math.round(idx / partsCount * 100)} %)`);
+      emitProgress(idx);
       const plain = data.subarray(idx * chunkBytes, Math.min(data.length, (idx + 1) * chunkBytes));
       let toSend, remoteName, fmt;
       if (encrypt) {
@@ -274,6 +287,7 @@ async function upload(chatId, cat, filePath, coverB64, durationSec, progress, op
       sentIds.push(sent.messageId);
       entry.parts.push({ messageId: sent.messageId, fileId: sent.fileId, fileUniqueId: null, remoteName, size: plain.length, remoteSize: toSend.length, format: fmt });
       if (idx === 0) entry.originalMessageId = sent.messageId;
+      emitProgress(idx + 1);
     }
   } catch (e) {
     try { await tg.deleteMessages(chatId, [...sentIds, entry.previewMessageId]); } catch (x) {}

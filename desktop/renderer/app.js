@@ -24,7 +24,28 @@ const cover = e => (e.coverNormal || e.coverSmall)
 const fmtDur = s => !s ? '' : (s >= 3600 ? Math.floor(s/3600) + ':' : '') +
   String(Math.floor(s % 3600 / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
 function status(t) { $('status').textContent = t || ''; }
-window.api.onProgress(t => status(t));
+function fmtSpeed(bps) {
+  if (!bps) return '';
+  return bps >= 1048576 ? ` · ${(bps / 1048576).toFixed(1)} MB/s`
+    : ` · ${Math.max(1, Math.round(bps / 1024))} KB/s`;
+}
+function fmtEta(sec) {
+  if (sec === null || sec === undefined) return '';
+  return sec >= 60 ? ` · quedan ~${Math.floor(sec / 60)} min ${sec % 60} s` : ` · quedan ~${sec} s`;
+}
+let uploadFileInfo = '';
+window.api.onProgress(t => {
+  if (t && typeof t === 'object' && t.kind === 'upload') {
+    const bar = $('uploadBar');
+    bar.classList.remove('hidden');
+    bar.setAttribute('aria-valuenow', t.percent);
+    $('uploadFill').style.width = t.percent + '%';
+    $('uploadBarText').textContent =
+      `⬆ ${uploadFileInfo}${t.file} — trozo ${Math.min(t.part + (t.percent < 100 ? 1 : 0), t.parts)} de ${t.parts} · ${t.percent} %` +
+      fmtSpeed(t.speedBps) + fmtEta(t.etaSec);
+    if (t.percent >= 100) setTimeout(() => bar.classList.add('hidden'), 2500);
+  } else status(t);
+});
 window.api.onAuthPrompt(async kind => {
   if (kind === 'code') {
     const code = await promptModal('Código de Telegram', 'Escribe el código que te ha llegado a Telegram');
@@ -459,7 +480,9 @@ function canvasJpeg(source, w, h) {
 }
 async function uploadFiles() {
   const files = await call('pickFiles');
-  for (const f of files) {
+  for (let fi = 0; fi < files.length; fi++) {
+    const f = files[fi];
+    uploadFileInfo = files.length > 1 ? `[${fi + 1}/${files.length}] ` : '';
     const name = f.split('/').pop();
     const dup = (catalog.entries || []).some(e => e.title === name);
     if (dup && !await confirmModal('Posible duplicado', `Ya hay un archivo llamado «${name}» en este canal. ¿Subirlo igualmente?`)) continue;
@@ -469,6 +492,7 @@ async function uploadFiles() {
       status('Subido ' + name);
     } catch (e) { status('Error subiendo ' + name + ': ' + e.message); }
   }
+  uploadFileInfo = '';
   if (files.length) { const r = await call('loadChannel', channel.chatId); catalog = r.catalog; renderGallery(); }
 }
 $('settingsBtn').onclick = renderSettings;

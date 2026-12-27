@@ -23,6 +23,9 @@ Autor: Ángel
   nombre visible; por dentro el mismo formato compatible
   (`app:"wdFotos"`), e importa igual las copias `.wdfotos`.
   Android equivalente: 1.0.7.
+- **Barra de progreso de subida** en gráfica y terminal: archivo
+  actual, trozos subidos/total, porcentaje, velocidad y tiempo
+  estimado cuando es fiable, sin bloquear la interfaz.
 - **Botón «Crear wdcat vacío»** en Ajustes por canal, con
   confirmación, y comando `crear-wdcat --canal N` en terminal.
   Script Python `desktop/tools/crear-wdcat.py` (copia también en

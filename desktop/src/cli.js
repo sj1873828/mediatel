@@ -245,8 +245,23 @@ async function run(argv, deps) {
       const type = service.typeOf(name, null);
       const { coverB64, durationSec, aviso } = await cover.coverAndDuration(file, segundo, type);
       if (aviso) log(`${name}: ${aviso}`);
+      const tty = isTTY !== undefined ? isTTY : !!(process.stdout && process.stdout.isTTY);
+      const bar = (p) => {
+        const width = 28;
+        const filled = Math.round(width * p.percent / 100);
+        const speed = p.speedBps >= 1048576 ? ` ${(p.speedBps / 1048576).toFixed(1)} MB/s`
+          : p.speedBps ? ` ${Math.max(1, Math.round(p.speedBps / 1024))} KB/s` : '';
+        const eta = p.etaSec === null || p.etaSec === undefined ? ''
+          : p.etaSec >= 60 ? ` quedan ~${Math.floor(p.etaSec / 60)}m ${p.etaSec % 60}s` : ` quedan ~${p.etaSec}s`;
+        const line = `  [${'█'.repeat(filled)}${'░'.repeat(width - filled)}] ${p.percent} %` +
+          ` trozo ${Math.min(p.part + (p.percent < 100 ? 1 : 0), p.parts)}/${p.parts}${speed}${eta}`;
+        if (tty && process.stdout.write) {
+          process.stdout.write('\r' + line.padEnd(90) + (p.percent >= 100 ? '\n' : ''));
+        } else log(line);
+      };
       const entry = await service.upload(channel.chatId, catalog, file, coverB64, durationSec,
-        t => log('  ' + t), { encrypt, chunkMb: troceoMb || undefined });
+        t => { if (t && typeof t === 'object' && t.kind === 'upload') bar(t); else log('  ' + t); },
+        { encrypt, chunkMb: troceoMb || undefined });
       log(`✓ Subido ${name} a «${visibleName(channel)}»: ${entry.parts.length} trozo(s), ficha en wdcat.bin.`);
     } catch (e) {
       failures++;

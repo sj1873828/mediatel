@@ -65,3 +65,8 @@ main { padding:8px 16px 32px; }
 .lockcard{aspect-ratio:2/3;background:#1d3557;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:54px;color:#9fb3cc}
 .lockcard div{font-size:16px;font-weight:bold}
 .btn.eye{padding:6px 10px;margin-left:6px}
+
+#uploadBar{position:sticky;top:60px;z-index:6;margin:0 16px 8px;padding:10px 14px;background:#161b22;border:1px solid #30363d;border-radius:16px}
+#uploadBarText{font-size:14px;color:#e6edf3;margin-bottom:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#uploadTrack{height:12px;background:#21262d;border-radius:999px;overflow:hidden}
+#uploadFill{height:100%;width:0;background:#5ba0e1;border-radius:999px;transition:width .3s ease}

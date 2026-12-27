@@ -88,10 +88,11 @@ test('subir a canal nuevo: wdcat creado y progreso', async () => {
   const a = deps({ channels, apiId: '1', apiHash: 'h', session: 's', chunkMb: 1, captureSec: 30 });
   a.deps.service.loadChannel = async () => ({ catalog: { entries: [] }, error: '', created: true });
   a.deps.service.upload = async (chatId, cat, file, cover, dur, progress) => {
-    progress('Subiendo x: trozo 1 de 1 (0 %)'); return { parts: [1] };
+    progress({kind:'upload',file:'x',part:1,parts:1,percent:100,bytesDone:1,bytesTotal:1,speedBps:1048576,etaSec:0}); return { parts: [1] };
   };
   assert.equal(await cli.run(['subir', f, '--canal', '2'], a.deps), 0);
   assert.match(a.lines.join('\n'), /wdcat\.bin creado/);
+  assert.match(a.lines.join('\n'), /100 %/);
   assert.match(a.lines.join('\n'), /✓ Subido/);
   fs.unlinkSync(f);
 });

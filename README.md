@@ -19,6 +19,9 @@ Autor: Ángel
   `app:"wdFotos"`, histórico y sesión), así que se sigue pudiendo
   importar en ytdltel/wdFotos, y mediatel importa igual las copias
   antiguas `.wdfotos`. Linux equivalente: 1.0.6.
+- **Botón «Crear wdcat vacío»** en Ajustes, en la tarjeta de cada
+  canal, con confirmación: lo crea solo si no existe; si ya hay
+  uno, no lo pisa y lo dice.
 
 ## Versión 1.0.6
 

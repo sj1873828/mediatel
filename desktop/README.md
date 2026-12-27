@@ -23,6 +23,19 @@ Autor: Ángel
   nombre visible; por dentro el mismo formato compatible
   (`app:"wdFotos"`), e importa igual las copias `.wdfotos`.
   Android equivalente: 1.0.7.
+- **Botón «Crear wdcat vacío»** en Ajustes por canal, con
+  confirmación, y comando `crear-wdcat --canal N` en terminal.
+  Script Python `desktop/tools/crear-wdcat.py` (copia también en
+  Dropbox `/dropbox/skills/crear-wdcat.py`): lee la misma
+  configuración `~/.config/mediatel/settings.json` para listar
+  canales y delega en la AppImage, que tiene la sesión guardada:
+
+```sh
+python3 crear-wdcat.py --listar
+python3 crear-wdcat.py --canal 2
+MEDIATEL_CANAL="Videoclips" python3 crear-wdcat.py
+./mediatel-linux-1.0.6.AppImage crear-wdcat --canal 1
+```
 
 ## Versión 1.0.5
 

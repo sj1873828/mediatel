@@ -16,6 +16,8 @@ Uso:
                                         Sube sin abrir la ventana
   mediatel sincronizar --canal <número|nombre|id>
                                         Cataloga lo que ya hay en el canal
+  mediatel crear-wdcat --canal <número|nombre|id>
+                                        Crea wdcat.bin vacío si no existe
   mediatel ayuda                        Esta ayuda
 
 Si el canal es nuevo y aún no tiene wdcat.bin, no pasa nada: se
@@ -64,7 +66,7 @@ function parseArgs(argv, env) {
   if (['version', '--version', '-v'].includes(first)) { out.cmd = 'version'; return out; }
   if (first === 'canales') { out.cmd = 'canales'; return out; }
   if (first === 'estado') { out.cmd = 'estado'; return out; }
-  if (!['subir', 'sincronizar', 'iniciar-sesion'].includes(first)) {
+  if (!['subir', 'sincronizar', 'crear-wdcat', 'iniciar-sesion'].includes(first)) {
     out.error = `Comando no conocido: ${first}. Prueba «mediatel ayuda».`; return out; }
   out.cmd = first;
   for (let i = 1; i < args.length; i++) {
@@ -216,6 +218,10 @@ async function run(argv, deps) {
       return 3;
     }
   } catch (e) { error('No se pudo conectar con Telegram: ' + e.message + '\nSolución: revisa la conexión y repite el comando.'); return 1; }
+  if (opts.cmd === 'crear-wdcat') {
+    try { const r = await service.createWdcatIfMissing(channel.chatId); log(r.message); return 0; }
+    catch (e) { error('Error creando wdcat: ' + e.message); return 1; }
+  }
   const loaded = await service.loadChannel(channel.chatId, { create: true });
   const catalog = loaded.catalog;
   if (loaded.created) log('Canal nuevo: wdcat.bin creado vacío; se irá llenando.');
@@ -252,6 +258,6 @@ async function run(argv, deps) {
 }
 const isCli = argv => {
   const first = argv.find(a => !a.startsWith('--ozone') && !a.startsWith('--no-sandbox'));
-  return !!first && ['subir', 'canales', 'estado', 'iniciar-sesion', 'sincronizar', 'ayuda', '--help', '-h', 'help', 'version', '--version', '-v'].includes(first);
+  return !!first && ['subir', 'canales', 'estado', 'iniciar-sesion', 'sincronizar', 'crear-wdcat', 'ayuda', '--help', '-h', 'help', 'version', '--version', '-v'].includes(first);
 };
 module.exports = { AYUDA, parseArgs, resolveChannel, listChannels, run, isCli, visibleName };

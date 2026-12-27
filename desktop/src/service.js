@@ -124,6 +124,18 @@ async function pushCatalog(chatId, cat) {
   try { await webdav(chatId, 'PUT', bytes); } catch (e) {}
   return cat;
 }
+// Botón de Ajustes «Crear wdcat vacío»: solo si no existe.
+async function createWdcatIfMissing(chatId) {
+  const remote = await fetchCatalog(chatId);
+  if (remote || lastCatalogFound > 0) {
+    return { created: false, entries: remote ? (remote.entries || []).length : 0,
+      message: `Este canal ya tiene wdcat.bin (${remote ? (remote.entries || []).length : 0} fichas): no se ha tocado.` };
+  }
+  const cat = await pushCatalog(chatId, store.loadCatalog(chatId));
+  lastCatalogCreated = true;
+  return { created: true, entries: (cat.entries || []).length,
+    message: 'wdcat.bin vacío creado en el canal. Ya puedes subir archivos o sincronizar.' };
+}
 async function webdavRestore(chatId) {
   const res = await webdav(chatId, 'GET');
   if (!res || !res.ok) return null;
@@ -349,4 +361,4 @@ async function fetchPreview(chatId, entry) {
   }
   return false;
 }
-module.exports = { typeOf, loadChannel, catalogCreated: () => lastCatalogCreated, pushCatalog, webdavRestore, readEntryRange, downloadEntry, downloadGroup, upload, deleteEntries, syncOpen, fetchPreview, lastError: () => lastCatalogError };
+module.exports = { typeOf, loadChannel, createWdcatIfMissing, catalogCreated: () => lastCatalogCreated, pushCatalog, webdavRestore, readEntryRange, downloadEntry, downloadGroup, upload, deleteEntries, syncOpen, fetchPreview, lastError: () => lastCatalogError };

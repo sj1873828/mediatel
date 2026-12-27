@@ -857,6 +857,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     var webdavPass by remember { mutableStateOf(Store.secret(ctx, "webdav_password")) }
     var channels by remember { mutableStateOf(Store.channels(ctx)) }
     var chatChoices by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var confirmCreateWdcat by remember { mutableStateOf<Channel?>(null) }
     var authTick by remember { mutableStateOf(0) }
 
     fun run(label: String, block: () -> String) { scope.launch { status = label
@@ -922,6 +923,18 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             dismissButton = { TextButton(onClick = { pendingExport = null; pendingImport = null }) { Text("Cancelar") } })
     }
 
+    if (confirmCreateWdcat != null) {
+        val ch = confirmCreateWdcat!!
+        AlertDialog(onDismissRequest = { confirmCreateWdcat = null },
+            title = { Text("Crear wdcat vacío") },
+            text = { Text("Se creará un wdcat.bin vacío en «${ch.displayName}» solo si el canal aún no tiene uno. " +
+                "Si ya existe, no se pisará. Después podrás subir archivos o sincronizar y se irá llenando.", color = Muted) },
+            confirmButton = { TextButton(onClick = { confirmCreateWdcat = null
+                run("Creando wdcat vacío…") {
+                    if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                    Service.createWdcatIfMissing(ctx, ch.chatId) } }) { Text("Crear") } },
+            dismissButton = { TextButton(onClick = { confirmCreateWdcat = null }) { Text("Cancelar") } })
+    }
     Column(Modifier.fillMaxSize().padding(if (tv) 34.dp else 16.dp).verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = Alignment.CenterVertically) { Pill("‹ Volver") { saveAll(); onBack() }
             Spacer(Modifier.width(12.dp)); Text("Ajustes", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = OnBg) }
@@ -984,6 +997,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                         color = Muted, modifier = Modifier.padding(top = 4.dp))
                 }
                 Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Crear wdcat vacío") { saveAll(); confirmCreateWdcat = ch }
                     if (i > 0) Pill("Hacer primero") { val l = channels.toMutableList(); l.removeAt(i); l.add(0, ch)
                         channels = l; Store.saveChannels(ctx, l) }
                     Pill("Quitar") { val l = channels.toMutableList(); l.removeAt(i); channels = l; Store.saveChannels(ctx, l) }

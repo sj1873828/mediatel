@@ -483,6 +483,7 @@ async function renderSettings() {
     <input class="cpass" type="password" value="${esc(c.password || '')}" placeholder="Contraseña de cifrado propia (vacío = general)">
     <label class="muted"><input type="checkbox" class="caccessOn" ${c.hasAccess ? 'checked' : ''} style="width:auto"> Proteger con contraseña de acceso (sin imagen en inicio)</label>
     <input class="caccessPass" type="password" value="" placeholder="${c.hasAccess ? 'Ya tiene contraseña de acceso: escribe una nueva para cambiarla' : 'Contraseña de acceso a este canal'}">
+    <button class="btn ccreate">Crear wdcat vacío</button>
     <button class="btn cfirst" title="Hacer primero (por defecto)">${i === 0 ? '★' : '☆'}</button>
     <button class="btn cuse">Usar</button>
     <button class="btn danger cdel">Quitar</button></div>`).join('');
@@ -588,6 +589,14 @@ async function renderSettings() {
   };
   document.querySelectorAll('.chanrow').forEach(row => {
     const i = +row.dataset.i;
+    row.querySelector('.ccreate').onclick = async () => {
+      const c = S.channels[i];
+      if (!await confirmModal('Crear wdcat vacío',
+        `Se creará un wdcat.bin vacío en «${c.customName || c.title}» solo si aún no tiene uno. Si ya existe, no se pisará.`)) return;
+      try { S = await call('saveSettings', { channels: collectChannels() });
+        const r = await call('createWdcat', c.chatId); status(r.message); }
+      catch (e) { status(e.message); }
+    };
     row.querySelector('.cfirst').onclick = async () => {
       const list = collectChannels(); const [c] = list.splice(i, 1); list.unshift(c);
       S = await call('saveSettings', { channels: list }); renderSettings(); };

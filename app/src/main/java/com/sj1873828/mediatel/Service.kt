@@ -118,6 +118,16 @@ object Service {
             if (remote.playlists.isNotEmpty()) remote.playlists else local.playlists)
         Store.saveCatalog(ctx, chatId, merged); return merged
     }
+    // Botón de Ajustes «Crear wdcat vacío»: solo si no existe;
+    // si ya hay uno, no lo pisa y lo dice.
+    fun createWdcatIfMissing(ctx: Context, chatId: Long): String {
+        val remote = fetchCatalog(ctx, chatId)
+        if (remote != null || lastCatalogFound > 0)
+            return "Este canal ya tiene wdcat.bin (${remote?.entries?.size ?: 0} fichas): no se ha tocado."
+        val local = Store.loadCatalog(ctx, chatId)
+        pushCatalog(ctx, chatId, local); lastCatalogCreated = true
+        return "wdcat.bin vacío creado en el canal. Ya puedes subir archivos o sincronizar."
+    }
     // Sube wdcat.bin nuevo, borra versiones anteriores y copia a WebDAV si está configurado.
     fun pushCatalog(ctx: Context, chatId: Long, cat: Catalog) {
         cat.revision += 1; cat.updatedAt = nowIso()

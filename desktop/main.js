@@ -104,6 +104,7 @@ const handlers = {
   checkAccess: async (chatId, pass) => store.checkAccess(chatId, pass),
   loadChannel: async (chatId, create) => service.loadChannel(chatId, { create: create !== false }),
   pushCatalog: async (chatId, cat) => service.pushCatalog(chatId, cat),
+  createWdcat: async chatId => service.createWdcatIfMissing(chatId),
   saveCatalogLocal: async (chatId, cat) => { store.saveCatalog(chatId, cat); return true; },
   syncOpen: async (chatId, cat, firstImageCover) => service.syncOpen(chatId, cat, firstImageCover, progress),
   deleteEntries: async (chatId, cat, ids) => service.deleteEntries(chatId, cat, ids),

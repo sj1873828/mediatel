@@ -95,3 +95,11 @@ test('subir a canal nuevo: wdcat creado y progreso', async () => {
   assert.match(a.lines.join('\n'), /✓ Subido/);
   fs.unlinkSync(f);
 });
+
+test('crear-wdcat en canal nuevo y ya existente', async () => {
+  const a = deps({ channels, apiId: '1', apiHash: 'h', session: 's' });
+  a.deps.service.createWdcatIfMissing = async () =>
+    ({ created: true, message: 'wdcat.bin vacío creado en el canal.' });
+  assert.equal(await cli.run(['crear-wdcat', '--canal', '2'], a.deps), 0);
+  assert.match(a.lines.join('\n'), /vacío creado/);
+});

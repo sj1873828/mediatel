@@ -63,13 +63,13 @@ Android sin perder su sesión.
 Sin abrir la interfaz gráfica, desde un terminal:
 
 ```sh
-./mediatel-linux-1.0.2.AppImage canales
-./mediatel-linux-1.0.2.AppImage subir pelicula.mp4 --canal 2
-./mediatel-linux-1.0.2.AppImage subir *.mp4 --canal "Videoclips"
-MEDIATEL_CANAL=2 ./mediatel-linux-1.0.2.AppImage subir video.mp4
+./mediatel-linux-1.0.4.AppImage canales
+./mediatel-linux-1.0.4.AppImage subir pelicula.mp4 --canal 2
+./mediatel-linux-1.0.4.AppImage subir *.mp4 --canal "Videoclips"
+MEDIATEL_CANAL=2 ./mediatel-linux-1.0.4.AppImage subir video.mp4
 ffmpeg -i entrada.mkv -c copy salida.mp4 && \
-  ./mediatel-linux-1.0.2.AppImage subir salida.mp4 --canal 1
-./mediatel-linux-1.0.2.AppImage ayuda
+  ./mediatel-linux-1.0.4.AppImage subir salida.mp4 --canal 1
+./mediatel-linux-1.0.4.AppImage ayuda
 ```
 
 - `canales` lista número, nombre e id de los canales guardados.
@@ -103,6 +103,27 @@ de cifrado, guardada solo como verificador PBKDF2 con sal y en la
 copia `.wdfotos` como clave extra dentro del cifrado. Ojo 👁/🙈 en
 los campos de contraseña para mostrar u ocultar lo escrito.
 
+## Reproducción, versión 1.0.4
+
+La 1.0.3 seguía sin reproducir en el Arch de Ángel un vídeo que en
+Android sí se reproduce. Causa probable encontrada: en muchos MP4
+el `moov` con el códec va **al final** del archivo, y la detección
+solo miraba el primer mega, así que un HEVC pasaba por desconocido
+y el play interno no hacía nada. Ahora se mira cabeza **y cola**.
+
+Además, la reproducción ya no depende de buscar botones: al dar
+play, si el códec no es reproducible dentro (HEVC y compañía) o el
+reproductor interno falla o se queda cargando unos segundos, se
+**abre automáticamente el reproductor externo** (mpv, VLC,
+Celluloid, Totem o ffplay) servido por rangos locales, avisando en
+pantalla qué códec es y por qué. Si no hay ninguno instalado, se
+dice el comando para Arch: `sudo pacman -S mpv`.
+
+Botón **🩺 Diagnóstico** en el reproductor y en el menú ⋮ del
+canal: códec detectado, estado de sesión, reproductores externos
+encontrados, último error del servidor local y del reproductor y
+últimos rangos pedidos, copiable para pasarlo si algo falla.
+
 ## Reproducción, versión 1.0.3
 
 El servidor local de rangos acota cada respuesta a 4 MiB y aborta
@@ -126,14 +147,14 @@ local por rangos, descifrando al vuelo sin bajar el archivo entero.
 cd desktop
 npm ci
 npm test
-npm run dist   # dist/mediatel-linux-1.0.2.AppImage
+npm run dist   # dist/mediatel-linux-1.0.4.AppImage
 ```
 
 En GitHub Actions lo hace `.github/workflows/appimage.yml`:
 pruebas de formato, compilación de la AppImage y publicación en la
 Release `appimage-latest` como `mediatel-linux-<versión>.AppImage`.
 
-Para ejecutarla en Arch: `chmod +x mediatel-linux-1.0.2.AppImage` y
-doble clic o `./mediatel-linux-1.0.2.AppImage`.
+Para ejecutarla en Arch: `chmod +x mediatel-linux-1.0.4.AppImage` y
+doble clic o `./mediatel-linux-1.0.4.AppImage`.
 
 Autor: Ángel

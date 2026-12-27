@@ -33,4 +33,16 @@ function sniff(head, entry = {}) {
   else if (audio && entry.type === 'audio') playable = PLAYABLE_AUDIO.has(audio);
   return { video, audio, playable };
 }
-module.exports = { sniff };
+// Cabeza y cola: en muchos MP4 el moov (con el códec) va al final.
+async function sniffEntry(readRange, entry = {}) {
+  const size = entry.size || 0;
+  const head = await readRange(0, Math.min(1024 * 1024, size || 1024 * 1024));
+  let info = sniff(head, entry);
+  if (info.playable === null && size > 1024 * 1024) {
+    const tailLen = Math.min(2 * 1024 * 1024, size);
+    const t = sniff(await readRange(size - tailLen, tailLen), entry);
+    if (t.video || t.audio) info = t;
+  }
+  return info;
+}
+module.exports = { sniff, sniffEntry };

@@ -101,3 +101,16 @@ test('códecs: H.264 reproducible, HEVC no', () => {
   assert.equal(codec.sniff(Buffer.from('V_MPEGH/ISO/HEVC A_AAC'), { type: 'video' }).video, 'HEVC');
   assert.equal(codec.sniff(Buffer.from('V_VP9 A_OPUS'), { type: 'video' }).playable, true);
 });
+
+test('códec en la cola (moov al final): HEVC detectado mirando cabeza+cola', async () => {
+  const size = 3 * 1024 * 1024;
+  const data = Buffer.alloc(size, 0);
+  data.write('hvc1', size - 100); data.write('mp4a', size - 50);
+  const read = async (off, len) => data.subarray(off, off + len);
+  assert.equal(codec.sniff(data.subarray(0, 1024 * 1024), { type: 'video' }).playable, null);
+  const info = await codec.sniffEntry(read, { type: 'video', size });
+  assert.equal(info.video, 'HEVC'); assert.equal(info.playable, false);
+  const h264 = Buffer.alloc(size, 0); h264.write('avc1', 100); h264.write('mp4a', 200);
+  const info2 = await codec.sniffEntry(async (o, l) => h264.subarray(o, o + l), { type: 'video', size });
+  assert.equal(info2.video, 'H.264'); assert.equal(info2.playable, true);
+});

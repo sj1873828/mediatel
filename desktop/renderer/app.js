@@ -243,6 +243,46 @@ async function addToList(entries) {
   }
   pushAndRender('Añadido a «' + pl.name + '»');
 }
+
+let lastPlayInfo = null, lastPlayerError = '';
+async function openExternalAuto(e, reason) {
+  try {
+    const player = await call('externalPlayer', channel.chatId, e);
+    status(`${reason} Abierto en ${player} (reproductor externo).`);
+    return true;
+  } catch (x) {
+    status(x.message);
+    await modal(`<h2>Reproductor externo</h2><p>${esc(reason)}</p><p>${esc(x.message)}</p>
+      <p>En Arch puedes instalar mpv con este comando:</p>
+      <p><code>sudo pacman -S mpv</code></p>
+      <div class="btnrow"><button class="btn primary" onclick="_modalClose(true)">Entendido</button></div>`);
+    return false;
+  }
+}
+async function showDiagnostics() {
+  let d = {};
+  try { d = await call('diagnostics'); } catch (e) { d = { error: e.message }; }
+  const text = [
+    'mediatel Linux ' + (d.version || '?') + ' · ' + (d.platform || '') + '/' + (d.arch || ''),
+    'Sesión Telegram: ' + JSON.stringify(d.session || {}),
+    'Reproductores externos: ' + ((d.players || []).join(', ') || 'ninguno (instala mpv: sudo pacman -S mpv)'),
+    'Último archivo: ' + JSON.stringify(d.lastEntry || lastPlayInfo || {}),
+    'Códec detectado: ' + JSON.stringify(d.lastCodec || {}),
+    'Último error del reproductor interno: ' + (lastPlayerError || '-'),
+    'Último error del servidor local: ' + (d.lastServerError || '-'),
+    'Último reproductor externo: ' + (d.lastExternal || '-'),
+    'Últimos rangos:', ...((d.requests || [])),
+  ].join('\n');
+  const p = modal(`<h2>🩺 Diagnóstico</h2>
+    <p class="muted">Copia este texto y pásalo si la reproducción sigue fallando.</p>
+    <textarea id="diagText" rows="16" style="width:100%">${esc(text)}</textarea>
+    <div class="btnrow"><button class="btn primary" id="diagCopy">Copiar</button>
+    <button class="btn" onclick="_modalClose(null)">Cerrar</button></div>`);
+  setTimeout(() => { const b = $('diagCopy'); if (b) b.onclick = async () => {
+    try { await navigator.clipboard.writeText($('diagText').value); status('Diagnóstico copiado'); }
+    catch (e) { $('diagText').select(); document.execCommand('copy'); status('Diagnóstico copiado'); } }; }, 50);
+  return p;
+}
 async function playEntry(e, queue) {
   playing = e; playQueue = queue || [];
   $('player').classList.remove('hidden');
@@ -252,27 +292,52 @@ async function playEntry(e, queue) {
   status('Cargando desde Telegram…');
   try {
     const info = await call('streamUrl', channel.chatId, e);
+    lastPlayInfo = info; lastPlayerError = '';
     const media = e.type === 'audio' ? audio : e.type === 'image' ? photo : video;
     media.classList.remove('hidden');
     if (info.error) { status('No se pudo leer de Telegram: ' + info.error); return; }
-    if (info.playable === false) {
-      status(`Este archivo es ${[info.video, info.audio].filter(Boolean).join(' + ') || 'de un códec no compatible'} y el reproductor interno no lo reproduce. Pulsa 🖥 para abrirlo con mpv/VLC.`);
+    if (info.playable === false && media !== photo) {
+      // Códec que Chromium no reproduce (HEVC y compañía): directo
+      // al reproductor externo, sin que haya que buscar el botón.
       media.removeAttribute('src');
+      await openExternalAuto(e, `Este archivo es ${[info.video, info.audio].filter(Boolean).join(' + ') || 'de un códec no compatible'} y el reproductor interno de Linux no lo reproduce (en Android sí, por hardware).`);
       return;
     }
     media.src = info.url;
     if (media !== photo) {
-      media.onerror = () => status('El reproductor interno no pudo con este archivo' +
-        (info.video ? ` (${info.video})` : '') + '. Pulsa 🖥 para abrirlo con mpv/VLC.');
+      let fellBack = false, startedAt = Date.now();
+      const fallback = async why => {
+        if (fellBack || playing !== e) return; fellBack = true;
+        lastPlayerError = why;
+        try { media.pause(); } catch (x) {}
+        await openExternalAuto(e, why);
+      };
+      media.onerror = () => fallback('El reproductor interno falló' +
+        (info.video ? ` con ${info.video}` : '') + (media.error ? ` (error ${media.error.code})` : '') + '.');
       media.onwaiting = () => status('Cargando desde Telegram…');
       media.onplaying = () => status('');
       media.onloadedmetadata = () => { if (e.positionSec && e.positionSec < (media.duration || 1e9) - 5) media.currentTime = e.positionSec; };
       media.onended = () => { e.positionSec = 0; savePosition(); nextInQueue(); };
       media.ontimeupdate = () => { e.positionSec = Math.floor(media.currentTime); };
-      await media.play();
+      // Si en 8 segundos no está reproduciendo (cargando sin fin,
+      // códec no detectado, GPU…), salto automático al externo.
+      setTimeout(() => {
+        if (playing === e && !fellBack && media.paused && media.readyState < 3)
+          fallback('El reproductor interno se quedó cargando sin reproducir.');
+        else if (playing === e && !fellBack && !media.paused && media.currentTime === 0 && Date.now() - startedAt > 8000)
+          fallback('El reproductor interno no avanzó.');
+      }, 8000);
+      try { await media.play(); }
+      catch (x) {
+        // Autoplay bloqueado no es fallo de códec: queda el play
+        // manual; cualquier otro error salta al externo.
+        if (x.name !== 'NotAllowedError') await fallback('El reproductor interno no pudo arrancar: ' + x.message);
+        else status('Pulsa ▶ para reproducir');
+        return;
+      }
     }
     status('');
-  } catch (x) { status('No se pudo reproducir: ' + x.message + ' Pulsa 🖥 para probar el reproductor externo.'); }
+  } catch (x) { status('No se pudo reproducir: ' + x.message); if (e.type !== 'image') await openExternalAuto(e, 'No se pudo reproducir dentro: ' + x.message); }
 }
 function nextInQueue() {
   const i = playQueue.findIndex(e => playing && e.id === playing.id);
@@ -291,6 +356,7 @@ $('playerClose').onclick = async () => {
   try { catalog = await call('pushCatalog', channel.chatId, catalog); } catch (e) {}
   playing = null; renderGallery();
 };
+$('diagBtn').onclick = showDiagnostics;
 $('extBtn').onclick = async () => {
   if (!playing || !channel) return;
   try { status('Abriendo en ' + await call('externalPlayer', channel.chatId, playing) + '…'); }
@@ -347,6 +413,7 @@ $('menuBtn').onclick = () => {
         catch (e) { status(e.message); } } },
     { label: (S.firstImageCover ? '☑' : '☐') + ' La primera imagen es la portada', fn: async () => {
         S = await call('saveSettings', { firstImageCover: !S.firstImageCover }); } },
+    { label: '🩺 Diagnóstico', fn: showDiagnostics },
     { label: '🖼 Completar portadas', fn: async () => {
         try { const r = await call('completeCovers', channel.chatId, catalog); catalog = r.catalog;
           status(`${r.done} portadas completadas`); renderGallery(); } catch (e) { status(e.message); } } },

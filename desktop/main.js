@@ -33,6 +33,18 @@ let win = null;
 const streams = new Map(); // token -> {chatId, entry}
 const localFiles = new Map(); // token -> ruta (captura de portada)
 let serverPort = 0;
+// Diagnóstico de reproducción: último códec, errores y rangos, para
+// que el usuario pueda copiarlo y pasarlo si algo sigue fallando.
+const diag = { lastCodec: null, lastEntry: null, lastServerError: '', lastExternal: '', requests: [] };
+function diagLog(line) {
+  diag.requests.push(new Date().toISOString() + ' ' + line);
+  if (diag.requests.length > 40) diag.requests.shift();
+}
+function findPlayers() {
+  const dirs = (process.env.PATH || '').split(':').filter(Boolean);
+  return ['mpv', 'vlc', 'celluloid', 'totem', 'ffplay'].filter(name =>
+    dirs.some(d => { try { fs.accessSync(path.join(d, name), fs.constants.X_OK); return true; } catch (e) { return false; } }));
+}
 
 function mimeOf(entry) {
   if (entry.mimeType && entry.mimeType !== 'application/octet-stream') return entry.mimeType;
@@ -53,12 +65,14 @@ function startServer() {
           (off, len) => { const fd = fs.openSync(file, 'r'); const b = Buffer.alloc(len);
             fs.readSync(fd, b, 0, len, off); fs.closeSync(fd); return Promise.resolve(b); });
       }
+      diagLog(`${req.method} ${kind} rango=${req.headers.range || '-'} `);
       const st = streams.get(token);
       if (kind !== 'stream' || !st) { res.writeHead(404); return res.end(); }
       const total = st.entry.size || (st.entry.parts || []).reduce((a, p) => a + (p.size || 0), 0);
       return serveRange(req, res, total, mimeOf(st.entry),
         (off, len, signal) => service.readEntryRange(st.chatId, st.entry, off, len, signal));
     } catch (e) {
+      diag.lastServerError = e.message || String(e); diagLog('ERROR servidor: ' + diag.lastServerError);
       if (win) win.webContents.send('progress', 'Error reproduciendo: ' + (e.message || e));
       try { if (!res.headersSent) res.writeHead(500); res.end(String(e.message || e)); } catch (x) {}
     }
@@ -123,24 +137,27 @@ const handlers = {
     // reproductor externo en vez de un play que no hace nada.
     let info = { video: null, audio: null, playable: null };
     try {
-      const head = await service.readEntryRange(chatId, entry, 0, Math.min(1024 * 1024, entry.size || 1024 * 1024));
-      info = codec.sniff(head, entry);
+      info = await codec.sniffEntry((off, len) => service.readEntryRange(chatId, entry, off, len), entry);
     } catch (e) { info = { ...info, error: e.message || String(e) }; }
-    return { url, ...info };
+    diag.lastCodec = info; diag.lastEntry = { title: entry.title, type: entry.type, size: entry.size, encrypted: !!entry.encrypted };
+    diagLog(`streamUrl ${entry.title} codec=${info.video || '?'}+${info.audio || '?'} playable=${info.playable}${info.error ? ' error=' + info.error : ''}`);
+    return { url, ...info, players: findPlayers() };
   },
   externalPlayer: async (chatId, entry) => {
     const token = crypto.randomUUID();
     streams.set(token, { chatId, entry });
     const url = `http://127.0.0.1:${serverPort}/stream/${token}`;
-    for (const player of ['mpv', 'vlc', 'celluloid', 'totem', 'ffplay']) {
+    const found = findPlayers();
+    for (const player of found) {
       const ok = await new Promise(resolve => {
         const p = spawn(player, [url], { detached: true, stdio: 'ignore' });
         p.on('error', () => resolve(false));
         p.on('spawn', () => { p.unref(); resolve(true); });
       });
-      if (ok) return player;
+      if (ok) { diag.lastExternal = player; diagLog('externo abierto: ' + player); return player; }
     }
-    throw new Error('No se encontró mpv, VLC ni otro reproductor externo en el sistema');
+    diag.lastExternal = 'ninguno encontrado';
+    throw new Error('No hay reproductor externo instalado. En Arch instala mpv con: sudo pacman -S mpv');
   },
   downloadEntry: async (chatId, entry) => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], defaultPath: app.getPath('downloads') });
@@ -163,6 +180,13 @@ const handlers = {
     fs.writeFileSync(r.filePath, backup.exportBytes(password));
     return r.filePath;
   },
+  diagnostics: async () => ({
+    version: app.getVersion(), platform: process.platform, arch: process.arch,
+    session: tg.state(), players: findPlayers(), serverPort,
+    lastEntry: diag.lastEntry, lastCodec: diag.lastCodec,
+    lastServerError: diag.lastServerError, lastExternal: diag.lastExternal,
+    requests: diag.requests.slice(-25),
+  }),
   openExternal: async url => { await shell.openExternal(url); return true; },
 };
 app.whenReady().then(async () => {

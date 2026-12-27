@@ -8,6 +8,13 @@ de ytdltel.
 
 Autor: Ángel
 
+## Versión 1.0.8
+
+- Cliente TDLib cerrado o en error con sesión guardada se
+  reinicia una vez al comprobar la sesión, en vez de pedir
+  iniciar sesión en bucle al subir a un canal nuevo.
+  Linux equivalente: 1.0.7, con terminal por SSH sin pantalla.
+
 ## Versión 1.0.7
 
 - **Canal nuevo sin `wdcat.bin`**: ya no da error ni es un

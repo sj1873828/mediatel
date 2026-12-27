@@ -11,13 +11,15 @@ let entities = new Map(); // chatId marcado (string) -> entidad
 let meId = null;
 let pendingCode = null, pendingPassword = null;
 let authState = 'closed', lastError = '';
+let builtWith = '';
 
+function fingerprint() { const s = store.get(); return [s.apiId, s.apiHash, s.session].join('|'); }
 function build() {
-  const s = store.get();
+  const s = store.get(); builtWith = fingerprint();
   if (!s.apiId || !s.apiHash) throw new Error('Faltan api_id y api_hash en Ajustes');
   client = new TelegramClient(new StringSession(s.session || ''), parseInt(s.apiId, 10), s.apiHash, {
     connectionRetries: 5, deviceModel: 'mediatel Linux', systemVersion: 'Linux',
-    appVersion: '1.0.6', langCode: 'es',
+    appVersion: '1.0.7', langCode: 'es',
   });
   client.setLogLevel('error');
   return client;
@@ -25,6 +27,11 @@ function build() {
 function saveSession() { try { store.update({ session: client.session.save() }); } catch (e) {} }
 async function connect() {
   if (client && authState === 'ready') return true;
+  // Si la sesión/ajustes cambiaron desde que se creó el cliente
+  // (importar copia, iniciar sesión en terminal…), se recrea: un
+  // cliente viejo con sesión vacía pedía iniciar sesión en bucle
+  // aunque ya hubiera sesión guardada.
+  if (client && builtWith !== fingerprint()) { try { await client.disconnect(); } catch (e) {} client = null; entities.clear(); }
   if (!client) build();
   await client.connect();
   if (await client.checkAuthorization()) {
@@ -41,6 +48,8 @@ const state = () => ({ authState, lastError });
 // Inicio de sesión interactivo: el código y la contraseña 2FA se
 // piden a la interfaz con promesas que resuelven submitCode/Password.
 async function login(onPrompt) {
+  if (await connect().catch(() => false)) return true; // ya había sesión
+  if (client && builtWith !== fingerprint()) { try { await client.disconnect(); } catch (e) {} client = null; }
   if (!client) build();
   const s = store.get();
   if (!s.phone) throw new Error('Falta el teléfono en Ajustes');
@@ -153,10 +162,11 @@ async function downloadRange(chatId, messageId, offset, length, signal) {
   }
   return Buffer.concat(chunks).subarray(0, length);
 }
-async function sendDocument(chatId, buffer, name) {
+async function sendDocument(chatId, buffer, name, onProgress) {
   await ensure();
   const file = new CustomFile(name, buffer.length, '', buffer);
-  const msg = await client.sendFile(await entity(chatId), { file, forceDocument: true });
+  const msg = await client.sendFile(await entity(chatId), { file, forceDocument: true,
+    progressCallback: onProgress ? (fraction) => { try { onProgress(Math.max(0, Math.min(1, Number(fraction) || 0))); } catch (e) {} } : undefined });
   const info = docInfo(msg);
   return { messageId: toTdId(msg.id), fileId: info && info.fileId, uniqueId: null }; // a wdcat, id TDLib
 }

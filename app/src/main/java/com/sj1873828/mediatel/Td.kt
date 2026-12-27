@@ -59,7 +59,7 @@ object Td {
             val dir = File(c.filesDir, "tdlib").apply { mkdirs() }
             request(TdApi.SetTdlibParameters(false, dir.absolutePath, dir.absolutePath, ByteArray(0),
                 true, true, true, false, Store.secret(c, "api_id").toIntOrNull() ?: 0,
-                Store.secret(c, "api_hash"), "es", "Android", "", "1.0.3"))
+                Store.secret(c, "api_hash"), "es", "Android", "", "1.0.8"))
         } catch (e: Exception) { lastError = e.message ?: "$e"; authState = "error" }
     }
     fun request(f: TdApi.Function<*>): TdApi.Object {
@@ -72,9 +72,13 @@ object Td {
     }
     fun ensure(context: Context, timeoutMs: Long = 25_000): Boolean {
         if (ready) return true
+        // Cliente cerrado o en error con sesión guardada: se
+        // reinicia una vez en vez de decir «inicia sesión» en
+        // bucle con la sesión ya iniciada (p. ej. canal nuevo).
+        if (client != null && authState in listOf("closed", "error")) { client = null; authState = "closed" }
         start(context)
         val end = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < end) { if (ready) return true; if (authState in listOf("waitCode","waitPassword","error")) return false; Thread.sleep(200) }
+        while (System.currentTimeMillis() < end) { if (ready) return true; if (authState in listOf("waitCode","waitPassword")) return false; Thread.sleep(200) }
         return ready
     }
     fun submitPhone(phone: String) = request(TdApi.SetAuthenticationPhoneNumber(phone.trim(),

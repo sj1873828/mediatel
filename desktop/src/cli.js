@@ -37,15 +37,16 @@ Variables equivalentes: MEDIATEL_CANAL, MEDIATEL_TROCEO_MB,
 MEDIATEL_SEGUNDO_CAPTURA, MEDIATEL_SIN_CIFRAR=1, MEDIATEL_CLAVE_ACCESO,
 MEDIATEL_TELEFONO, MEDIATEL_API_ID, MEDIATEL_API_HASH.
 Datos en ~/.config/mediatel, los mismos en gráfica y terminal.
+Por SSH funciona igual: la terminal no necesita pantalla (DISPLAY).
 
 Ejemplos:
-  ./mediatel-linux-1.0.6.AppImage canales
-  ./mediatel-linux-1.0.6.AppImage estado
-  ./mediatel-linux-1.0.6.AppImage iniciar-sesion
-  ./mediatel-linux-1.0.6.AppImage subir pelicula.mp4 --canal 2
-  ./mediatel-linux-1.0.6.AppImage subir *.mp4 --canal "Videoclips"
-  MEDIATEL_CANAL=2 ./mediatel-linux-1.0.6.AppImage subir video.mp4
-  ./mediatel-linux-1.0.6.AppImage sincronizar --canal 1
+  ./mediatel-linux-1.0.7.AppImage canales
+  ./mediatel-linux-1.0.7.AppImage estado
+  ./mediatel-linux-1.0.7.AppImage iniciar-sesion
+  ./mediatel-linux-1.0.7.AppImage subir pelicula.mp4 --canal 2
+  ./mediatel-linux-1.0.7.AppImage subir *.mp4 --canal "Videoclips"
+  MEDIATEL_CANAL=2 ./mediatel-linux-1.0.7.AppImage subir video.mp4
+  ./mediatel-linux-1.0.7.AppImage sincronizar --canal 1
 
 La subida hace lo mismo que la interfaz: preview primero, troceo,
 cifrado del canal o general, portada y ficha en wdcat.bin.
@@ -141,7 +142,10 @@ async function run(argv, deps) {
   if (opts.cmd === 'estado') {
     log('mediatel Linux ' + version);
     log('Carpeta de datos: ' + (store.dataDir ? store.dataDir() : '(desconocida)'));
-    log('Sesión de Telegram: ' + (s.session ? 'guardada' : 'no guardada'));
+    log('Sesión de Telegram: ' + (s.session ? 'guardada'
+      : store.secretUnreadable && store.secretUnreadable()
+        ? 'guardada con el llavero anterior y no legible por SSH (abre la gráfica 1.0.7 una vez para migrarla, o «iniciar-sesion»)'
+        : 'no guardada'));
     log('api_id/api_hash: ' + (s.apiId && s.apiHash ? 'guardados' : 'faltan'));
     log('Canales guardados: ' + (s.channels || []).length);
     if (!s.session) log('Inicia sesión sin abrir la ventana con: mediatel iniciar-sesion');
@@ -200,7 +204,9 @@ async function run(argv, deps) {
       const code = await loginInteractive();
       if (code !== 0) return code;
     } else {
-      error('Falta la sesión de Telegram en ' + (store.dataDir ? store.dataDir() : 'la carpeta de datos') + '.');
+      error(store.secretUnreadable && store.secretUnreadable()
+        ? 'La sesión está guardada con el llavero anterior y por SSH no se puede leer. Solución: abre la gráfica de mediatel 1.0.7 una vez (migra la sesión) o ejecuta «iniciar-sesion» aquí.'
+        : 'Falta la sesión de Telegram en ' + (store.dataDir ? store.dataDir() : 'la carpeta de datos') + '.');
       error('Solución: ./mediatel-linux-' + version + '.AppImage iniciar-sesion');
       error('(La sesión de Linux es propia: importar la copia mediatel trae cuenta y canales, pero el código se pide una vez.)');
       return 3;
@@ -246,7 +252,12 @@ async function run(argv, deps) {
       const { coverB64, durationSec, aviso } = await cover.coverAndDuration(file, segundo, type);
       if (aviso) log(`${name}: ${aviso}`);
       const tty = isTTY !== undefined ? isTTY : !!(process.stdout && process.stdout.isTTY);
+      let lastBarAt = 0, lastBarPct = -1, lastBarPart = -1;
       const bar = (p) => {
+        const now = Date.now();
+        if (tty) { if (p.percent < 100 && now - lastBarAt < 200) return; }
+        else if (p.percent < 100 && p.part === lastBarPart && p.percent - lastBarPct < 5 && now - lastBarAt < 5000) return;
+        lastBarAt = now; lastBarPct = p.percent; lastBarPart = p.part;
         const width = 28;
         const filled = Math.round(width * p.percent / 100);
         const speed = p.speedBps >= 1048576 ? ` ${(p.speedBps / 1048576).toFixed(1)} MB/s`

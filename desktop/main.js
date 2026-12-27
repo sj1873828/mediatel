@@ -211,6 +211,11 @@ app.whenReady().then(async () => {
     app.exit(code === null ? 0 : code);
     return;
   }
+  if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    console.error('mediatel: no hay pantalla gráfica (DISPLAY vacío, p. ej. por SSH).');
+    console.error('Usa los comandos de terminal: estado, canales, subir, ayuda.');
+    app.exit(3); return;
+  }
   await startServer();
   for (const [name, fn] of Object.entries(handlers)) {
     ipcMain.handle(name, async (_e, ...args) => {

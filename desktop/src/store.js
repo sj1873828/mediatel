@@ -15,6 +15,8 @@ const defaults = () => ({
 });
 let settings = defaults();
 let secretUnreadable = false;
+let rawProtected = {}; // sec_* originales ilegibles: nunca se pisan al guardar
+let needsMigration = false;
 const SECRET_KEYS = ['apiHash', 'botToken', 'session', 'generalPassword', 'webdavPassword'];
 
 function init(userDataDir, electronSafeStorage, legacyDirs) {
@@ -43,17 +45,29 @@ function init(userDataDir, electronSafeStorage, legacyDirs) {
     try {
       const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
       settings = Object.assign(defaults(), raw);
-      for (const k of SECRET_KEYS) settings[k] = unprotect(raw['sec_' + k] || '');
-      settings.channels = (raw.channels || []).map(c => ({ ...c, password: unprotect(c.sec_password || ''), accessHash: unprotect(c.sec_access || '') })); delete settings.channels.forEach(c => delete c.sec_access);
-      settings.rawSecure = {};
-      for (const [k, v] of Object.entries(raw.rawSecure || {})) settings.rawSecure[k] = unprotect(v);
+      rawProtected = {};
+      for (const k of SECRET_KEYS) { rawProtected[k] = raw['sec_' + k] || ''; settings[k] = unprotect(rawProtected[k]); }
+      settings.channels = (raw.channels || []).map(c => ({ ...c, password: unprotect(c.sec_password || ''), accessHash: unprotect(c.sec_access || ''),
+        _rawPassword: c.sec_password || '', _rawAccess: c.sec_access || '' }));
+      settings.rawSecure = {}; rawProtected.rawSecure = {};
+      for (const [k, v] of Object.entries(raw.rawSecure || {})) { rawProtected.rawSecure[k] = v; settings.rawSecure[k] = unprotect(v); }
+      // Migración 1.0.7: secretos legibles guardados con el llavero
+      // (enc:) se reescriben en el formato compartido gráfica/SSH,
+      // para que la terminal no diga «inicia sesión» con la sesión
+      // ya iniciada. Los ilegibles se conservan tal cual.
+      if (!secretUnreadable && JSON.stringify(raw).includes('"enc:')) needsMigration = true;
     } catch (e) { settings = defaults(); }
   }
+  if (needsMigration) { needsMigration = false; try { save(); } catch (e) {} }
   return settings;
 }
-function protect(v) {
-  if (!v) return '';
-  if (safeStorage && safeStorage.isEncryptionAvailable()) return 'enc:' + safeStorage.encryptString(v).toString('base64');
+function protect(v, rawOld) {
+  // Formato compartido gráfica/terminal (archivo 0600): si se
+  // guardara con el llavero del sistema (enc:), la CLI por SSH no
+  // podría leer la sesión y pediría iniciar sesión en bucle con
+  // la sesión ya iniciada. Un secreto enc: ilegible aquí se
+  // conserva intacto en vez de pisarlo con vacío al guardar.
+  if (!v) return (rawOld && rawOld.startsWith('enc:')) ? rawOld : '';
   return 'b64:' + Buffer.from(v, 'utf8').toString('base64');
 }
 function unprotect(v) {
@@ -67,10 +81,10 @@ function unprotect(v) {
 }
 function save() {
   const raw = { ...settings };
-  for (const k of SECRET_KEYS) { raw['sec_' + k] = protect(settings[k]); delete raw[k]; }
-  raw.channels = settings.channels.map(c => { const { password, accessHash, accessPassword, accessEnabled, hasAccess, ...rest } = c; return { ...rest, sec_password: protect(password || ''), sec_access: protect(accessHash || '') }; });
+  for (const k of SECRET_KEYS) { raw['sec_' + k] = protect(settings[k], rawProtected[k]); delete raw[k]; }
+  raw.channels = settings.channels.map(c => { const { password, accessHash, accessPassword, accessEnabled, hasAccess, _rawPassword, _rawAccess, ...rest } = c; return { ...rest, sec_password: protect(password || '', _rawPassword), sec_access: protect(accessHash || '', _rawAccess) }; });
   raw.rawSecure = {};
-  for (const [k, v] of Object.entries(settings.rawSecure || {})) raw.rawSecure[k] = protect(v);
+  for (const [k, v] of Object.entries(settings.rawSecure || {})) raw.rawSecure[k] = protect(v, (rawProtected.rawSecure || {})[k]);
   fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(raw, null, 1), { mode: 0o600 });
 }
 const get = () => settings;
@@ -98,7 +112,7 @@ function update(patch) {
       let accessHash = c.accessHash || (old && old.accessHash) || '';
       if (accessEnabled === false) accessHash = '';
       else if (accessPassword) accessHash = hashAccess(accessPassword);
-      return { ...rest, accessHash };
+      return { ...rest, accessHash, _rawPassword: c.password ? '' : (old && old._rawPassword) || '', _rawAccess: accessPassword || accessEnabled === false ? '' : (old && old._rawAccess) || '' };
     }) };
   }
   Object.assign(settings, patch); save(); return settings;

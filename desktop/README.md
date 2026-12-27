@@ -6,6 +6,45 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
+## Versión 1.0.7
+
+- **Terminal por SSH sin pantalla**: los comandos (`estado`,
+  `canales`, `iniciar-sesion`, `crear-wdcat`, `subir`,
+  `sincronizar`, `ayuda`) ya no inicializan Electron/X11: el
+  lanzador de la AppImage los ejecuta como Node puro
+  (`ELECTRON_RUN_AS_NODE`), así que funcionan con `DISPLAY`
+  vacío. Abrir la gráfica sin pantalla avisa en español en vez
+  del error `Missing X server or $DISPLAY` de Chromium. Ya no
+  hace falta `xvfb-run`.
+- **Bucle de sesión en canal nuevo corregido**: la sesión
+  guardada con el llavero del sistema (`enc:`) no se podía leer
+  desde la terminal/SSH y pedía iniciar sesión en bucle con la
+  sesión ya iniciada, y guardar ajustes podía pisarla. Ahora
+  gráfica y terminal comparten el mismo formato de secretos
+  (archivo `settings.json` con permisos 0600), la gráfica 1.0.7
+  migra la sesión anterior al abrirse una vez, un secreto
+  ilegible nunca se pisa al guardar, y el cliente de Telegram
+  se recrea si la sesión cambió (importar copia, login en
+  terminal). Con sesión iniciada, subir a un canal nuevo crea
+  su `wdcat.bin` y sube; el mensaje de sesión solo sale si de
+  verdad falta.
+- **Barra de progreso en terminal/SSH**: archivo, trozos,
+  porcentaje, velocidad y tiempo estimado, con avance dentro
+  de cada trozo. En salida no interactiva (log, cron) imprime
+  líneas periódicas cada 5 % sin ensuciar.
+
+```sh
+ssh tu-servidor
+./mediatel-linux-1.0.7.AppImage estado
+./mediatel-linux-1.0.7.AppImage canales
+./mediatel-linux-1.0.7.AppImage crear-wdcat --canal 2
+./mediatel-linux-1.0.7.AppImage subir pelicula.mp4 --canal 2
+./mediatel-linux-1.0.7.AppImage sincronizar --canal 1
+```
+
+Android equivalente: 1.0.8 (cliente TDLib cerrado/en error se
+reinicia una vez en vez de pedir sesión en bucle).
+
 ## Versión 1.0.6
 
 - **Canal nuevo sin `wdcat.bin`**: no da error ni bloquea. Al
@@ -37,7 +76,7 @@ Autor: Ángel
 python3 crear-wdcat.py --listar
 python3 crear-wdcat.py --canal 2
 MEDIATEL_CANAL="Videoclips" python3 crear-wdcat.py
-./mediatel-linux-1.0.6.AppImage crear-wdcat --canal 1
+./mediatel-linux-1.0.7.AppImage crear-wdcat --canal 1
 ```
 
 ## Versión 1.0.5
@@ -101,21 +140,21 @@ Android sin perder su sesión.
   borrado múltiple actualizando el wdcat una sola vez.
 - Sin telemetría, sin comprobación de actualizaciones y sin
   servidor del desarrollador: solo Telegram y el WebDAV que
-  configure el usuario. Secretos cifrados con el llavero del
-  sistema (safeStorage) cuando está disponible.
+  configure el usuario. Secretos en `settings.json` con permisos 0600, en el mismo
+  formato para gráfica y terminal/SSH.
 
 ## Terminal (CLI), versión 1.0.2
 
 Sin abrir la interfaz gráfica, desde un terminal:
 
 ```sh
-./mediatel-linux-1.0.6.AppImage canales
-./mediatel-linux-1.0.6.AppImage subir pelicula.mp4 --canal 2
-./mediatel-linux-1.0.6.AppImage subir *.mp4 --canal "Videoclips"
-MEDIATEL_CANAL=2 ./mediatel-linux-1.0.6.AppImage subir video.mp4
+./mediatel-linux-1.0.7.AppImage canales
+./mediatel-linux-1.0.7.AppImage subir pelicula.mp4 --canal 2
+./mediatel-linux-1.0.7.AppImage subir *.mp4 --canal "Videoclips"
+MEDIATEL_CANAL=2 ./mediatel-linux-1.0.7.AppImage subir video.mp4
 ffmpeg -i entrada.mkv -c copy salida.mp4 && \
-  ./mediatel-linux-1.0.6.AppImage subir salida.mp4 --canal 1
-./mediatel-linux-1.0.6.AppImage ayuda
+  ./mediatel-linux-1.0.7.AppImage subir salida.mp4 --canal 1
+./mediatel-linux-1.0.7.AppImage ayuda
 ```
 
 - `canales` lista número, nombre e id de los canales guardados.
@@ -137,8 +176,8 @@ ffmpeg -i entrada.mkv -c copy salida.mp4 && \
 - Usa la sesión y los ajustes ya guardados por la aplicación
   gráfica (mismo directorio de datos). Si falta sesión o canal,
   error claro y código de salida 3; 0 bien, 1 fallo de subida,
-  2 uso incorrecto. En cron o sin pantalla gráfica, envolver con
-  `xvfb-run -a`.
+  2 uso incorrecto. Por SSH y en cron funciona sin pantalla:
+  la terminal no inicializa X11.
 
 ## Versión 1.0.1
 
@@ -193,14 +232,14 @@ local por rangos, descifrando al vuelo sin bajar el archivo entero.
 cd desktop
 npm ci
 npm test
-npm run dist   # dist/mediatel-linux-1.0.6.AppImage
+npm run dist   # dist/mediatel-linux-1.0.7.AppImage
 ```
 
 En GitHub Actions lo hace `.github/workflows/appimage.yml`:
 pruebas de formato, compilación de la AppImage y publicación en la
 Release `appimage-latest` como `mediatel-linux-<versión>.AppImage`.
 
-Para ejecutarla en Arch: `chmod +x mediatel-linux-1.0.6.AppImage` y
-doble clic o `./mediatel-linux-1.0.6.AppImage`.
+Para ejecutarla en Arch: `chmod +x mediatel-linux-1.0.7.AppImage` y
+doble clic o `./mediatel-linux-1.0.7.AppImage`.
 
 Autor: Ángel

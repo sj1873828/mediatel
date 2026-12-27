@@ -66,7 +66,7 @@ function collectMeta() {
   if (s.generalPassword) secure.encryption_password_secure = s.generalPassword;
   if (s.webdavPassword) secure.mediatel_webdav_password = s.webdavPassword;
   if (s.botChatId) secure.telegram_chat_id = s.botChatId;
-  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.6', prefs, secure };
+  return { app: 'wdFotos', kind: 'full-backup', version: 1, appVersion: 'mediatel-linux-1.0.7', prefs, secure };
 }
 function exportBytes(password) {
   const zip = new AdmZip();

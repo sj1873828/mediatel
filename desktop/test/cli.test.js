@@ -104,3 +104,59 @@ test('crear-wdcat en canal nuevo y ya existente', async () => {
   assert.equal(await cli.run(['crear-wdcat', '--canal', '2'], a.deps), 0);
   assert.match(a.lines.join('\n'), /vacío creado/);
 });
+
+test('barra de progreso en salida no interactiva (SSH sin TTY)', async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const f = path.join(os.tmpdir(), 'mediatel-cli-barra.mp4');
+  fs.writeFileSync(f, 'x');
+  const a = deps({ channels, apiId: '1', apiHash: 'h', session: 's', chunkMb: 1, captureSec: 30 });
+  a.deps.isTTY = false;
+  a.deps.service.upload = async (chatId, cat, file, cover, dur, progress) => {
+    for (const pct of [0, 3, 7, 50, 97, 100])
+      progress({kind:'upload',file:'x',part:0,parts:2,percent:pct,bytesDone:pct,bytesTotal:100,speedBps:2097152,etaSec:3});
+    return { parts: [1, 2] };
+  };
+  assert.equal(await cli.run(['subir', f, '--canal', '2'], a.deps), 0);
+  const out = a.lines.join('\n');
+  assert.match(out, /\[█+░*\] 50 % trozo 1\/2 2\.0 MB\/s/);
+  assert.match(out, /100 %/);
+  assert.ok(!out.includes('3 %'), 'sin ensuciar: saltos pequeños se agrupan');
+  fs.unlinkSync(f);
+});
+
+test('lanzador SSH: CLI sin DISPLAY y gráfica con mensaje claro', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const { execFileSync, spawnSync } = require('child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mediatel-launcher-'));
+  fs.mkdirSync(path.join(dir, 'resources', 'app.asar'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'resources', 'app.asar', 'cli-main.js'), 'console.log("CLI-HEADLESS", process.argv.slice(2).join(" "))');
+  fs.writeFileSync(path.join(dir, 'mediatel-bin'),
+    '#!/bin/sh\nif [ "$ELECTRON_RUN_AS_NODE" = 1 ]; then exec node "$@"; fi\necho BIN "$@"\n', { mode: 0o755 });
+  fs.copyFileSync(path.join(__dirname, '..', 'launcher.sh'), path.join(dir, 'mediatel'));
+  fs.chmodSync(path.join(dir, 'mediatel'), 0o755);
+  const env = { ...process.env }; delete env.DISPLAY; delete env.WAYLAND_DISPLAY;
+  const cliOut = execFileSync(path.join(dir, 'mediatel'), ['estado'], { env, encoding: 'utf8' });
+  assert.match(cliOut, /CLI-HEADLESS estado/);
+  const gui = spawnSync(path.join(dir, 'mediatel'), [], { env, encoding: 'utf8' });
+  assert.equal(gui.status, 3);
+  assert.match(gui.stderr, /no hay pantalla gráfica/);
+  assert.ok(!gui.stderr.includes('Missing X server'));
+});
+
+test('store: secreto enc: ilegible no se pisa al guardar', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mediatel-store-'));
+  const enc = 'enc:' + Buffer.from('sesion-del-llavero').toString('base64');
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({
+    apiId: '1', sec_apiHash: 'b64:' + Buffer.from('h').toString('base64'),
+    sec_session: enc, channels: [{ chatId: '-1001', title: 'Nuevo', sec_password: enc, sec_access: '' }],
+  }));
+  delete require.cache[require.resolve('../src/store')];
+  const store = require('../src/store');
+  store.init(dir, null, []);
+  assert.equal(store.secretUnreadable(), true);
+  store.update({ chunkMb: 5 }); // guardar ajustes no debe borrar la sesión
+  const raw = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+  assert.equal(raw.sec_session, enc);
+  assert.equal(raw.channels[0].sec_password, enc);
+});

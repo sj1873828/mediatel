@@ -256,9 +256,9 @@ async function upload(chatId, cat, filePath, coverB64, durationSec, progress, op
   }
   const sentIds = [];
   const startedAt = Date.now();
-  const emitProgress = (doneParts) => {
+  const emitProgress = (doneParts, partFraction = 0) => {
     if (!progress) return;
-    const bytesDone = Math.min(data.length, doneParts * chunkBytes);
+    const bytesDone = Math.min(data.length, doneParts * chunkBytes + partFraction * chunkBytes);
     const elapsed = (Date.now() - startedAt) / 1000;
     const speedBps = elapsed > 0.5 && bytesDone > 0 ? bytesDone / elapsed : 0;
     const partsCount = data.length <= chunkBytes ? 1 : Math.ceil(data.length / chunkBytes);
@@ -283,7 +283,7 @@ async function upload(chatId, cat, filePath, coverB64, durationSec, progress, op
         fmt = null; toSend = plain;
         remoteName = partsCount > 1 ? `${name}.part${String(idx + 1).padStart(3, '0')}` : name;
       }
-      const sent = await tg.sendDocument(chatId, toSend, remoteName);
+      const sent = await tg.sendDocument(chatId, toSend, remoteName, f => emitProgress(idx, f));
       sentIds.push(sent.messageId);
       entry.parts.push({ messageId: sent.messageId, fileId: sent.fileId, fileUniqueId: null, remoteName, size: plain.length, remoteSize: toSend.length, format: fmt });
       if (idx === 0) entry.originalMessageId = sent.messageId;

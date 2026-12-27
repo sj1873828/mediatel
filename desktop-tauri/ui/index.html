@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>mediatel</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <button id="back" class="icon hidden" title="Atrás">←</button>
+  <div id="logo">mediatel</div>
+  <div id="title"></div>
+  <div class="spacer"></div>
+  <button id="favBtn" class="icon hidden" title="Favoritos">★</button>
+  <button id="sortBtn" class="icon hidden" title="Ordenar">⇅</button>
+  <input id="search" class="hidden" placeholder="Buscar por nombre, etiquetas o texto">
+  <button id="searchBtn" class="icon hidden" title="Buscar">🔍</button>
+  <button id="menuBtn" class="icon hidden" title="Más opciones">⋮</button>
+  <button id="settingsBtn" class="icon" title="Ajustes">⚙</button>
+</header>
+<div id="status"></div>
+<div id="uploadBar" class="hidden" role="progressbar" aria-label="Progreso de subida">
+  <div id="uploadBarText"></div>
+  <div id="uploadTrack"><div id="uploadFill"></div></div>
+</div>
+<main id="main"></main>
+<div id="player" class="hidden">
+  <div id="playerHead"><span id="playerTitle"></span><div class="spacer"></div>
+    <button id="diagBtn" class="icon" title="Diagnóstico de reproducción">🩺</button>
+    <button id="extBtn" class="icon" title="Reproductor externo (mpv/VLC)">🖥</button>
+    <button id="fsBtn" class="icon" title="Pantalla completa">⛶</button>
+    <button id="playerClose" class="icon" title="Cerrar">✕</button></div>
+  <video id="video" controls preload="auto" playsinline></video>
+  <audio id="audio" controls preload="auto" class="hidden"></audio>
+  <img id="photo" class="hidden" alt="">
+</div>
+<div id="modal" class="hidden"><div id="modalBox"></div></div>
+<div id="menu" class="hidden"></div>
+<script src="api-shim.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

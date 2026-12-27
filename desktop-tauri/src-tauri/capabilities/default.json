@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permisos de mediatel (prueba Tauri). Autor: Ángel",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:default"]
+}

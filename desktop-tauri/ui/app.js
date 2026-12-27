@@ -1,0 +1,809 @@
+'use strict';
+/* mediatel Linux. Autor: Ángel */
+const $ = id => document.getElementById(id);
+const call = (n, ...a) => window.api.call(n, ...a);
+let S = null;               // ajustes
+let screen = 'home';        // home | channel | settings
+let channel = null, catalog = null;
+let favOnly = false, query = '', typeFilter = 'video', listFilter = null;
+let selecting = false; const selected = new Set();
+let openGroup = null;
+let playing = null, playQueue = [];
+const unlocked = new Set();
+function addEyes(root) {
+  (root || document).querySelectorAll('input[type="password"]').forEach(inp => {
+    if (inp.dataset.eye) return; inp.dataset.eye = '1';
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'btn eye'; b.textContent = '👁';
+    b.title = 'Mostrar u ocultar la contraseña';
+    b.onclick = () => { inp.type = inp.type === 'password' ? 'text' : 'password'; b.textContent = inp.type === 'password' ? '👁' : '🙈'; };
+    inp.after(b);
+  });
+}
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const cover = e => (e.coverNormal || e.coverSmall)
+  ? 'data:image/webp;base64,' + (e.coverNormal || e.coverSmall).replace(/\s/g, '') : '';
+const fmtDur = s => !s ? '' : (s >= 3600 ? Math.floor(s/3600) + ':' : '') +
+  String(Math.floor(s % 3600 / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+function status(t) { $('status').textContent = t || ''; }
+function fmtSpeed(bps) {
+  if (!bps) return '';
+  return bps >= 1048576 ? ` · ${(bps / 1048576).toFixed(1)} MB/s`
+    : ` · ${Math.max(1, Math.round(bps / 1024))} KB/s`;
+}
+function fmtEta(sec) {
+  if (sec === null || sec === undefined) return '';
+  return sec >= 60 ? ` · quedan ~${Math.floor(sec / 60)} min ${sec % 60} s` : ` · quedan ~${sec} s`;
+}
+let uploadFileInfo = '';
+window.api.onProgress(t => {
+  if (t && typeof t === 'object' && t.kind === 'upload') {
+    const bar = $('uploadBar');
+    bar.classList.remove('hidden');
+    bar.setAttribute('aria-valuenow', t.percent);
+    $('uploadFill').style.width = t.percent + '%';
+    $('uploadBarText').textContent =
+      `⬆ ${uploadFileInfo}${t.file} — trozo ${Math.min(t.part + (t.percent < 100 ? 1 : 0), t.parts)} de ${t.parts} · ${t.percent} %` +
+      fmtSpeed(t.speedBps) + fmtEta(t.etaSec);
+    if (t.percent >= 100) setTimeout(() => bar.classList.add('hidden'), 2500);
+  } else status(t);
+});
+window.api.onAuthPrompt(async kind => {
+  if (kind === 'code') {
+    const code = await promptModal('Código de Telegram', 'Escribe el código que te ha llegado a Telegram');
+    if (code) await call('tgSubmitCode', code);
+  } else {
+    const p = await promptModal('Contraseña en dos pasos', 'Escribe tu contraseña de Telegram', true);
+    if (p) await call('tgSubmitPassword', p);
+  }
+  setTimeout(refreshAuth, 1500);
+});
+async function refreshAuth() {
+  const st = await call('tgState');
+  if (st.authState === 'ready') { status('Telegram conectado'); if (screen === 'home') renderHome(); }
+  else if (st.lastError) status('Telegram: ' + st.lastError);
+}
+function modal(html) {
+  return new Promise(resolve => {
+    $('modalBox').innerHTML = html;
+    $('modal').classList.remove('hidden');
+    $('modal').onclick = e => { if (e.target === $('modal')) close(null); };
+    window._modalClose = v => close(v);
+    function close(v) { $('modal').classList.add('hidden'); resolve(v); }
+  });
+}
+async function promptModal(title, label, password, initial) {
+  const p = modal(`<h2>${esc(title)}</h2><label>${esc(label)}</label>
+    <input id="mInput" type="${password ? 'password' : 'text'}" value="${esc(initial || '')}">
+    <div class="btnrow"><button class="btn primary" onclick="_modalClose(document.getElementById('mInput').value)">Aceptar</button>
+    <button class="btn" onclick="_modalClose(null)">Cancelar</button></div>`);
+  if (password) addEyes($('modalBox'));
+  setTimeout(() => $('mInput') && $('mInput').focus(), 50);
+  return p;
+}
+async function confirmModal(title, text) {
+  return modal(`<h2>${esc(title)}</h2><p>${esc(text)}</p>
+    <div class="btnrow"><button class="btn primary" onclick="_modalClose(true)">Sí</button>
+    <button class="btn" onclick="_modalClose(false)">Cancelar</button></div>`);
+}
+async function chooseModal(title, options) {
+  return modal(`<h2>${esc(title)}</h2>` + options.map((o, i) =>
+    `<div class="btnrow"><button class="btn" style="width:100%;text-align:left" onclick="_modalClose(${i})">${esc(o)}</button></div>`).join('') +
+    `<div class="btnrow"><button class="btn" onclick="_modalClose(null)">Cancelar</button></div>`);
+}
+function showMenu(items) {
+  const m = $('menu');
+  m.innerHTML = items.map((it, i) => `<button data-i="${i}">${esc(it.label)}</button>`).join('');
+  m.classList.remove('hidden');
+  m.querySelectorAll('button').forEach(b => b.onclick = () => { m.classList.add('hidden'); items[+b.dataset.i].fn(); });
+}
+document.addEventListener('click', e => {
+  if (!$('menu').contains(e.target) && e.target !== $('menuBtn')) $('menu').classList.add('hidden');
+});
+function header() {
+  $('back').classList.toggle('hidden', screen === 'home');
+  const inChannel = screen === 'channel';
+  for (const id of ['favBtn', 'sortBtn', 'searchBtn', 'menuBtn']) $(id).classList.toggle('hidden', !inChannel);
+  $('search').classList.toggle('hidden', !(inChannel && query !== null && $('search').dataset.open === '1'));
+  $('title').textContent = inChannel && channel ? (channel.customName || channel.title)
+    : screen === 'settings' ? 'Ajustes' : '';
+  $('favBtn').classList.toggle('on', favOnly);
+}
+async function renderHome() {
+  screen = 'home'; channel = null; catalog = null; header();
+  const main = $('main');
+  if (!S.channels.length) {
+    main.innerHTML = `<div class="empty">Todavía no hay canales.<br><br>
+      Importa tu copia cifrada mediatel (.mediatel/.wdfotos) o añade canales en Ajustes ⚙</div>`;
+    return;
+  }
+  main.innerHTML = '<div class="grid channels">' + S.channels.map((c, i) => {
+    const locked = c.hasAccess && !unlocked.has(String(c.chatId));
+    return `<div class="card" data-i="${i}" tabindex="0">${locked
+      ? '<div class="lockcard">🔒<div>Canal protegido</div></div>' : `<img id="chimg${i}" alt="">`}
+     <div class="cap"><b>${esc(c.customName || c.title)}</b><div class="muted" id="chcount${i}">${locked ? 'Toca e introduce la contraseña' : ''}</div></div></div>`;
+  }).join('') + '</div>';
+  main.querySelectorAll('.card').forEach(card => {
+    const open = async () => {
+      const c = S.channels[+card.dataset.i];
+      if (c.hasAccess && !unlocked.has(String(c.chatId))) {
+        const pass = await promptModal('🔒 ' + (c.customName || c.title),
+          'Este canal está protegido. Introduce su contraseña de acceso.', true);
+        if (pass === null) return;
+        if (!await call('checkAccess', c.chatId, pass)) { status('Contraseña incorrecta: no se ha entrado en el canal.'); return; }
+        unlocked.add(String(c.chatId));
+      }
+      openChannel(c);
+    };
+    card.onclick = open;
+    card.onkeydown = e => { if (e.key === 'Enter') open(); };
+  });
+  // Portada y nº de archivos desde el catálogo local de cada canal.
+  for (let i = 0; i < S.channels.length; i++) {
+    if (S.channels[i].hasAccess && !unlocked.has(String(S.channels[i].chatId))) continue;
+    try {
+      const { catalog: cat } = await call('loadChannel', S.channels[i].chatId, false);
+      const first = (cat.entries || []).find(e => cover(e));
+      const img = $('chimg' + i), count = $('chcount' + i);
+      if (img && first) img.src = cover(first);
+      if (count) count.textContent = (cat.entries || []).length + ' archivos';
+    } catch (e) {}
+  }
+}
+async function openChannel(c) {
+  channel = c; screen = 'channel'; favOnly = false; query = ''; listFilter = null;
+  selecting = false; selected.clear();
+  typeFilter = c.typeFilter || 'video'; openGroup = null;
+  header(); status('Cargando wdcat.bin…');
+  try {
+    const r = await call('loadChannel', c.chatId, true);
+    catalog = r.catalog;
+    status(r.error || r.info || `${(catalog.entries || []).length} archivos`);
+  } catch (e) { catalog = { entries: [], playlists: [] }; status(e.message); }
+  renderGallery();
+}
+function visibleEntries() {
+  let list = [...(catalog.entries || [])];
+  if (listFilter) {
+    const pl = (catalog.playlists || []).find(p => p.id === listFilter);
+    if (pl) list = pl.entryIds.map(id => list.find(e => e.id === id)).filter(Boolean);
+  }
+  if (typeFilter === 'multimedia' && !openGroup) {
+    // Una portada por grupo; sin grupo, el archivo mismo.
+    const groups = new Map();
+    for (const e of list) {
+      const k = e.groupId || ('solo-' + e.id);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(e);
+    }
+    list = [...groups.values()].map(members => {
+      // La imagen que abre el grupo es la portada, no contenido:
+      // con un solo archivo dentro se reproduce directamente.
+      const content = members.filter(e => e.type !== 'image');
+      const base = content.length === 1 ? content[0] : members[0];
+      return { ...base, title: members[0].groupTitle || members[0].title,
+        coverSmall: members[0].coverSmall || base.coverSmall,
+        coverNormal: members[0].coverNormal || base.coverNormal,
+        favorite: members.some(e => e.favorite),
+        uploadedAt: members.map(e => e.uploadedAt).sort().pop(),
+        size: content.reduce((a, e) => a + (e.size || 0), 0),
+        _members: content.length };
+    });
+  } else if (typeFilter !== 'all' && typeFilter !== 'multimedia') {
+    list = list.filter(e => typeFilter === 'other' ? e.type === 'other' : e.type === typeFilter);
+  }
+  if (favOnly) list = list.filter(e => e.favorite);
+  if (query) {
+    const q = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    list = list.filter(e => (e.title + ' ' + (e.tags || []).join(' ') + ' ' + (e.userText || ''))
+      .toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(q));
+  }
+  const sort = S.sort || 'recent';
+  if (!listFilter) list.sort((a, b) =>
+    sort === 'name' ? a.title.localeCompare(b.title, 'es')
+    : sort === 'oldest' ? String(a.uploadedAt).localeCompare(String(b.uploadedAt))
+    : sort === 'duration' ? (b.durationSec || 0) - (a.durationSec || 0)
+    : sort === 'size' ? (b.size || 0) - (a.size || 0)
+    : String(b.uploadedAt).localeCompare(String(a.uploadedAt)));
+  return list;
+}
+function renderGallery() {
+  header();
+  const main0 = $('main');
+  if (openGroup) {
+    const members = (catalog.entries || []).filter(e => e.groupId === openGroup && e.type !== 'image');
+    const head = (catalog.entries || []).find(e => e.groupId === openGroup) || members[0];
+    main0.innerHTML = `<div class="grouphead">
+        ${head && cover(head) ? `<img src="${cover(head)}" alt="">` : ''}
+        <h2>${esc(head ? (head.groupTitle || head.title) : 'Grupo')}</h2>
+        <p class="muted">${members.length} archivo(s) en esta portada</p></div>
+      <div class="list">` + members.map(e => `<div class="row" data-id="${e.id}" tabindex="0">
+        ${cover(e) ? `<img src="${cover(e)}" alt="">` : '<img alt="">'}
+        <div class="cap"><b>${esc(e.title)}</b>
+        <div class="muted">${esc({video:'Vídeo',image:'Imagen',audio:'Audio',other:'Archivo'}[e.type] || e.type)} ${esc(fmtDur(e.durationSec))} ${e.favorite ? '★' : ''}</div></div></div>`).join('') + '</div>';
+    main0.querySelectorAll('[data-id]').forEach(el => {
+      const e = members.find(x => x.id === el.dataset.id);
+      el.onclick = () => playEntry(e, members);
+      el.oncontextmenu = ev => { ev.preventDefault(); entryMenu(e); };
+      el.onkeydown = ev => { if (ev.key === 'Enter') el.click(); };
+    });
+    return;
+  }
+  const view = S.view || 'caratula';
+  const list = visibleEntries();
+  const main = $('main');
+  if (!list.length) {
+    main.innerHTML = `<div class="empty">No hay archivos que mostrar con este filtro.<br>
+      <span class="muted">Prueba el filtro de tipo en ⋮ o «Sincronizar».</span></div>`;
+    return;
+  }
+  const card = e => {
+    const pct = e.durationSec && e.positionSec ? Math.min(100, e.positionSec / e.durationSec * 100) : 0;
+    const badge = e.type === 'audio' ? '♪ Audio' : e.type === 'image' ? '🖼' : fmtDur(e.durationSec);
+    const check = selecting ? `<div class="check">${selected.has(e.id) ? '☑' : '☐'}</div>` : '';
+    const img = cover(e) ? `<img src="${cover(e)}" alt="">` : '<img alt="">';
+    if (view === 'lista') return `<div class="row" data-id="${e.id}" tabindex="0">${img}
+      <div class="cap"><b>${esc(e.title)}</b><div class="muted">${esc(badge)} ${e.favorite ? '★' : ''}</div></div>${check}</div>`;
+    const cap = view === 'caratula' ? '' : `<div class="cap">${view === 'galeria' ? esc(e.title) :
+      `<b>${esc(e.title)}</b><div class="muted">${esc(badge)}</div>`}</div>`;
+    return `<div class="card" data-id="${e.id}" tabindex="0">${img}
+      ${badge && view !== 'tarjeta' ? `<div class="badge">${esc(badge)}</div>` : ''}${check}${cap}
+      ${pct ? `<div class="progress" style="width:${pct}%"></div>` : ''}</div>`;
+  };
+  main.innerHTML = view === 'lista'
+    ? '<div class="list">' + list.map(card).join('') + '</div>'
+    : `<div class="grid ${view}">` + list.map(card).join('') + '</div>';
+  main.querySelectorAll('[data-id]').forEach(el => {
+    const e = list.find(x => x.id === el.dataset.id);
+    el.onclick = () => {
+      if (selecting) { selected.has(e.id) ? selected.delete(e.id) : selected.add(e.id); renderGallery(); return; }
+      if (typeFilter === 'multimedia' && e.groupId && e._members > 1) { openGroup = e.groupId; renderGallery(); return; }
+      playEntry(e, list);
+    };
+    el.oncontextmenu = ev => { ev.preventDefault(); entryMenu(e); };
+    el.onkeydown = ev => { if (ev.key === 'Enter') el.click(); };
+  });
+}
+async function pushAndRender(msg) {
+  try { catalog = await call('pushCatalog', channel.chatId, catalog); if (msg) status(msg); }
+  catch (e) { status('Error guardando wdcat: ' + e.message); }
+  renderGallery();
+}
+function entryMenu(e) {
+  const items = [
+    { label: '▶ Reproducir', fn: () => playEntry(e, visibleEntries()) },
+    { label: '🖥 Reproductor externo', fn: async () => { try { status('Abriendo en ' + await call('externalPlayer', channel.chatId, e) + '…'); } catch (x) { status(x.message); } } },
+    { label: '⬇ Descargar', fn: async () => { try { const p = await call('downloadEntry', channel.chatId, e); if (p) status('Descargado en ' + p); } catch (x) { status(x.message); } } },
+    { label: '✎ Cambiar título', fn: async () => { const t = await promptModal('Cambiar título', 'Título', false, e.title); if (t) { e.title = t; pushAndRender('Título cambiado'); } } },
+    { label: '🖼 Cambiar portada', fn: () => changeCover(e) },
+    { label: '⬇ Descargar previsualización', fn: async () => {
+        const r = await call('fetchPreview', channel.chatId, e);
+        if (r.ok) { Object.assign(e, r.entry); pushAndRender('Portada actualizada'); } else status('No se pudo obtener la previsualización'); } },
+    { label: (e.favorite ? '★ Quitar de favoritos' : '☆ Favorito'), fn: () => { e.favorite = !e.favorite; pushAndRender(); } },
+    { label: '☰ Añadir a lista', fn: () => addToList([e]) },
+    { label: '🏷 Etiquetas', fn: async () => { const t = await promptModal('Etiquetas', 'Separadas por comas', false, (e.tags || []).join(', '));
+        if (t !== null) { e.tags = t.split(',').map(x => x.trim()).filter(Boolean); pushAndRender('Etiquetas guardadas'); } } },
+  ];
+  if (e.groupId) items.push({ label: '⬇ Descargar grupo', fn: async () => {
+    try { const p = await call('downloadGroup', channel.chatId, catalog, e.groupId); if (p) status('Grupo descargado en ' + p); }
+    catch (x) { status(x.message); } } });
+  items.push({ label: '🗑 Eliminar', fn: async () => {
+    if (await confirmModal('Eliminar', `Se borrarán «${e.title}», sus trozos, preview y ficha del wdcat en Telegram.`)) {
+      const r = await call('deleteEntries', channel.chatId, catalog, [e.id]);
+      status(r.ok ? 'Eliminado' : 'No se pudo eliminar'); renderGallery(); } } });
+  showMenu(items);
+}
+async function changeCover(e) {
+  const p = modal(`<h2>Cambiar portada</h2>
+    <p class="muted">Pega una imagen con Ctrl+V, arrástrala aquí o elige un archivo.
+      Se guardará embebida en la ficha del wdcat (320 y 720 px) y se verá en el
+      otro dispositivo tras Actualizar.</p>
+    <div id="coverDrop" style="border:2px dashed var(--muted,#888);border-radius:14px;
+      padding:22px;text-align:center">Pega aquí la imagen (Ctrl+V) o suéltala</div>
+    <img id="coverPreview" alt="" style="max-width:100%;border-radius:12px;margin-top:12px;display:none">
+    <div class="btnrow">
+      <button class="btn" id="coverPaste">📋 Pegar del portapapeles</button>
+      <label class="btn">🖼 Elegir imagen…
+        <input id="coverFile" type="file" accept="image/*" style="display:none"></label>
+      <button class="btn primary" id="coverSave" disabled>Guardar portada</button>
+      <button class="btn" onclick="_modalClose(null)">Cancelar</button>
+    </div>`);
+  let blob = null;
+  const setBlob = b => {
+    if (!b || !String(b.type || '').startsWith('image/')) { status('Eso no es una imagen'); return; }
+    if (b.size > 30 * 1024 * 1024) { status('La imagen es demasiado grande (máximo 30 MB)'); return; }
+    blob = b;
+    const img = $('coverPreview');
+    img.src = URL.createObjectURL(b); img.style.display = 'block';
+    $('coverSave').disabled = false;
+  };
+  const onPaste = ev => {
+    const item = [...(ev.clipboardData || {}).items || []].find(i => i.type.startsWith('image/'));
+    if (item) { ev.preventDefault(); setBlob(item.getAsFile()); }
+  };
+  document.addEventListener('paste', onPaste);
+  $('coverFile').onchange = ev => setBlob(ev.target.files[0]);
+  const drop = $('coverDrop');
+  drop.ondragover = ev => ev.preventDefault();
+  drop.ondrop = ev => { ev.preventDefault(); setBlob(ev.dataTransfer.files[0]); };
+  $('coverPaste').onclick = async () => {
+    try {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const type = item.types.find(t => t.startsWith('image/'));
+        if (type) { setBlob(await item.getType(type)); return; }
+      }
+      status('No hay ninguna imagen en el portapapeles');
+    } catch (x) { status('No se pudo leer el portapapeles: pega con Ctrl+V o elige un archivo'); }
+  };
+  $('coverSave').onclick = () => window._modalClose(blob);
+  const chosen = await p;
+  document.removeEventListener('paste', onPaste);
+  if (!chosen) return;
+  try {
+    const bmp = await createImageBitmap(chosen);
+    const make = width => {
+      const scale = Math.min(1, width / bmp.width);
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(bmp.width * scale));
+      c.height = Math.max(1, Math.round(bmp.height * scale));
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      return c.toDataURL('image/webp', 0.8).split(',')[1];
+    };
+    const small = make(320), normal = make(720);
+    const targets = e.groupId ? catalog.entries.filter(x => x.groupId === e.groupId) : [e];
+    for (const t of (targets.length ? targets : [e])) { t.coverSmall = small; t.coverNormal = normal; }
+    await pushAndRender('Portada cambiada y guardada en wdcat: se verá en el otro dispositivo tras Actualizar');
+  } catch (x) { status('No se pudo guardar la portada: ' + x.message); }
+}
+async function addToList(entries) {
+  catalog.playlists = catalog.playlists || [];
+  const names = [...catalog.playlists.map(p => p.name), '＋ Nueva lista…'];
+  const i = await chooseModal('Añadir a lista', names);
+  if (i === null) return;
+  let pl;
+  if (i === names.length - 1) {
+    const name = await promptModal('Nueva lista', 'Nombre de la lista');
+    if (!name) return;
+    pl = { id: crypto.randomUUID(), name, entryIds: [] };
+    catalog.playlists.push(pl);
+  } else pl = catalog.playlists[i];
+  for (const e of entries) {
+    if (!pl.entryIds.includes(e.id)) pl.entryIds.push(e.id);
+    e.playlists = [...new Set([...(e.playlists || []), pl.name])];
+  }
+  pushAndRender('Añadido a «' + pl.name + '»');
+}
+
+let lastPlayInfo = null, lastPlayerError = '';
+async function openExternalAuto(e, reason) {
+  try {
+    const player = await call('externalPlayer', channel.chatId, e);
+    status(`${reason} Abierto en ${player} (reproductor externo).`);
+    return true;
+  } catch (x) {
+    status(x.message);
+    await modal(`<h2>Reproductor externo</h2><p>${esc(reason)}</p><p>${esc(x.message)}</p>
+      <p>En Arch puedes instalar mpv con este comando:</p>
+      <p><code>sudo pacman -S mpv</code></p>
+      <div class="btnrow"><button class="btn primary" onclick="_modalClose(true)">Entendido</button></div>`);
+    return false;
+  }
+}
+async function showDiagnostics() {
+  let d = {};
+  try { d = await call('diagnostics'); } catch (e) { d = { error: e.message }; }
+  const text = [
+    'mediatel Linux ' + (d.version || '?') + ' · ' + (d.platform || '') + '/' + (d.arch || ''),
+    'Sesión Telegram: ' + JSON.stringify(d.session || {}),
+    'Reproductores externos: ' + ((d.players || []).join(', ') || 'ninguno (instala mpv: sudo pacman -S mpv)'),
+    'Último archivo: ' + JSON.stringify(d.lastEntry || lastPlayInfo || {}),
+    'Códec detectado: ' + JSON.stringify(d.lastCodec || {}),
+    'Último error del reproductor interno: ' + (lastPlayerError || '-'),
+    'Último error del servidor local: ' + (d.lastServerError || '-'),
+    'Último reproductor externo: ' + (d.lastExternal || '-'),
+    'Últimos rangos:', ...((d.requests || [])),
+  ].join('\n');
+  const p = modal(`<h2>🩺 Diagnóstico</h2>
+    <p class="muted">Copia este texto y pásalo si la reproducción sigue fallando.</p>
+    <textarea id="diagText" rows="16" style="width:100%">${esc(text)}</textarea>
+    <div class="btnrow"><button class="btn primary" id="diagCopy">Copiar</button>
+    <button class="btn" onclick="_modalClose(null)">Cerrar</button></div>`);
+  setTimeout(() => { const b = $('diagCopy'); if (b) b.onclick = async () => {
+    try { await navigator.clipboard.writeText($('diagText').value); status('Diagnóstico copiado'); }
+    catch (e) { $('diagText').select(); document.execCommand('copy'); status('Diagnóstico copiado'); } }; }, 50);
+  return p;
+}
+async function playEntry(e, queue) {
+  playing = e; playQueue = queue || [];
+  $('player').classList.remove('hidden');
+  $('playerTitle').textContent = e.title;
+  const video = $('video'), audio = $('audio'), photo = $('photo');
+  video.classList.add('hidden'); audio.classList.add('hidden'); photo.classList.add('hidden');
+  status('Cargando desde Telegram…');
+  try {
+    const info = await call('streamUrl', channel.chatId, e);
+    lastPlayInfo = info; lastPlayerError = '';
+    const media = e.type === 'audio' ? audio : e.type === 'image' ? photo : video;
+    media.classList.remove('hidden');
+    if (info.error) { status('No se pudo leer de Telegram: ' + info.error); return; }
+    if (info.playable === false && media !== photo) {
+      // Códec que Chromium no reproduce (HEVC y compañía): directo
+      // al reproductor externo, sin que haya que buscar el botón.
+      media.removeAttribute('src');
+      await openExternalAuto(e, `Este archivo es ${[info.video, info.audio].filter(Boolean).join(' + ') || 'de un códec no compatible'} y el reproductor interno de Linux no lo reproduce (en Android sí, por hardware).`);
+      return;
+    }
+    media.src = info.url;
+    if (media !== photo) {
+      let fellBack = false, startedAt = Date.now();
+      const fallback = async why => {
+        if (fellBack || playing !== e) return; fellBack = true;
+        lastPlayerError = why;
+        try { media.pause(); } catch (x) {}
+        await openExternalAuto(e, why);
+      };
+      media.onerror = () => fallback('El reproductor interno falló' +
+        (info.video ? ` con ${info.video}` : '') + (media.error ? ` (error ${media.error.code})` : '') + '.');
+      media.onwaiting = () => status('Cargando desde Telegram…');
+      media.onplaying = () => status('');
+      media.onloadedmetadata = () => { if (e.positionSec && e.positionSec < (media.duration || 1e9) - 5) media.currentTime = e.positionSec; };
+      media.onended = () => { e.positionSec = 0; savePosition(); nextInQueue(); };
+      media.ontimeupdate = () => { e.positionSec = Math.floor(media.currentTime); };
+      // Si en 8 segundos no está reproduciendo (cargando sin fin,
+      // códec no detectado, GPU…), salto automático al externo.
+      setTimeout(() => {
+        if (playing === e && !fellBack && media.paused && media.readyState < 3)
+          fallback('El reproductor interno se quedó cargando sin reproducir.');
+        else if (playing === e && !fellBack && !media.paused && media.currentTime === 0 && Date.now() - startedAt > 8000)
+          fallback('El reproductor interno no avanzó.');
+      }, 8000);
+      try { await media.play(); }
+      catch (x) {
+        // Autoplay bloqueado no es fallo de códec: queda el play
+        // manual; cualquier otro error salta al externo.
+        if (x.name !== 'NotAllowedError') await fallback('El reproductor interno no pudo arrancar: ' + x.message);
+        else status('Pulsa ▶ para reproducir');
+        return;
+      }
+    }
+    status('');
+  } catch (x) { status('No se pudo reproducir: ' + x.message); if (e.type !== 'image') await openExternalAuto(e, 'No se pudo reproducir dentro: ' + x.message); }
+}
+function nextInQueue() {
+  const i = playQueue.findIndex(e => playing && e.id === playing.id);
+  const next = playQueue.slice(i + 1).find(e => e.type === 'video' || e.type === 'audio');
+  if (next && listFilter) playEntry(next, playQueue);
+}
+async function savePosition() {
+  if (!channel || !catalog) return;
+  try { await call('saveCatalogLocal', channel.chatId, catalog); } catch (e) {}
+}
+$('playerClose').onclick = async () => {
+  for (const id of ['video', 'audio']) { const m = $(id); m.pause(); m.removeAttribute('src'); m.load(); }
+  $('player').classList.add('hidden');
+  if (document.fullscreenElement) document.exitFullscreen();
+  await savePosition();
+  try { catalog = await call('pushCatalog', channel.chatId, catalog); } catch (e) {}
+  playing = null; renderGallery();
+};
+$('diagBtn').onclick = showDiagnostics;
+$('extBtn').onclick = async () => {
+  if (!playing || !channel) return;
+  try { status('Abriendo en ' + await call('externalPlayer', channel.chatId, playing) + '…'); }
+  catch (x) { status(x.message); }
+};
+$('fsBtn').onclick = () => {
+  const v = $('video').classList.contains('hidden') ? $('player') : $('video');
+  if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen();
+};
+$('back').onclick = () => { if (openGroup) { openGroup = null; renderGallery(); } else renderHome(); };
+$('favBtn').onclick = () => { favOnly = !favOnly; renderGallery(); };
+$('sortBtn').onclick = async () => {
+  const opts = [['recent', 'Últimos agregados'], ['oldest', 'Más antiguos'], ['name', 'Nombre'],
+    ['duration', 'Duración'], ['size', 'Tamaño']];
+  const i = await chooseModal('Ordenar', opts.map(o => o[1]));
+  if (i !== null) { S = await call('saveSettings', { sort: opts[i][0] }); renderGallery(); }
+};
+$('searchBtn').onclick = () => {
+  const s = $('search');
+  s.dataset.open = s.dataset.open === '1' ? '0' : '1';
+  if (s.dataset.open === '0') { query = ''; s.value = ''; renderGallery(); }
+  header(); if (s.dataset.open === '1') s.focus();
+};
+$('search').oninput = e => { query = e.target.value; renderGallery(); };
+$('menuBtn').onclick = () => {
+  const viewName = { caratula: 'Carátula', galeria: 'Galería', lista: 'Lista', tarjeta: 'Tarjeta' }[S.view || 'caratula'];
+  const typeName = { video: 'Vídeo', image: 'Imagen', audio: 'Audio', other: 'Archivos', multimedia: 'Multimedia', all: 'Todo' }[typeFilter];
+  showMenu([
+    { label: '↻ Actualizar', fn: async () => {
+        status('Leyendo wdcat.bin del canal…');
+        try { const r = await call('refreshChannel', channel.chatId);
+          catalog = r.catalog; status(r.message); renderGallery(); }
+        catch (e) { status(e.message); } } },
+    { label: '⬆ Subir', fn: uploadFiles },
+    { label: selecting ? `☑ Borrar seleccionados (${selected.size})` : '☑ Seleccionar', fn: async () => {
+        if (!selecting) { selecting = true; selected.clear(); renderGallery(); status('Toca los archivos y vuelve a ⋮'); return; }
+        if (selected.size && await confirmModal('Borrar seleccionados', `Se borrarán ${selected.size} archivos de Telegram y del wdcat.`)) {
+          const r = await call('deleteEntries', channel.chatId, catalog, [...selected]);
+          status(`${r.ok} borrados${r.fail ? ', ' + r.fail + ' fallaron' : ''}`);
+        }
+        selecting = false; selected.clear(); renderGallery(); } },
+    ...(selecting ? [{ label: '☰ Añadir seleccionados a lista', fn: () =>
+        addToList(catalog.entries.filter(e => selected.has(e.id))) }] : []),
+    { label: `▦ Vista: ${viewName}`, fn: async () => {
+        const opts = [['caratula', 'Carátula'], ['galeria', 'Galería'], ['lista', 'Lista'], ['tarjeta', 'Tarjeta']];
+        const i = await chooseModal('Vista', opts.map(o => o[1]));
+        if (i !== null) { S = await call('saveSettings', { view: opts[i][0] }); renderGallery(); } } },
+    { label: `🎞 Tipo: ${typeName}`, fn: async () => {
+        const opts = [['video', 'Vídeo'], ['image', 'Imagen'], ['audio', 'Audio'], ['other', 'Archivos'], ['multimedia', 'Multimedia'], ['all', 'Todo']];
+        const i = await chooseModal('Filtrar por tipo', opts.map(o => o[1]));
+        if (i !== null) { typeFilter = opts[i][0]; renderGallery(); } } },
+    { label: '☰ Listas', fn: async () => {
+        const pls = catalog.playlists || [];
+        const i = await chooseModal('Listas', ['Todo el canal', ...pls.map(p => p.name)]);
+        if (i !== null) { listFilter = i === 0 ? null : pls[i - 1].id; renderGallery(); } } },
+    { label: '⟳ Sincronizar', fn: async () => {
+        try { const r = await call('syncOpen', channel.chatId, catalog, S.firstImageCover);
+          status(r.message); renderGallery(); }
+        catch (e) { status(e.message); } } },
+    { label: (S.firstImageCover ? '☑' : '☐') + ' La primera imagen es la portada', fn: async () => {
+        S = await call('saveSettings', { firstImageCover: !S.firstImageCover }); } },
+    { label: '🧹 Buscar archivos muertos', fn: async () => {
+        try {
+          status('Buscando archivos muertos…');
+          const dead = await call('findDead', channel.chatId, catalog);
+          if (!dead.length) { status('No se encontraron archivos muertos en los mensajes revisados'); return; }
+          const list = dead.slice(0, 100).map(d =>
+            `• ${esc(d.name)} · ${(d.size / 1048576).toFixed(1)} MB · ${esc(d.date)}`).join('<br>');
+          const ok = await modal(`<h2>Archivos muertos (${dead.length})</h2>
+            <p class="muted">Mensajes del canal que no están en el wdcat y no se pueden indexar
+            (trozos cifrados huérfanos o previews sueltas). Nunca se borra nada referenciado
+            por el wdcat ni el propio wdcat.</p><p>${list}${dead.length > 100 ? `<br>… y ${dead.length - 100} más` : ''}</p>
+            <div class="btnrow"><button class="btn primary" onclick="_modalClose(true)">Borrar ${dead.length}</button>
+            <button class="btn" onclick="_modalClose(false)">Cancelar</button></div>`);
+          if (!ok) { status('Cancelado: no se ha borrado nada'); return; }
+          const n = await call('deleteDead', channel.chatId, catalog, dead.map(d => d.messageId));
+          status(`Borrados ${n} archivos muertos del canal`);
+        } catch (e) { status(e.message); } } },
+    { label: '🩺 Diagnóstico', fn: showDiagnostics },
+    { label: '🖼 Completar portadas', fn: async () => {
+        try { const r = await call('completeCovers', channel.chatId, catalog); catalog = r.catalog;
+          status(`${r.done} portadas completadas`); renderGallery(); } catch (e) { status(e.message); } } },
+  ]);
+};
+async function captureCover(filePath) {
+  // Portada: imagen tal cual o fotograma en el segundo configurado.
+  const ext = filePath.split('.').pop().toLowerCase();
+  const isImage = ['jpg','jpeg','png','webp','gif','bmp'].includes(ext);
+  const isVideo = ['mp4','webm','mov','mkv','avi','ts','m2ts','mpg','mpeg','wmv','flv','ogv'].includes(ext);
+  if (!isImage && !isVideo) return { cover: null, duration: 0 };
+  const url = await call('localFileUrl', filePath);
+  return new Promise(resolve => {
+    const done = (cover, duration) => resolve({ cover, duration: duration || 0 });
+    if (isImage) {
+      const img = new Image();
+      img.onload = () => done(canvasJpeg(img, img.naturalWidth, img.naturalHeight), 0);
+      img.onerror = () => done(null, 0);
+      img.src = url;
+    } else {
+      const v = document.createElement('video');
+      v.muted = true; v.preload = 'metadata';
+      v.onloadedmetadata = () => {
+        let at = S.captureSec ?? 30;
+        if (v.duration && at >= v.duration) at = v.duration / 2;
+        v.currentTime = Math.max(0, at);
+      };
+      v.onseeked = () => done(canvasJpeg(v, v.videoWidth, v.videoHeight), Math.floor(v.duration || 0));
+      v.onerror = () => done(null, 0);
+      v.src = url;
+      setTimeout(() => done(null, Math.floor(v.duration || 0)), 15000);
+    }
+  });
+}
+function canvasJpeg(source, w, h) {
+  try {
+    const scale = Math.min(1, 720 / Math.max(1, w));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale));
+    c.getContext('2d').drawImage(source, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.85).split(',')[1];
+  } catch (e) { return null; }
+}
+async function uploadFiles() {
+  const files = await call('pickFiles');
+  for (let fi = 0; fi < files.length; fi++) {
+    const f = files[fi];
+    uploadFileInfo = files.length > 1 ? `[${fi + 1}/${files.length}] ` : '';
+    const name = f.split('/').pop();
+    const dup = (catalog.entries || []).some(e => e.title === name);
+    if (dup && !await confirmModal('Posible duplicado', `Ya hay un archivo llamado «${name}» en este canal. ¿Subirlo igualmente?`)) continue;
+    try {
+      const { cover, duration } = await captureCover(f);
+      await call('upload', channel.chatId, catalog, f, cover, duration);
+      status('Subido ' + name);
+    } catch (e) { status('Error subiendo ' + name + ': ' + e.message); }
+  }
+  uploadFileInfo = '';
+  if (files.length) { const r = await call('loadChannel', channel.chatId); catalog = r.catalog; renderGallery(); }
+}
+$('settingsBtn').onclick = renderSettings;
+async function renderSettings() {
+  screen = 'settings'; header();
+  const st = await call('tgState');
+  const chanRows = S.channels.map((c, i) => `<div class="chanrow" data-i="${i}">
+    <input class="cname" value="${esc(c.customName || '')}" placeholder="${esc(c.title)}" title="Nombre mostrado">
+    <span class="muted">${esc(c.title)}</span>
+    <select class="ctype">${['video','image','audio','other','multimedia','all'].map(t =>
+      `<option value="${t}" ${c.typeFilter === t ? 'selected' : ''}>${{video:'Vídeos',image:'Imágenes',audio:'Audios',other:'Archivos',multimedia:'Multimedia',all:'Todo'}[t]}</option>`).join('')}</select>
+    <label class="muted">Número máximo de sincronizados
+      <input class="cmaxsync" type="number" min="10" max="100000" value="${c.maxSync || 1000}"></label>
+    <input class="cpass" type="password" value="${esc(c.password || '')}" placeholder="Contraseña de cifrado propia (vacío = general)">
+    <label class="muted"><input type="checkbox" class="caccessOn" ${c.hasAccess ? 'checked' : ''} style="width:auto"> Proteger con contraseña de acceso (sin imagen en inicio)</label>
+    <input class="caccessPass" type="password" value="" placeholder="${c.hasAccess ? 'Ya tiene contraseña de acceso: escribe una nueva para cambiarla' : 'Contraseña de acceso a este canal'}">
+    <button class="btn ccreate">Crear wdcat vacío</button>
+    <button class="btn cfirst" title="Hacer primero (por defecto)">${i === 0 ? '★' : '☆'}</button>
+    <button class="btn cuse">Usar</button>
+    <button class="btn danger cdel">Quitar</button></div>`).join('');
+  $('main').innerHTML = `<div class="settings">
+    <h2>Cuenta de Telegram</h2>
+    <p class="muted">Estado: ${esc(st.authState)}${st.lastError ? ' · ' + esc(st.lastError) : ''}</p>
+    <label>Tipo de dispositivo</label>
+    <div class="btnrow" id="deviceTypeRow">
+      ${[['movil','Móvil'],['tv','Android TV'],['firetv','Fire TV']].map(([v,label]) =>
+        `<button class="btn ${(S.deviceType || 'movil') === v ? 'primary' : ''}" data-device="${v}">${label}</button>`).join('')}
+    </div>
+    <label>api_id</label><input id="apiId" value="${esc(S.apiId)}">
+    <label>api_hash</label><input id="apiHash" type="password" value="${esc(S.apiHash)}">
+    <label>Teléfono (con prefijo, ej. +34…)</label><input id="phone" value="${esc(S.phone)}">
+    <label>Token del bot de respaldo</label><input id="botToken" type="password" value="${esc(S.botToken)}">
+    <div class="btnrow"><button class="btn primary" id="loginBtn">Iniciar sesión</button>
+      <button class="btn" id="connectBtn">Conectar</button>
+      <button class="btn danger" id="logoutBtn">Cerrar sesión</button></div>
+    <h2>Copia cifrada mediatel (.mediatel)</h2>
+    <p class="muted">Archivo .mediatel, compatible con las copias .wdfotos de ytdltel/wdFotos
+      (por dentro sigue el mismo formato, con app wdFotos, para poder importarla allí).
+      Al importar se aplican
+      cuenta, canales y ajustes; en Linux la sesión es propia, así que la primera vez te pedirá
+      el código de Telegram una vez.</p>
+    <div class="btnrow"><button class="btn primary" id="importBtn">Importar copia</button>
+      <button class="btn" id="exportBtn">Exportar copia</button></div>
+    <h2>Backup en claro (Markdown)</h2>
+    <p class="muted">Descarga un archivo .md en texto plano con canales, credenciales de
+      Telegram, sesión y contraseñas guardadas, para guardarlo en local como backup.
+      Va en claro: te pedirá confirmación antes de generarlo y no se sube a ningún servidor.</p>
+    <div class="btnrow"><button class="btn" id="plainBackupBtn">Descargar backup Markdown en claro</button></div>
+    <h2>Canales de destino</h2>
+    <p class="muted">El primero ★ es el de por defecto. Cada canal puede tener nombre propio,
+      tipo de archivos y contraseña propia; sin contraseña propia usa la general.</p>
+    ${chanRows || '<p class="muted">Sin canales todavía.</p>'}
+    <div class="btnrow"><button class="btn primary" id="addChan">＋ Añadir canal</button>
+      <button class="btn" id="saveChans">Guardar canales</button></div>
+    <h2>Cifrado y subida</h2>
+    <label>Contraseña de cifrado general</label><input id="genPass" type="password" value="${esc(S.generalPassword)}">
+    <label><input type="checkbox" id="encrypt" ${S.encrypt ? 'checked' : ''} style="width:auto"> Cifrar al subir</label>
+    <label>Tamaño de troceo (MB)</label><input id="chunkMb" type="number" min="1" max="1900" value="${S.chunkMb || 1}">
+    <label>Segundo de captura de preview</label><input id="captureSec" type="number" min="0" max="3600" value="${S.captureSec ?? 30}">
+    <h2>Copia wdcat en WebDAV</h2>
+    <label>URL de la carpeta WebDAV</label><input id="davUrl" value="${esc(S.webdavUrl)}">
+    <label>Usuario</label><input id="davUser" value="${esc(S.webdavUser)}">
+    <label>Contraseña</label><input id="davPass" type="password" value="${esc(S.webdavPassword)}">
+    <div class="btnrow"><button class="btn primary" id="saveAll">Guardar ajustes</button>
+      <button class="btn" id="davRestore">Restaurar wdcat desde WebDAV</button></div>
+  </div>`;
+  addEyes($('main'));
+  const collect = () => ({
+    apiId: $('apiId').value.trim(), apiHash: $('apiHash').value.trim(), phone: $('phone').value.trim(),
+    botToken: $('botToken').value.trim(), deviceType: S.deviceType || 'movil', generalPassword: $('genPass').value,
+    encrypt: $('encrypt').checked, chunkMb: Math.min(1900, Math.max(1, parseInt($('chunkMb').value) || 1)),
+    captureSec: Math.min(3600, Math.max(0, parseInt($('captureSec').value) || 0)),
+    webdavUrl: $('davUrl').value.trim(), webdavUser: $('davUser').value.trim(), webdavPassword: $('davPass').value,
+  });
+  const collectChannels = () => [...document.querySelectorAll('.chanrow')].map(row => {
+    const c = S.channels[+row.dataset.i];
+    return { ...c, customName: row.querySelector('.cname').value.trim(),
+      typeFilter: row.querySelector('.ctype').value, maxSync: Math.min(100000, Math.max(10, parseInt(row.querySelector('.cmaxsync').value) || 1000)), password: row.querySelector('.cpass').value,
+      accessEnabled: row.querySelector('.caccessOn').checked,
+      accessPassword: row.querySelector('.caccessPass').value };
+  });
+  document.querySelectorAll('#deviceTypeRow [data-device]').forEach(btn => {
+    btn.onclick = async () => {
+      S = await call('saveSettings', { ...collect(), deviceType: btn.dataset.device, channels: collectChannels() });
+      document.body.dataset.device = S.deviceType;
+      status('Tipo de dispositivo: ' + btn.textContent + ' (guardado y aplicado)');
+      renderSettings();
+    };
+  });
+  $('saveAll').onclick = async () => { S = await call('saveSettings', { ...collect(), channels: collectChannels() }); status('Ajustes guardados'); };
+  $('saveChans').onclick = async () => { S = await call('saveSettings', { channels: collectChannels() }); status('Canales guardados'); renderSettings(); };
+  $('loginBtn').onclick = async () => {
+    S = await call('saveSettings', collect());
+    status('Iniciando sesión… te llegará un código a Telegram');
+    await call('tgLogin');
+  };
+  $('connectBtn').onclick = async () => {
+    S = await call('saveSettings', collect());
+    try { const r = await call('tgConnect'); status(r.ok ? 'Telegram conectado' : 'Sin sesión: pulsa Iniciar sesión'); }
+    catch (e) { status(e.message); }
+  };
+  $('logoutBtn').onclick = async () => { await call('tgLogout'); status('Sesión cerrada'); renderSettings(); };
+  $('importBtn').onclick = async () => {
+    const file = await call('pickBackup');
+    if (!file) return;
+    const password = await promptModal('Importar copia', 'Contraseña de la copia', true);
+    if (password === null) return;
+    try {
+      const r = await call('importBackup', file, password);
+      S = await call('settings');
+      status(`Copia importada: ${r.channels} canales, ${r.entries} fichas. Inicia sesión una vez con el código.`);
+      renderSettings();
+    } catch (e) { status(e.message); }
+  };
+  $('exportBtn').onclick = async () => {
+    const password = await promptModal('Exportar copia', 'Contraseña para la copia', true);
+    if (!password) return;
+    try { const p = await call('exportBackup', password); if (p) status('Copia exportada en ' + p); }
+    catch (e) { status(e.message); }
+  };
+  $('plainBackupBtn').onclick = async () => {
+    if (!await confirmModal('⚠️ Backup en claro con secretos',
+      'Se generará un archivo Markdown en texto plano con tus canales, credenciales de Telegram ' +
+      '(api_id, api_hash, teléfono, token), la sesión y las contraseñas tal como están guardadas ' +
+      'en este dispositivo. Cualquiera que lo lea podrá usarlas. Se guardará solo donde tú elijas ' +
+      'y no se subirá a Telegram ni a ningún servidor. ¿Seguro que quieres generarlo?')) return;
+    try {
+      S = await call('saveSettings', { ...collect(), channels: collectChannels() });
+      const p = await call('exportPlainBackup');
+      if (p) status('Backup Markdown en claro guardado en ' + p + '. Contiene secretos: guárdalo en un sitio seguro.');
+    } catch (e) { status(e.message); }
+  };
+  $('addChan').onclick = async () => {
+    try {
+      status('Buscando tus canales…');
+      const chats = await call('listChats', 200);
+      const i = await chooseModal('Añadir canal', chats.map(c => c.title));
+      if (i === null) return;
+      const c = chats[i];
+      if (S.channels.some(x => String(x.chatId) === String(c.chatId))) { status('Ese canal ya está guardado'); return; }
+      S = await call('saveSettings', { channels: [...collectChannels(),
+        { chatId: String(c.chatId), title: c.title, customName: '', typeFilter: 'video', password: '' }] });
+      try {
+        const r = await call('loadChannel', String(c.chatId), true);
+        status(r.created ? 'Canal añadido: era nuevo y se ha creado su wdcat.bin vacío'
+          : r.error || 'Canal añadido');
+      } catch (e) { status('Canal añadido (wdcat se creará al entrar, sincronizar o subir)'); }
+      renderSettings();
+    } catch (e) { status(e.message); }
+  };
+  document.querySelectorAll('.chanrow').forEach(row => {
+    const i = +row.dataset.i;
+    row.querySelector('.ccreate').onclick = async () => {
+      const c = S.channels[i];
+      if (!await confirmModal('Crear wdcat vacío',
+        `Se creará un wdcat.bin vacío en «${c.customName || c.title}» solo si aún no tiene uno. Si ya existe, no se pisará.`)) return;
+      try { S = await call('saveSettings', { channels: collectChannels() });
+        const r = await call('createWdcat', c.chatId); status(r.message); }
+      catch (e) { status(e.message); }
+    };
+    row.querySelector('.cfirst').onclick = async () => {
+      const list = collectChannels(); const [c] = list.splice(i, 1); list.unshift(c);
+      S = await call('saveSettings', { channels: list }); renderSettings(); };
+    row.querySelector('.cuse').onclick = async () => {
+      S = await call('saveSettings', { channels: collectChannels() }); openChannel(S.channels[i]); };
+    row.querySelector('.cdel').onclick = async () => {
+      const list = collectChannels(); list.splice(i, 1);
+      S = await call('saveSettings', { channels: list }); status('Canal quitado de guardados (no se borra nada en Telegram)'); renderSettings(); };
+  });
+  $('davRestore').onclick = async () => {
+    if (!S.channels.length) { status('Añade primero un canal'); return; }
+    try {
+      const cat = await call('webdavRestore', S.channels[0].chatId);
+      status(cat ? `wdcat restaurado: ${(cat.entries || []).length} fichas` : 'No hay copia wdcat en WebDAV o falta la URL');
+    } catch (e) { status(e.message); }
+  };
+}
+(async () => {
+  S = await call('settings');
+  document.body.dataset.device = S.deviceType || 'movil';
+  await renderHome();
+  refreshAuth();
+})();

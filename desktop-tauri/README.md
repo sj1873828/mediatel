@@ -61,4 +61,14 @@ español con el comando `sudo pacman -S webkit2gtk-4.1 gtk3` en
 vez de morir con SIGTRAP. Para compilar sí hacen falta las
 librerías de WebKitGTK 4.1/GTK 3; la CLI no necesita pantalla.
 
+La 0.1.1 abría en negro en Arch: los auxiliares no tenían RPATH
+y WebKit los lanza sin `LD_LIBRARY_PATH`, así que no encontraban
+`libicudata.so.74` del propio paquete. La 0.1.2 pone RPATH
+`$ORIGIN/..` en los auxiliares (y equivalente en injected-bundle
+y módulos GIO), mete el cierre recursivo de dependencias de
+todo ELF del paquete (incluida `libproxy.so.1`; el stack GL/EGL
+queda del anfitrión para casar con su driver mesa) y aborta el
+empaquetado si queda alguna dependencia fuera del paquete que
+no sea base del sistema o stack GL/EGL.
+
 Autor: Ángel

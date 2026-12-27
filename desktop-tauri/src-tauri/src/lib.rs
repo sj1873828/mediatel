@@ -17,7 +17,7 @@ use store::Store;
 use telegram::Tg;
 use util::Res;
 
-pub const VERSION: &str = "0.1.1";
+pub const VERSION: &str = "0.1.2";
 
 #[derive(Default)]
 pub struct Diag {

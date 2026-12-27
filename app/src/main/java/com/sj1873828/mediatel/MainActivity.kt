@@ -10,6 +10,7 @@ import android.util.Base64
 import android.widget.Toast
 import android.app.Activity
 import android.os.Build
+import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
 import android.content.pm.ActivityInfo
@@ -58,22 +59,29 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.15 — Autor: Ángel
+// mediatel 1.0.17 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -155,7 +163,7 @@ private fun Root() {
         when {
             device.isEmpty() -> DevicePicker { device = it; Store.put(ctx, "device_type", it) }
             screen == "settings" -> SettingsScreen(tv, onBack = { screen = "home"; channels = Store.channels(ctx); device = Store.get(ctx, "device_type") })
-            screen == "channel" && channel != null -> ChannelScreen(channel!!, tv, onBack = { screen = "home"; channels = Store.channels(ctx) })
+            screen == "channel" && channel != null -> ChannelScreen(channel!!, tv, device == "firetv", onBack = { screen = "home"; channels = Store.channels(ctx) })
             else -> HomeScreen(channels, tv, unlocked, onUnlock = { unlocked = unlocked + it }, onChannel = { channel = it; screen = "channel" }, onSettings = { screen = "settings" })
         }
     }
@@ -260,7 +268,7 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>
 // rejilla de carteles: 4 por fila en TV, 2 en móvil vertical.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
+private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack: () -> Unit) {
     val ctx = LocalContext.current; val scope = rememberCoroutineScope()
     var cat by remember { mutableStateOf(Store.loadCatalog(ctx, channel.chatId)) }
     var query by remember { mutableStateOf("") }
@@ -351,7 +359,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
         }
     }
     if (playing != null) {
-        PlayerScreen(channel, cat, playing!!, tv, onBack = { playing = null; refresh++ },
+        PlayerScreen(channel, cat, playing!!, tv, fireTv, onBack = { playing = null; refresh++ },
             onNext = { val list = (if (playing!!.groupId != null && typeFilter == "multimedia")
                     cat.entries.filter { it.groupId == playing!!.groupId }
                     else visibleEntries(cat, query, sort, favOnly, playlistId, typeFilter))
@@ -784,12 +792,110 @@ private fun ImageScreen(channel: Channel, entry: Entry, onBack: () -> Unit) {
     }
 }
 
+// Ruta de vídeo para Fire TV (solo cuando en Ajustes el tipo de
+// dispositivo seleccionado es «Fire TV», no por detección del
+// hardware): en Fire TV se oía el audio pero no se veía la imagen,
+// mientras en el móvil el mismo vídeo se veía. Causas típicas: el
+// decodificador hardware acepta el códec/perfil (HEVC 10 bits/HDR,
+// AV1, VP9…) pero no pinta, se elige un decodificador «secure»
+// sobre una superficie no segura (imagen negra con audio), o la
+// SurfaceView no compone en Fire OS. Sin error del reproductor, el
+// audio sigue y la pantalla queda negra.
+// Arreglo en tres intentos, conservando la posición:
+//  0) SurfaceView, decodificador hardware no «secure», sin
+//     tunneling y con fallback de decodificador activado.
+//  1) TextureView con el mismo decodificador.
+//  2) TextureView prefiriendo el decodificador por software
+//     (c2.android/OMX.google) y extensiones si las hubiera.
+// Se pasa de intento si el audio avanza sin renderizarse el primer
+// fotograma, si la pista de vídeo no es soportada o si el
+// decodificador da error. Si ni así se ve, mensaje claro con el
+// códec y botón de reproductor externo. Móvil y Android TV siguen
+// con el reproductor de siempre, sin esta ruta.
+private fun fireTvDecoderSelector(preferSoftware: Boolean): MediaCodecSelector =
+    MediaCodecSelector { mimeType, requiresSecureDecoder, _ ->
+        // Nunca tunneling: en Fire TV puede dejar la superficie
+        // negra con el audio sonando.
+        val all = MediaCodecSelector.DEFAULT
+            .getDecoderInfos(mimeType, requiresSecureDecoder, false)
+        // Sin DRM no hace falta decodificador «secure»; sobre una
+        // superficie normal pinta negro, así que fuera de la lista.
+        val visible = if (requiresSecureDecoder) all
+            else all.filter { !it.name.lowercase().contains("secure") }
+        val base = visible.ifEmpty { all }
+        if (!preferSoftware || !mimeType.startsWith("video/")) base
+        else base.sortedByDescending { d ->
+            val n = d.name.lowercase()
+            n.startsWith("c2.android.") || n.startsWith("omx.google.") ||
+                ".android." in n
+        }
+    }
+
+private fun codecLabel(f: Format?): String {
+    if (f == null) return "desconocido"
+    val name = when (f.sampleMimeType) {
+        "video/hevc" -> "HEVC/H.265"
+        "video/avc" -> "H.264"
+        "video/av01" -> "AV1"
+        "video/x-vnd.on2.vp9" -> "VP9"
+        "video/x-vnd.on2.vp8" -> "VP8"
+        "video/dolby-vision" -> "Dolby Vision"
+        "video/mpeg2" -> "MPEG-2"
+        "video/mp4v-es" -> "MPEG-4"
+        else -> f.sampleMimeType ?: "desconocido"
+    }
+    val codecs = f.codecs ?: ""
+    val profile = when {
+        codecs.startsWith("hvc1.2") || codecs.startsWith("hev1.2") ->
+            " Main 10 (10 bits)"
+        codecs.startsWith("dvhe") || codecs.startsWith("dvh1") ||
+            codecs.startsWith("dvav") -> " Dolby Vision"
+        else -> ""
+    }
+    val size = if (f.width > 0 && f.height > 0) " ${f.width}×${f.height}" else ""
+    val fps = if (f.frameRate > 0) " ${f.frameRate.toInt()} fps" else ""
+    val raw = if (codecs.isNotEmpty()) " ($codecs)" else ""
+    return "$name$profile$size$fps$raw"
+}
+
+private fun isDecoderError(e: PlaybackException): Boolean =
+    e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+        e.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
+        e.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+        e.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
+        e.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+
 @Composable
-private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boolean, onBack: () -> Unit, onNext: () -> Unit) {
+private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boolean, fireTv: Boolean, onBack: () -> Unit, onNext: () -> Unit) {
     val ctx = LocalContext.current; val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
     var buffering by remember { mutableStateOf(true) }
     var ready by remember { mutableStateOf(Td.ready) }
+    // Estado de la ruta Fire TV: intento actual, posición a la que
+    // volver al cambiar de configuración y diagnóstico del códec.
+    var attempt by remember(entry.id) { mutableStateOf(0) }
+    var resumeMs by remember(entry.id) { mutableStateOf(-1L) }
+    var status by remember(entry.id) { mutableStateOf("") }
+    var codecInfo by remember(entry.id) { mutableStateOf("") }
+    var hasVideoTrack by remember(entry.id, attempt) { mutableStateOf(false) }
+    var firstFrame by remember(entry.id, attempt) { mutableStateOf(false) }
+    var currentPlayer by remember(entry.id) { mutableStateOf<ExoPlayer?>(null) }
+    var suppressSave by remember(entry.id) { mutableStateOf(false) }
+    fun retryFireTv(next: Int, reason: String) {
+        if (!fireTv || next <= attempt || next > 2) return
+        resumeMs = currentPlayer?.currentPosition
+            ?: if (entry.positionSec > 0) entry.positionSec * 1000 else resumeMs
+        suppressSave = true; buffering = true; status = reason; attempt = next
+    }
+    fun failFireTvNoVideo() {
+        currentPlayer?.pause(); buffering = false; status = ""
+        error = "Se escucha pero no se ve la imagen en este Fire TV, ni cambiando " +
+            "la superficie de vídeo ni con el decodificador por software. " +
+            "Códec del vídeo: ${codecInfo.ifEmpty { "desconocido" }}. " +
+            "Ese códec o perfil no se puede mostrar en este Fire TV con el " +
+            "reproductor interno: prueba el reproductor externo (por ejemplo " +
+            "VLC para Fire TV) o convierte el vídeo a H.264 o HEVC compatible."
+    }
     // En TV/Fire TV siempre a pantalla completa en horizontal; en
     // móvil con cabecera y botón ⛶ para pasar a pantalla completa.
     var fullscreen by remember { mutableStateOf(tv) }
@@ -892,11 +998,29 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
         if (!ready) { ready = withContext(Dispatchers.IO) { Td.ensure(ctx, 30_000) }
             if (!ready) { error = "Sin sesión de Telegram: inicia sesión en Ajustes para reproducir."; buffering = false } }
     }
-    val player = remember(entry.id, ready) {
+    val player = remember(entry.id, ready, attempt, fireTv) {
         if (!ready) null else {
+            val thisAttempt = attempt
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(15_000, 60_000, 1_500, 3_000).build()
-            ExoPlayer.Builder(ctx).setLoadControl(loadControl).build().apply {
+            val builder = ExoPlayer.Builder(ctx).setLoadControl(loadControl)
+            if (fireTv) {
+                // Solo con «Fire TV» seleccionado en Ajustes:
+                // fallback de decodificador, extensiones si las
+                // hubiera, sin decodificadores «secure» ni
+                // tunneling, y por software en el último intento.
+                builder.setRenderersFactory(DefaultRenderersFactory(ctx)
+                    .setEnableDecoderFallback(true)
+                    .setExtensionRendererMode(
+                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                    .setMediaCodecSelector(
+                        fireTvDecoderSelector(preferSoftware = thisAttempt >= 2)))
+                builder.setTrackSelector(DefaultTrackSelector(ctx).apply {
+                    setParameters(buildUponParameters()
+                        .setTunnelingEnabled(false).build())
+                })
+            }
+            builder.build().apply {
                 val reader = EntryReader(channel.chatId, entry, Store.effectivePassword(ctx, channel.chatId))
                 val factory = EntryDataSource.Factory(reader)
                 // Solo MIME de vídeo/audio conocidos: un
@@ -913,33 +1037,118 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                 val item = MediaItem.Builder().setUri(Uri.parse("mediatel://${entry.id}"))
                     .apply { if (mime != null) setMimeType(mime) }.build()
                 setMediaSource(ProgressiveMediaSource.Factory(factory).createMediaSource(item)); prepare()
-                if (entry.positionSec > 5 &&
+                if (resumeMs > 0) seekTo(resumeMs)
+                else if (entry.positionSec > 5 &&
                     (entry.durationSec <= 0 || entry.positionSec < entry.durationSec - 5))
                     seekTo(entry.positionSec * 1000)
                 playWhenReady = true
+                var unsupportedHandled = false
                 addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
                         buffering = state == Player.STATE_BUFFERING
                         if (state == Player.STATE_ENDED) onNext()
                     }
+                    override fun onRenderedFirstFrame() {
+                        firstFrame = true
+                        if (fireTv) status = ""
+                    }
+                    override fun onTracksChanged(tracks: Tracks) {
+                        if (!fireTv) return
+                        val videoGroups = tracks.groups
+                            .filter { it.type == C.TRACK_TYPE_VIDEO }
+                        if (videoGroups.isEmpty()) return
+                        hasVideoTrack = true
+                        val selected = videoGroups.firstNotNullOfOrNull { g ->
+                            (0 until g.length).firstOrNull { g.isTrackSelected(it) }
+                                ?.let { g.getTrackFormat(it) } }
+                        codecInfo = codecLabel(selected ?: videoGroups[0]
+                            .getTrackFormat(0))
+                        // Pista de vídeo presente pero ninguna
+                        // soportada ni seleccionada: el hardware no
+                        // acepta ese códec/perfil, directo a software.
+                        val anySupported = videoGroups.any { g ->
+                            (0 until g.length).any { g.isTrackSupported(it) } }
+                        if (!unsupportedHandled && selected == null &&
+                            !anySupported && effectiveType(entry) == "video") {
+                            unsupportedHandled = true
+                            if (thisAttempt < 2) retryFireTv(2,
+                                "Este Fire TV no acepta ese códec por hardware " +
+                                    "(${codecInfo}): probando el decodificador " +
+                                    "por software…")
+                            else failFireTvNoVideo()
+                        }
+                    }
                     override fun onPlayerError(e: PlaybackException) {
-                        buffering = false
-                        error = "No se pudo reproducir: ${e.message ?: e.errorCodeName}. " +
+                        if (fireTv && effectiveType(entry) == "video" &&
+                            isDecoderError(e) && thisAttempt < 2) {
+                            retryFireTv(thisAttempt + 1,
+                                "El decodificador de este Fire TV ha fallado: " +
+                                    "probando otra configuración de vídeo…")
+                            return
+                        }
+                        buffering = false; status = ""
+                        error = if (fireTv && effectiveType(entry) == "video")
+                            "No se pudo reproducir en este Fire TV: " +
+                                "${e.message ?: e.errorCodeName}. " +
+                                "Códec del vídeo: ${codecInfo.ifEmpty { "desconocido" }}. " +
+                                "Prueba el reproductor externo (por ejemplo VLC " +
+                                "para Fire TV), o revisa la contraseña de cifrado " +
+                                "si está cifrado."
+                        else "No se pudo reproducir: ${e.message ?: e.errorCodeName}. " +
                             "Prueba Descargar desde la pulsación larga, o revisa la contraseña de cifrado si está cifrado."
                     }
                 })
             }
         }
     }
-    DisposableEffect(entry.id, ready) {
+    // Vigilancia Fire TV: si está reproduciendo (audio avanzando)
+    // varios segundos y no se ha renderizado ni el primer
+    // fotograma, la imagen está negra aunque no haya error: se
+    // reintenta con la siguiente configuración en la misma
+    // posición. En pausa o cargando no cuenta, para no disparar
+    // con la red lenta de Telegram.
+    val firstFrameState = rememberUpdatedState(firstFrame)
+    val hasVideoState = rememberUpdatedState(hasVideoTrack)
+    val errorState = rememberUpdatedState(error)
+    LaunchedEffect(player, attempt, fireTv) {
+        val p = player ?: return@LaunchedEffect
+        if (!fireTv || effectiveType(entry) != "video") return@LaunchedEffect
+        val startPos = p.currentPosition
+        var playingMs = 0L
+        while (true) {
+            delay(400)
+            if (firstFrameState.value || errorState.value.isNotEmpty()) break
+            if (p.playbackState == Player.STATE_READY && p.isPlaying) {
+                playingMs += 400
+                if (hasVideoState.value && playingMs >= 3_500 &&
+                    p.currentPosition - startPos >= 2_000) {
+                    if (attempt < 2) retryFireTv(attempt + 1,
+                        if (attempt == 0)
+                            "Se escucha pero no se ve la imagen: cambiando " +
+                                "la superficie de vídeo para este Fire TV…"
+                        else "Sigue sin verse la imagen: probando el " +
+                            "decodificador por software…")
+                    else failFireTvNoVideo()
+                    break
+                }
+            }
+        }
+    }
+    DisposableEffect(entry.id, ready, attempt) {
+        currentPlayer = player
+        suppressSave = false
         onDispose {
             val p = player ?: return@onDispose
+            if (currentPlayer == p) currentPlayer = null
             val pos = p.currentPosition / 1000; val dur = p.duration / 1000
             entry.positionSec = if (dur > 0 && pos >= dur - 5) 0 else pos
             if (dur > 0) entry.durationSec = dur
             p.release()
-            scope.launch(Dispatchers.IO) { try { Store.saveCatalog(ctx, channel.chatId, cat)
-                if (Td.ready) Service.pushCatalog(ctx, channel.chatId, cat) } catch (e: Exception) { } }
+            // Al reintentar en Fire TV no se sube el catálogo en
+            // cada intento; solo al salir de verdad.
+            if (!suppressSave)
+                scope.launch(Dispatchers.IO) { try { Store.saveCatalog(ctx, channel.chatId, cat)
+                    if (Td.ready) Service.pushCatalog(ctx, channel.chatId, cat) } catch (e: Exception) { } }
         }
     }
     Column(Modifier.fillMaxSize().background(Color.Black)) {
@@ -950,18 +1159,46 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             Pill("Siguiente") { onNext() }; Spacer(Modifier.width(8.dp))
             TopIcon("⛶", "Pantalla completa") { fullscreen = true }
         }
-        if (error.isNotEmpty()) Text(error, color = Color(0xFFFF8A80), modifier = Modifier.padding(12.dp))
+        if (error.isNotEmpty()) Column(Modifier.padding(12.dp)) {
+            Text(error, color = Color(0xFFFF8A80))
+            if (effectiveType(entry) in listOf("video", "audio")) {
+                Spacer(Modifier.height(10.dp))
+                Pill("Abrir con reproductor externo") {
+                    val problem = ExternalPlayer.play(ctx, channel, entry)
+                    if (problem != null) error = problem
+                }
+            }
+        }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             if (effectiveType(entry) == "audio" && !fullscreen)
                 Cover(entry, entry.title, Modifier.fillMaxSize(), preferNormal = true)
-            if (player != null) AndroidView(
-                factory = { c -> PlayerView(c).apply {
-                    this.player = player; useController = true
-                    controllerShowTimeoutMs = if (tv) 4000 else 3000
-                    setShowNextButton(false); setShowPreviousButton(false)
-                    if (tv) requestFocus()
-                } },
-                modifier = Modifier.fillMaxSize())
+            if (player != null) key(attempt, fireTv, entry.id) { AndroidView(
+                factory = { c ->
+                    // Fire TV: superficie según el intento
+                    // (SurfaceView y luego TextureView, que solo se
+                    // puede elegir al inflar PlayerView). El resto,
+                    // PlayerView de siempre.
+                    val view = if (fireTv) LayoutInflater.from(c).inflate(
+                        if (attempt > 0) R.layout.player_texture
+                        else R.layout.player_surface, null) as PlayerView
+                    else PlayerView(c)
+                    view.apply {
+                        this.player = player; useController = true
+                        controllerShowTimeoutMs = if (tv) 4000 else 3000
+                        setShowNextButton(false); setShowPreviousButton(false)
+                        if (fireTv) {
+                            // Obturador transparente: si en Fire OS no
+                            // se retira al llegar el primer fotograma,
+                            // no tapa la imagen con negro.
+                            setShutterBackgroundColor(
+                                android.graphics.Color.TRANSPARENT)
+                            setKeepScreenOn(true)
+                        }
+                        if (tv) requestFocus()
+                    }
+                },
+                update = { it.player = player },
+                modifier = Modifier.fillMaxSize()) }
             else if (error.isEmpty()) Text("Conectando con Telegram…", color = Muted,
                 modifier = Modifier.align(Alignment.Center))
             if (buffering && error.isEmpty()) Column(
@@ -971,6 +1208,11 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                 Spacer(Modifier.height(10.dp))
                 Text("Cargando desde Telegram…", color = Color.White)
             }
+            if (status.isNotEmpty() && error.isEmpty()) Text(status,
+                color = Color.White, fontSize = 16.sp,
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .padding(16.dp).background(Card, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp))
             if (fullscreen && !tv) Box(Modifier.align(Alignment.TopEnd).padding(10.dp)) {
                 TopIcon("✕", "Salir de pantalla completa") { fullscreen = false }
             }
@@ -1249,7 +1491,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.15 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.17 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

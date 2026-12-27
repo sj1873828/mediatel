@@ -59,7 +59,7 @@ object Td {
             val dir = File(c.filesDir, "tdlib").apply { mkdirs() }
             request(TdApi.SetTdlibParameters(false, dir.absolutePath, dir.absolutePath, ByteArray(0),
                 true, true, true, false, Store.secret(c, "api_id").toIntOrNull() ?: 0,
-                Store.secret(c, "api_hash"), "es", "Android", "", "1.0.15"))
+                Store.secret(c, "api_hash"), "es", "Android", "", "1.0.17"))
         } catch (e: Exception) { lastError = e.message ?: "$e"; authState = "error" }
     }
     fun request(f: TdApi.Function<*>): TdApi.Object {

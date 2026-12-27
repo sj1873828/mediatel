@@ -6,6 +6,15 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
+## Versión 1.0.9
+
+- **Archivos superiores a 2 GiB**: la subida ya no lee el archivo
+  entero en memoria (Node lo rechazaba con «File size … is greater
+  than 2 GiB»). Se lee cada trozo por su posición y se sube como
+  mensaje independiente: el límite de Telegram es por trozo, no
+  del original. Barra de progreso y ficha `wdcat` con el tamaño
+  total correctos. Android equivalente: 1.0.10.
+
 ## Versión 1.0.8
 
 - **«Actualizar» en el ⋮ del canal** (y comando `actualizar`
@@ -45,11 +54,11 @@ Autor: Ángel
 
 ```sh
 ssh tu-servidor
-./mediatel-linux-1.0.8.AppImage estado
-./mediatel-linux-1.0.8.AppImage canales
-./mediatel-linux-1.0.8.AppImage crear-wdcat --canal 2
-./mediatel-linux-1.0.8.AppImage subir pelicula.mp4 --canal 2
-./mediatel-linux-1.0.8.AppImage sincronizar --canal 1
+./mediatel-linux-1.0.9.AppImage estado
+./mediatel-linux-1.0.9.AppImage canales
+./mediatel-linux-1.0.9.AppImage crear-wdcat --canal 2
+./mediatel-linux-1.0.9.AppImage subir pelicula.mp4 --canal 2
+./mediatel-linux-1.0.9.AppImage sincronizar --canal 1
 ```
 
 Android equivalente: 1.0.8 (cliente TDLib cerrado/en error se
@@ -86,7 +95,7 @@ reinicia una vez en vez de pedir sesión en bucle).
 python3 crear-wdcat.py --listar
 python3 crear-wdcat.py --canal 2
 MEDIATEL_CANAL="Videoclips" python3 crear-wdcat.py
-./mediatel-linux-1.0.8.AppImage crear-wdcat --canal 1
+./mediatel-linux-1.0.9.AppImage crear-wdcat --canal 1
 ```
 
 ## Versión 1.0.5
@@ -158,13 +167,13 @@ Android sin perder su sesión.
 Sin abrir la interfaz gráfica, desde un terminal:
 
 ```sh
-./mediatel-linux-1.0.8.AppImage canales
-./mediatel-linux-1.0.8.AppImage subir pelicula.mp4 --canal 2
-./mediatel-linux-1.0.8.AppImage subir *.mp4 --canal "Videoclips"
-MEDIATEL_CANAL=2 ./mediatel-linux-1.0.8.AppImage subir video.mp4
+./mediatel-linux-1.0.9.AppImage canales
+./mediatel-linux-1.0.9.AppImage subir pelicula.mp4 --canal 2
+./mediatel-linux-1.0.9.AppImage subir *.mp4 --canal "Videoclips"
+MEDIATEL_CANAL=2 ./mediatel-linux-1.0.9.AppImage subir video.mp4
 ffmpeg -i entrada.mkv -c copy salida.mp4 && \
-  ./mediatel-linux-1.0.8.AppImage subir salida.mp4 --canal 1
-./mediatel-linux-1.0.8.AppImage ayuda
+  ./mediatel-linux-1.0.9.AppImage subir salida.mp4 --canal 1
+./mediatel-linux-1.0.9.AppImage ayuda
 ```
 
 - `canales` lista número, nombre e id de los canales guardados.
@@ -242,14 +251,14 @@ local por rangos, descifrando al vuelo sin bajar el archivo entero.
 cd desktop
 npm ci
 npm test
-npm run dist   # dist/mediatel-linux-1.0.8.AppImage
+npm run dist   # dist/mediatel-linux-1.0.9.AppImage
 ```
 
 En GitHub Actions lo hace `.github/workflows/appimage.yml`:
 pruebas de formato, compilación de la AppImage y publicación en la
 Release `appimage-latest` como `mediatel-linux-<versión>.AppImage`.
 
-Para ejecutarla en Arch: `chmod +x mediatel-linux-1.0.8.AppImage` y
-doble clic o `./mediatel-linux-1.0.8.AppImage`.
+Para ejecutarla en Arch: `chmod +x mediatel-linux-1.0.9.AppImage` y
+doble clic o `./mediatel-linux-1.0.9.AppImage`.
 
 Autor: Ángel

@@ -257,7 +257,10 @@ async function downloadGroup(chatId, cat, groupId, destBase, progress) {
 async function upload(chatId, cat, filePath, coverB64, durationSec, progress, options) {
   const s = store.get();
   const name = path.basename(filePath);
-  const data = fs.readFileSync(filePath);
+  // Nunca leer el archivo entero: Node rechaza >2 GiB y el límite de
+  // Telegram es por mensaje/trozo, no del original. Se lee cada trozo
+  // por su posición (64 bits) y se sube como mensaje independiente.
+  const totalSize = fs.statSync(filePath).size;
   const type = typeOf(name, null);
   const encrypt = options && options.encrypt !== undefined ? !!options.encrypt : !!s.encrypt;
   const password = store.effectivePassword(chatId);
@@ -266,7 +269,7 @@ async function upload(chatId, cat, filePath, coverB64, durationSec, progress, op
   const chunkBytes = chunkMb * 1024 * 1024;
   const entry = {
     id: crypto.randomUUID(), title: name, artist: null, type, durationSec: durationSec || 0,
-    size: data.length, uploadedAt: nowIso(), encrypted: encrypt, chunkMb, mimeType: null,
+    size: totalSize, uploadedAt: nowIso(), encrypted: encrypt, chunkMb, mimeType: null,
     chatId: Number(chatId) || chatId, viaClient: true, format: null,
     streaming: type === 'video' || type === 'audio', originalMessageId: 0, previewMessageId: 0,
     tags: [], userText: '', parts: [], coverSmall: coverB64 || null, coverNormal: coverB64 || null,
@@ -283,22 +286,31 @@ async function upload(chatId, cat, filePath, coverB64, durationSec, progress, op
   const startedAt = Date.now();
   const emitProgress = (doneParts, partFraction = 0) => {
     if (!progress) return;
-    const bytesDone = Math.min(data.length, doneParts * chunkBytes + partFraction * chunkBytes);
+    const bytesDone = Math.min(totalSize, doneParts * chunkBytes + partFraction * chunkBytes);
     const elapsed = (Date.now() - startedAt) / 1000;
     const speedBps = elapsed > 0.5 && bytesDone > 0 ? bytesDone / elapsed : 0;
-    const partsCount = data.length <= chunkBytes ? 1 : Math.ceil(data.length / chunkBytes);
+    const partsCount = totalSize <= chunkBytes ? 1 : Math.ceil(totalSize / chunkBytes);
     progress({ kind: 'upload', file: name, part: doneParts, parts: partsCount,
-      percent: data.length ? Math.round(bytesDone / data.length * 100) : 100,
-      bytesDone, bytesTotal: data.length, speedBps,
-      etaSec: speedBps > 0 ? Math.max(0, Math.round((data.length - bytesDone) / speedBps)) : null });
+      percent: totalSize ? Math.round(bytesDone / totalSize * 100) : 100,
+      bytesDone, bytesTotal: totalSize, speedBps,
+      etaSec: speedBps > 0 ? Math.max(0, Math.round((totalSize - bytesDone) / speedBps)) : null });
   };
   try {
-    const partsCount = data.length <= chunkBytes ? 1 : Math.ceil(data.length / chunkBytes);
+    const partsCount = totalSize <= chunkBytes ? 1 : Math.ceil(totalSize / chunkBytes);
     emitProgress(0);
     entry.format = partsCount > 1 ? 'PARTS' : encrypt && entry.streaming ? 'WDF2' : encrypt ? 'WDF1' : null;
+    const fd = fs.openSync(filePath, 'r');
+    try {
     for (let idx = 0; idx < partsCount; idx++) {
       emitProgress(idx);
-      const plain = data.subarray(idx * chunkBytes, Math.min(data.length, (idx + 1) * chunkBytes));
+      const plainLen = Math.min(chunkBytes, totalSize - idx * chunkBytes);
+      const plain = Buffer.alloc(plainLen);
+      let read = 0;
+      while (read < plainLen) {
+        const n = fs.readSync(fd, plain, read, plainLen - read, idx * chunkBytes + read);
+        if (n <= 0) throw new Error(`No se pudo leer el trozo ${idx + 1} de ${name}`);
+        read += n;
+      }
       let toSend, remoteName, fmt;
       if (encrypt) {
         remoteName = crypto.randomUUID().replace(/-/g, '') + '.bin';
@@ -314,6 +326,7 @@ async function upload(chatId, cat, filePath, coverB64, durationSec, progress, op
       if (idx === 0) entry.originalMessageId = sent.messageId;
       emitProgress(idx + 1);
     }
+    } finally { fs.closeSync(fd); }
   } catch (e) {
     try { await tg.deleteMessages(chatId, [...sentIds, entry.previewMessageId]); } catch (x) {}
     throw e;

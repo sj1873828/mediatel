@@ -261,7 +261,10 @@ object Service {
             entry.format = if (partsCount > 1) "PARTS" else if (encrypt && entry.streaming) "WDF2" else if (encrypt) "WDF1" else null
             java.io.RandomAccessFile(local, "r").use { raf ->
                 for (idx in 0 until partsCount) {
-                    progress("Subiendo $displayName: trozo ${idx + 1} de $partsCount")
+                    // Porcentaje con Long: el total puede superar 2 GiB,
+                    // el límite de Telegram es por trozo, no del original.
+                    val pct = if (total > 0) (idx.toLong() * chunkBytes * 100 / total) else 100
+                    progress("Subiendo $displayName: trozo ${idx + 1} de $partsCount · $pct %")
                     val len = minOf(chunkBytes, total - idx * chunkBytes)
                     val plain = File(ctx.cacheDir, "part-plain"); plain.outputStream().use { out ->
                         val buf = ByteArray(1024 * 1024); var left = len; raf.seek(idx * chunkBytes)

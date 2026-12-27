@@ -7,6 +7,7 @@ let screen = 'home';        // home | channel | settings
 let channel = null, catalog = null;
 let favOnly = false, query = '', typeFilter = 'video', listFilter = null;
 let selecting = false; const selected = new Set();
+let openGroup = null;
 let playing = null, playQueue = [];
 const unlocked = new Set();
 function addEyes(root) {
@@ -151,7 +152,7 @@ async function renderHome() {
 async function openChannel(c) {
   channel = c; screen = 'channel'; favOnly = false; query = ''; listFilter = null;
   selecting = false; selected.clear();
-  typeFilter = c.typeFilter || 'video';
+  typeFilter = c.typeFilter || 'video'; openGroup = null;
   header(); status('Cargando wdcat.bin…');
   try {
     const r = await call('loadChannel', c.chatId, true);
@@ -166,7 +167,24 @@ function visibleEntries() {
     const pl = (catalog.playlists || []).find(p => p.id === listFilter);
     if (pl) list = pl.entryIds.map(id => list.find(e => e.id === id)).filter(Boolean);
   }
-  if (typeFilter !== 'all') list = list.filter(e => typeFilter === 'other' ? e.type === 'other' : e.type === typeFilter);
+  if (typeFilter === 'multimedia' && !openGroup) {
+    // Una portada por grupo; sin grupo, el archivo mismo.
+    const groups = new Map();
+    for (const e of list) {
+      const k = e.groupId || ('solo-' + e.id);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(e);
+    }
+    list = [...groups.values()].map(members => ({
+      ...members[0], title: members[0].groupTitle || members[0].title,
+      favorite: members.some(e => e.favorite),
+      uploadedAt: members.map(e => e.uploadedAt).sort().pop(),
+      size: members.reduce((a, e) => a + (e.size || 0), 0),
+      _members: members.length,
+    }));
+  } else if (typeFilter !== 'all' && typeFilter !== 'multimedia') {
+    list = list.filter(e => typeFilter === 'other' ? e.type === 'other' : e.type === typeFilter);
+  }
   if (favOnly) list = list.filter(e => e.favorite);
   if (query) {
     const q = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -184,6 +202,26 @@ function visibleEntries() {
 }
 function renderGallery() {
   header();
+  const main0 = $('main');
+  if (openGroup) {
+    const members = (catalog.entries || []).filter(e => e.groupId === openGroup);
+    const head = members[0];
+    main0.innerHTML = `<div class="grouphead">
+        ${head && cover(head) ? `<img src="${cover(head)}" alt="">` : ''}
+        <h2>${esc(head ? (head.groupTitle || head.title) : 'Grupo')}</h2>
+        <p class="muted">${members.length} archivo(s) en esta portada</p></div>
+      <div class="list">` + members.map(e => `<div class="row" data-id="${e.id}" tabindex="0">
+        ${cover(e) ? `<img src="${cover(e)}" alt="">` : '<img alt="">'}
+        <div class="cap"><b>${esc(e.title)}</b>
+        <div class="muted">${esc({video:'Vídeo',image:'Imagen',audio:'Audio',other:'Archivo'}[e.type] || e.type)} ${esc(fmtDur(e.durationSec))} ${e.favorite ? '★' : ''}</div></div></div>`).join('') + '</div>';
+    main0.querySelectorAll('[data-id]').forEach(el => {
+      const e = members.find(x => x.id === el.dataset.id);
+      el.onclick = () => playEntry(e, members);
+      el.oncontextmenu = ev => { ev.preventDefault(); entryMenu(e); };
+      el.onkeydown = ev => { if (ev.key === 'Enter') el.click(); };
+    });
+    return;
+  }
   const view = S.view || 'caratula';
   const list = visibleEntries();
   const main = $('main');
@@ -212,6 +250,7 @@ function renderGallery() {
     const e = list.find(x => x.id === el.dataset.id);
     el.onclick = () => {
       if (selecting) { selected.has(e.id) ? selected.delete(e.id) : selected.add(e.id); renderGallery(); return; }
+      if (typeFilter === 'multimedia' && e.groupId) { openGroup = e.groupId; renderGallery(); return; }
       playEntry(e, list);
     };
     el.oncontextmenu = ev => { ev.preventDefault(); entryMenu(e); };
@@ -304,8 +343,9 @@ async function changeCover(e) {
       c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
       return c.toDataURL('image/webp', 0.8).split(',')[1];
     };
-    e.coverSmall = make(320);
-    e.coverNormal = make(720);
+    const small = make(320), normal = make(720);
+    const targets = e.groupId ? catalog.entries.filter(x => x.groupId === e.groupId) : [e];
+    for (const t of (targets.length ? targets : [e])) { t.coverSmall = small; t.coverNormal = normal; }
     await pushAndRender('Portada cambiada y guardada en wdcat: se verá en el otro dispositivo tras Actualizar');
   } catch (x) { status('No se pudo guardar la portada: ' + x.message); }
 }
@@ -450,7 +490,7 @@ $('fsBtn').onclick = () => {
   const v = $('video').classList.contains('hidden') ? $('player') : $('video');
   if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen();
 };
-$('back').onclick = () => { screen === 'settings' ? renderHome() : renderHome(); };
+$('back').onclick = () => { if (openGroup) { openGroup = null; renderGallery(); } else renderHome(); };
 $('favBtn').onclick = () => { favOnly = !favOnly; renderGallery(); };
 $('sortBtn').onclick = async () => {
   const opts = [['recent', 'Últimos agregados'], ['oldest', 'Más antiguos'], ['name', 'Nombre'],
@@ -467,7 +507,7 @@ $('searchBtn').onclick = () => {
 $('search').oninput = e => { query = e.target.value; renderGallery(); };
 $('menuBtn').onclick = () => {
   const viewName = { caratula: 'Carátula', galeria: 'Galería', lista: 'Lista', tarjeta: 'Tarjeta' }[S.view || 'caratula'];
-  const typeName = { video: 'Vídeo', image: 'Imagen', audio: 'Audio', other: 'Archivos', all: 'Todo' }[typeFilter];
+  const typeName = { video: 'Vídeo', image: 'Imagen', audio: 'Audio', other: 'Archivos', multimedia: 'Multimedia', all: 'Todo' }[typeFilter];
   showMenu([
     { label: '↻ Actualizar', fn: async () => {
         status('Leyendo wdcat.bin del canal…');
@@ -489,7 +529,7 @@ $('menuBtn').onclick = () => {
         const i = await chooseModal('Vista', opts.map(o => o[1]));
         if (i !== null) { S = await call('saveSettings', { view: opts[i][0] }); renderGallery(); } } },
     { label: `🎞 Tipo: ${typeName}`, fn: async () => {
-        const opts = [['video', 'Vídeo'], ['image', 'Imagen'], ['audio', 'Audio'], ['other', 'Archivos'], ['all', 'Todo']];
+        const opts = [['video', 'Vídeo'], ['image', 'Imagen'], ['audio', 'Audio'], ['other', 'Archivos'], ['multimedia', 'Multimedia'], ['all', 'Todo']];
         const i = await chooseModal('Filtrar por tipo', opts.map(o => o[1]));
         if (i !== null) { typeFilter = opts[i][0]; renderGallery(); } } },
     { label: '☰ Listas', fn: async () => {
@@ -570,8 +610,8 @@ async function renderSettings() {
   const chanRows = S.channels.map((c, i) => `<div class="chanrow" data-i="${i}">
     <input class="cname" value="${esc(c.customName || '')}" placeholder="${esc(c.title)}" title="Nombre mostrado">
     <span class="muted">${esc(c.title)}</span>
-    <select class="ctype">${['video','image','audio','other','all'].map(t =>
-      `<option value="${t}" ${c.typeFilter === t ? 'selected' : ''}>${{video:'Vídeos',image:'Imágenes',audio:'Audios',other:'Archivos',all:'Todo'}[t]}</option>`).join('')}</select>
+    <select class="ctype">${['video','image','audio','other','multimedia','all'].map(t =>
+      `<option value="${t}" ${c.typeFilter === t ? 'selected' : ''}>${{video:'Vídeos',image:'Imágenes',audio:'Audios',other:'Archivos',multimedia:'Multimedia',all:'Todo'}[t]}</option>`).join('')}</select>
     <input class="cpass" type="password" value="${esc(c.password || '')}" placeholder="Contraseña de cifrado propia (vacío = general)">
     <label class="muted"><input type="checkbox" class="caccessOn" ${c.hasAccess ? 'checked' : ''} style="width:auto"> Proteger con contraseña de acceso (sin imagen en inicio)</label>
     <input class="caccessPass" type="password" value="" placeholder="${c.hasAccess ? 'Ya tiene contraseña de acceso: escribe una nueva para cambiarla' : 'Contraseña de acceso a este canal'}">

@@ -331,6 +331,26 @@ async function upload(chatId, cat, filePath, coverB64, durationSec, progress, op
     try { await tg.deleteMessages(chatId, [...sentIds, entry.previewMessageId]); } catch (x) {}
     throw e;
   }
+  // Canal Multimedia: la primera imagen abre grupo y es la
+  // portada; los archivos siguientes entran en ese grupo con esa
+  // portada, cifrados o no, hasta que otra imagen abra otro grupo.
+  const channelType = (s.channels.find(c => String(c.chatId) === String(chatId)) || {}).typeFilter;
+  if (channelType === 'multimedia') {
+    if (type === 'image') {
+      entry.groupId = crypto.randomUUID();
+      entry.groupTitle = name.replace(/\.[^.]*$/, '');
+    } else {
+      const last = [...cat.entries].reverse().find(e => e.groupId);
+      if (last) {
+        entry.groupId = last.groupId; entry.groupTitle = last.groupTitle;
+        if (last.coverSmall) entry.coverSmall = last.coverSmall;
+        if (last.coverNormal) entry.coverNormal = last.coverNormal;
+      } else {
+        entry.groupId = crypto.randomUUID();
+        entry.groupTitle = name.replace(/\.[^.]*$/, '');
+      }
+    }
+  }
   cat.entries.push(entry);
   await pushCatalog(chatId, cat);
   return entry;
@@ -349,9 +369,13 @@ async function deleteEntries(chatId, cat, ids) {
   if (ok) await pushCatalog(chatId, cat);
   return { ok, fail };
 }
-async function syncOpen(chatId, cat, firstImageCover, progress) {
-  const known = new Set();
-  for (const e of cat.entries) { (e.parts || []).forEach(p => known.add(p.messageId)); known.add(e.originalMessageId); known.add(e.previewMessageId); }
+async function syncOpen(chatId, cat, firstImageCoverIn, progress) {
+  // En Multimedia la primera imagen siempre es la portada.
+  const firstImageCover = firstImageCoverIn ||
+    (store.get().channels.find(c => String(c.chatId) === String(chatId)) || {}).typeFilter === 'multimedia';
+  const known = new Set(); const knownByMsg = new Map();
+  for (const e of cat.entries) { (e.parts || []).forEach(p => { known.add(p.messageId); knownByMsg.set(p.messageId, e); });
+    known.add(e.originalMessageId); known.add(e.previewMessageId); knownByMsg.set(e.originalMessageId, e); }
   const msgs = []; let offsetId = 0;
   while (msgs.length < 2000) {
     const batch = await tg.history(chatId, offsetId, 100);
@@ -362,7 +386,13 @@ async function syncOpen(chatId, cat, firstImageCover, progress) {
   msgs.reverse();
   let added = 0, groupId = null, groupTitle = null, groupCover = null;
   for (const m of msgs) {
-    if (known.has(toTdId(m.id))) continue;
+    if (known.has(toTdId(m.id))) {
+      const ke = knownByMsg.get(toTdId(m.id));
+      if (firstImageCover && ke && ke.groupId) {
+        groupId = ke.groupId; groupTitle = ke.groupTitle; groupCover = ke.coverNormal || ke.coverSmall;
+      }
+      continue;
+    }
     const info = tg.docInfo(m);
     if (!info || info.name === 'wdcat.bin') continue;
     const isImage = info.kind === 'photo' || typeOf(info.name || '', info.mime) === 'image';

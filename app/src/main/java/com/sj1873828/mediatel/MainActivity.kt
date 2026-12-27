@@ -73,7 +73,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.13 — Autor: Ángel
+// mediatel 1.0.14 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -89,7 +89,7 @@ class MainActivity : ComponentActivity() {
 private fun toast(ctx: android.content.Context, s: String) { Toast.makeText(ctx, s, Toast.LENGTH_LONG).show() }
 private fun fmtDur(sec: Long): String = if (sec <= 0) "" else "%d:%02d".format(sec / 60, sec % 60)
 private fun fmtSize(b: Long): String = when { b >= 1_000_000_000 -> "%.1f GB".format(b / 1e9); b >= 1_000_000 -> "%.1f MB".format(b / 1e6); b >= 1000 -> "%.0f KB".format(b / 1e3); else -> "$b B" }
-private fun typeLabel(t: String) = when (t) { "video" -> "Vídeos"; "image" -> "Imágenes"; "audio" -> "Audios"; "other" -> "Archivos"; else -> "Todo" }
+private fun typeLabel(t: String) = when (t) { "video" -> "Vídeos"; "image" -> "Imágenes"; "audio" -> "Audios"; "other" -> "Archivos"; "multimedia" -> "Multimedia"; else -> "Todo" }
 private fun typeIcon(t: String) = when (t) { "video" -> "▶"; "image" -> "🖼"; "audio" -> "♪"; else -> "🗎" }
 private fun effectiveType(e: Entry): String =
     if (e.type in listOf("video", "image", "audio", "other")) e.type else Service.typeOf(e.title, e.mimeType)
@@ -275,6 +275,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
     var status by remember { mutableStateOf("") }
     var menuFor by remember { mutableStateOf<Entry?>(null) }
     var playing by remember { mutableStateOf<Entry?>(null) }
+    var openGroup by remember { mutableStateOf<String?>(null) }
     var viewing by remember { mutableStateOf<Entry?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var firstCover by remember { mutableStateOf(Store.getBool(ctx, "first_cover", false)) }
@@ -301,6 +302,10 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
     }
     fun openEntry(e: Entry) {
         if (selecting) { selected = if (e.id in selected) selected - e.id else selected + e.id; return }
+        // Canal Multimedia: tocar la portada abre la pantalla del
+        // grupo con todos sus archivos dentro.
+        if (typeFilter == "multimedia" && openGroup == null && e.groupId != null) {
+            openGroup = e.groupId; return }
         when (effectiveType(e)) { "image" -> viewing = e; "other" -> menuFor = e
             else -> if (externalPlayer) playExternal(e) else playing = e }
     }
@@ -341,12 +346,37 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
     }
     if (playing != null) {
         PlayerScreen(channel, cat, playing!!, tv, onBack = { playing = null; refresh++ },
-            onNext = { val list = visibleEntries(cat, query, sort, favOnly, playlistId, typeFilter)
+            onNext = { val list = (if (playing!!.groupId != null && typeFilter == "multimedia")
+                    cat.entries.filter { it.groupId == playing!!.groupId }
+                    else visibleEntries(cat, query, sort, favOnly, playlistId, typeFilter))
                 .filter { effectiveType(it) in listOf("video", "audio") }
                 val i = list.indexOfFirst { it.id == playing!!.id }; playing = list.getOrNull(i + 1) })
         return
     }
     if (viewing != null) { ImageScreen(channel, viewing!!) { viewing = null }; return }
+    if (openGroup != null) {
+        val members = cat.entries.filter { it.groupId == openGroup }
+        val head = members.firstOrNull()
+        Column(Modifier.fillMaxSize().padding(horizontal = if (tv) 32.dp else 14.dp, vertical = if (tv) 20.dp else 10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TopIcon("‹", "Volver a las portadas") { openGroup = null }
+                Text(head?.groupTitle ?: head?.title ?: "Grupo", fontSize = if (tv) 30.sp else 23.sp,
+                    fontWeight = FontWeight.Bold, color = OnBg, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+            }
+            if (head != null) Cover(head, head.groupTitle ?: head.title,
+                Modifier.fillMaxWidth().aspectRatio(16f / 9f).padding(vertical = 10.dp), preferNormal = true)
+            Text("${members.size} archivo(s) en esta portada", color = Muted)
+            LazyColumn(Modifier.weight(1f).padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(members) { e -> EntryRow(e, false, false,
+                    onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
+        }
+        menuFor?.let { e -> EntryMenu(ctx, channel, cat, e, onClose = { menuFor = null },
+            onPlay = { menuFor = null; if (effectiveType(e) in listOf("video", "audio")) playing = e else openEntry(e) },
+            onExternal = { menuFor = null; playExternal(e) },
+            onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
+        return
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = if (tv) 32.dp else 14.dp, vertical = if (tv) 20.dp else 10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TopIcon("‹", "Canales") { onBack() }
@@ -393,7 +423,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
                             try { if (Service.fetchPreview(ctx, channel.chatId, e)) ok++ else fail++ } catch (x: Exception) { fail++ } }
                         if (ok > 0) Service.pushCatalog(ctx, channel.chatId, cat); "Portadas: $ok nuevas, $fail sin imagen" } }
                     item("Listas") { playlistId = if (playlistId == null) cat.playlists.firstOrNull()?.id ?: "" else null }
-                    listOf("video", "image", "audio", "other", "todos").forEach { t ->
+                    listOf("video", "image", "audio", "other", "multimedia", "todos").forEach { t ->
                         item((if (typeFilter == t) "✓ " else "") + "Mostrar: " + typeLabel(t)) { typeFilter = t } }
                 }
             }
@@ -474,6 +504,19 @@ private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: B
     var list = cat.entries.toList()
     if (playlistId != null) { val ids = cat.playlists.find { it.id == playlistId }?.entryIds ?: emptyList()
         list = ids.mapNotNull { id -> list.find { it.id == id } } }
+    else if (typeFilter == "multimedia") {
+        // Una portada por grupo: representante = primer archivo del
+        // grupo, con el título del grupo; sin grupo, él mismo.
+        val groups = LinkedHashMap<String, MutableList<Entry>>()
+        for (e in list) groups.getOrPut(e.groupId ?: ("solo-" + e.id)) { mutableListOf() }.add(e)
+        list = groups.values.map { members ->
+            val head = members.first()
+            head.copy(title = head.groupTitle ?: head.title,
+                favorite = members.any { it.favorite },
+                uploadedAt = members.maxOf { it.uploadedAt },
+                size = members.sumOf { it.size })
+        }
+    }
     else if (typeFilter != "todos") list = list.filter { effectiveType(it) == typeFilter }
     if (favOnly) list = list.filter { it.favorite }
     if (query.isNotBlank()) { val q = query.lowercase()
@@ -591,8 +634,11 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
             BitmapFactory.Options().apply { inSampleSize = sample })
             ?: throw Exception("No se pudo leer la imagen")
-        e.coverSmall = Service.coverB64(bmp, 320)
-        e.coverNormal = Service.coverB64(bmp, 720)
+        val small = Service.coverB64(bmp, 320)
+        val normal = Service.coverB64(bmp, 720)
+        // Si es de un grupo (Multimedia), la portada es de todos.
+        val targets = if (e.groupId != null) cat.entries.filter { it.groupId == e.groupId } else listOf(e)
+        for (t in targets.ifEmpty { listOf(e) }) { t.coverSmall = small; t.coverNormal = normal }
         Service.pushCatalog(ctx, channel.chatId, cat)
     }
     fun applyCoverUri(uri: Uri) {
@@ -1035,7 +1081,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 Text("Tipo de archivos de este canal:", color = Muted)
                 Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("video", "image", "audio", "other", "todos").forEach { t ->
+                    listOf("video", "image", "audio", "other", "multimedia", "todos").forEach { t ->
                         Pill(typeLabel(t), ch.typeFilter == t) {
                             ch.typeFilter = t; Store.saveChannels(ctx, channels)
                             channels = Store.channels(ctx); status = "${ch.displayName}: se mostrarán ${typeLabel(t).lowercase()}" }
@@ -1155,7 +1201,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.13 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.14 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

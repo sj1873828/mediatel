@@ -289,6 +289,27 @@ object Service {
             try { Td.deleteMessages(chatId, (sentIds + listOf(entry.previewMessageId)).filter { it != 0L }.toLongArray()) } catch (x: Exception) { }
             throw e
         }
+        // Canal Multimedia: la primera imagen abre grupo y es la
+        // portada; los archivos siguientes (vídeo, audio, ebook o
+        // cualquiera, cifrados o no) entran en ese grupo con esa
+        // portada, hasta que otra imagen abra el siguiente grupo.
+        val channelType = Store.channels(ctx).find { it.chatId == chatId }?.typeFilter
+        if (channelType == "multimedia") {
+            if (type == "image") {
+                entry.groupId = UUID.randomUUID().toString()
+                entry.groupTitle = displayName.substringBeforeLast('.')
+            } else {
+                val last = cat.entries.lastOrNull { it.groupId != null }
+                if (last != null) {
+                    entry.groupId = last.groupId; entry.groupTitle = last.groupTitle
+                    if (last.coverSmall != null) entry.coverSmall = last.coverSmall
+                    if (last.coverNormal != null) entry.coverNormal = last.coverNormal
+                } else {
+                    entry.groupId = UUID.randomUUID().toString()
+                    entry.groupTitle = displayName.substringBeforeLast('.')
+                }
+            }
+        }
         cat.entries.add(entry)
         pushCatalog(ctx, chatId, cat)
         return entry
@@ -343,8 +364,15 @@ object Service {
     }
 
     // Sincronizar en abierto: cataloga lo sin cifrar no catalogado.
-    fun syncOpen(ctx: Context, chatId: Long, cat: Catalog, firstImageCover: Boolean, progress: (String) -> Unit): Int {
+    fun syncOpen(ctx: Context, chatId: Long, cat: Catalog, firstImageCoverIn: Boolean, progress: (String) -> Unit): Int {
+        // En un canal Multimedia la primera imagen siempre es la
+        // portada del grupo que sigue, sin depender del interruptor.
+        val firstImageCover = firstImageCoverIn ||
+            Store.channels(ctx).find { it.chatId == chatId }?.typeFilter == "multimedia"
         val known = cat.entries.flatMap { e -> e.parts.map { it.messageId } + listOf(e.originalMessageId, e.previewMessageId) }.toSet()
+        val knownByMsg = HashMap<Long, Entry>()
+        for (e in cat.entries) { knownByMsg[e.originalMessageId] = e
+            for (part in e.parts) knownByMsg[part.messageId] = e }
         val msgs = mutableListOf<TdApi.Message>(); var from = 0L
         while (msgs.size < 2000) { val batch = Td.history(chatId, from, 100); if (batch.isEmpty()) break
             msgs.addAll(batch); from = batch.last().id; if (batch.size < 100) break }
@@ -352,7 +380,16 @@ object Service {
         var added = 0; var groupId: String? = null; var groupTitle: String? = null
         var groupSmall: String? = null; var groupNormal: String? = null
         for (m in msgs) {
-            if (m.id in known) continue
+            if (m.id in known) {
+                // Recuperar el grupo vigente para archivos nuevos que
+                // sigan a mensajes ya catalogados.
+                val ke = knownByMsg[m.id]
+                if (firstImageCover && ke?.groupId != null) {
+                    groupId = ke.groupId; groupTitle = ke.groupTitle
+                    groupSmall = ke.coverSmall; groupNormal = ke.coverNormal
+                }
+                continue
+            }
             val name = docName(m.content); if (name == "wdcat.bin") continue
             val file = Td.fileOf(m.content) ?: continue
             val cap = caption(m.content).trim()

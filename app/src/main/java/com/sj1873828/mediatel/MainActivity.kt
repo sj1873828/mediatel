@@ -303,10 +303,15 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
     }
     fun openEntry(e: Entry) {
         if (selecting) { selected = if (e.id in selected) selected - e.id else selected + e.id; return }
-        // Canal Multimedia: tocar la portada abre la pantalla del
-        // grupo con todos sus archivos dentro.
+        // Canal Multimedia: la imagen abre grupo y los archivos
+        // siguientes son su contenido. Con varios dentro, tocar la
+        // portada abre la pantalla del grupo; con uno solo se
+        // reproduce directamente, sin pantalla intermedia.
         if (typeFilter == "multimedia" && openGroup == null && e.groupId != null) {
-            openGroup = e.groupId; return }
+            val content = cat.entries.filter { it.groupId == e.groupId && effectiveType(it) != "image" }
+            if (content.size > 1) { openGroup = e.groupId; return }
+            if (content.size == 1 && content[0].id != e.id) { openEntry(content[0]); return }
+        }
         when (effectiveType(e)) { "image" -> viewing = e; "other" -> menuFor = e
             else -> if (externalPlayer) playExternal(e) else playing = e }
     }
@@ -356,8 +361,9 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, onBack: () -> Unit) {
     }
     if (viewing != null) { ImageScreen(channel, viewing!!) { viewing = null }; return }
     if (openGroup != null) {
-        val members = cat.entries.filter { it.groupId == openGroup }
-        val head = members.firstOrNull()
+        val allMembers = cat.entries.filter { it.groupId == openGroup }
+        val members = allMembers.filter { effectiveType(it) != "image" }
+        val head = allMembers.firstOrNull()
         Column(Modifier.fillMaxSize().padding(horizontal = if (tv) 32.dp else 14.dp, vertical = if (tv) 20.dp else 10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TopIcon("‹", "Volver a las portadas") { openGroup = null }
@@ -539,10 +545,14 @@ private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: B
         for (e in list) groups.getOrPut(e.groupId ?: ("solo-" + e.id)) { mutableListOf() }.add(e)
         list = groups.values.map { members ->
             val head = members.first()
-            head.copy(title = head.groupTitle ?: head.title,
+            val content = members.filter { effectiveType(it) != "image" }
+            val base = if (content.size == 1) content[0] else head
+            base.copy(title = head.groupTitle ?: head.title,
+                coverSmall = head.coverSmall ?: base.coverSmall,
+                coverNormal = head.coverNormal ?: base.coverNormal,
                 favorite = members.any { it.favorite },
                 uploadedAt = members.maxOf { it.uploadedAt },
-                size = members.sumOf { it.size })
+                size = content.sumOf { it.size })
         }
     }
     else if (typeFilter != "todos") list = list.filter { effectiveType(it) == typeFilter }

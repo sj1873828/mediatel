@@ -175,13 +175,19 @@ function visibleEntries() {
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(e);
     }
-    list = [...groups.values()].map(members => ({
-      ...members[0], title: members[0].groupTitle || members[0].title,
-      favorite: members.some(e => e.favorite),
-      uploadedAt: members.map(e => e.uploadedAt).sort().pop(),
-      size: members.reduce((a, e) => a + (e.size || 0), 0),
-      _members: members.length,
-    }));
+    list = [...groups.values()].map(members => {
+      // La imagen que abre el grupo es la portada, no contenido:
+      // con un solo archivo dentro se reproduce directamente.
+      const content = members.filter(e => e.type !== 'image');
+      const base = content.length === 1 ? content[0] : members[0];
+      return { ...base, title: members[0].groupTitle || members[0].title,
+        coverSmall: members[0].coverSmall || base.coverSmall,
+        coverNormal: members[0].coverNormal || base.coverNormal,
+        favorite: members.some(e => e.favorite),
+        uploadedAt: members.map(e => e.uploadedAt).sort().pop(),
+        size: content.reduce((a, e) => a + (e.size || 0), 0),
+        _members: content.length };
+    });
   } else if (typeFilter !== 'all' && typeFilter !== 'multimedia') {
     list = list.filter(e => typeFilter === 'other' ? e.type === 'other' : e.type === typeFilter);
   }
@@ -204,8 +210,8 @@ function renderGallery() {
   header();
   const main0 = $('main');
   if (openGroup) {
-    const members = (catalog.entries || []).filter(e => e.groupId === openGroup);
-    const head = members[0];
+    const members = (catalog.entries || []).filter(e => e.groupId === openGroup && e.type !== 'image');
+    const head = (catalog.entries || []).find(e => e.groupId === openGroup) || members[0];
     main0.innerHTML = `<div class="grouphead">
         ${head && cover(head) ? `<img src="${cover(head)}" alt="">` : ''}
         <h2>${esc(head ? (head.groupTitle || head.title) : 'Grupo')}</h2>
@@ -250,7 +256,7 @@ function renderGallery() {
     const e = list.find(x => x.id === el.dataset.id);
     el.onclick = () => {
       if (selecting) { selected.has(e.id) ? selected.delete(e.id) : selected.add(e.id); renderGallery(); return; }
-      if (typeFilter === 'multimedia' && e.groupId) { openGroup = e.groupId; renderGallery(); return; }
+      if (typeFilter === 'multimedia' && e.groupId && e._members > 1) { openGroup = e.groupId; renderGallery(); return; }
       playEntry(e, list);
     };
     el.oncontextmenu = ev => { ev.preventDefault(); entryMenu(e); };

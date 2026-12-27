@@ -6,6 +6,16 @@ como carteles y la galería de cada canal desde su `wdcat.bin`.
 
 Autor: Ángel
 
+## Versión 1.0.15
+
+- **Multimedia, un solo archivo dentro**: en la galería se ven
+  solo las portadas; cada imagen abre grupo y los archivos
+  siguientes pertenecen a esa portada hasta la próxima imagen.
+  Con varios archivos dentro (una serie, un disco con sus
+  canciones) tocar la portada abre la pantalla del grupo; con
+  un solo archivo se reproduce directamente, sin pantalla
+  intermedia. Android equivalente: 1.0.16.
+
 ## Versión 1.0.14
 
 - **Backup en claro (Markdown)**: en Ajustes, «Descargar backup

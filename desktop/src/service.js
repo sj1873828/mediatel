@@ -17,6 +17,26 @@ function typeOf(name, mime) {
   if ((mime || '').startsWith('image/') || ['jpg','jpeg','png','webp','gif','bmp','heic','heif'].includes(ext)) return 'image';
   return 'other';
 }
+// Modo Multimedia: cada imagen abre grupo; los archivos siguientes
+// pertenecen a esa portada hasta la próxima imagen. La imagen que
+// abre el grupo no cuenta como contenido: con un solo archivo dentro
+// se reproduce directamente, con varios se abre la pantalla del grupo.
+function multimediaGroups(entries) {
+  const groups = new Map();
+  for (const e of entries || []) {
+    const k = e.groupId || ('solo-' + e.id);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(e);
+  }
+  return [...groups.values()].map(members => {
+    const content = members.filter(e => e.type !== 'image');
+    return { groupId: members[0].groupId || null,
+      title: members[0].groupTitle || members[0].title,
+      members, content,
+      action: content.length > 1 ? 'grupo' : 'reproducir',
+      entry: content.length === 1 ? content[0] : members[0] };
+  });
+}
 let lastCatalogError = '';
 let lastCatalogFound = 0;
 let lastCatalogCreated = false;
@@ -506,4 +526,4 @@ async function fetchPreview(chatId, entry) {
   }
   return false;
 }
-module.exports = { typeOf, loadChannel, refreshChannel, mergeCatalogs, createWdcatIfMissing, catalogCreated: () => lastCatalogCreated, pushCatalog, webdavRestore, readEntryRange, downloadEntry, downloadGroup, upload, deleteEntries, syncOpen, findDead, deleteDead, isDeadName, maxSync, fetchPreview, lastError: () => lastCatalogError };
+module.exports = { typeOf, loadChannel, refreshChannel, mergeCatalogs, createWdcatIfMissing, catalogCreated: () => lastCatalogCreated, pushCatalog, webdavRestore, readEntryRange, downloadEntry, downloadGroup, upload, deleteEntries, syncOpen, findDead, deleteDead, isDeadName, maxSync, fetchPreview, multimediaGroups, lastError: () => lastCatalogError };

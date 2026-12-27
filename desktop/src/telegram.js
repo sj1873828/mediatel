@@ -16,7 +16,7 @@ function build() {
   if (!s.apiId || !s.apiHash) throw new Error('Faltan api_id y api_hash en Ajustes');
   client = new TelegramClient(new StringSession(s.session || ''), parseInt(s.apiId, 10), s.apiHash, {
     connectionRetries: 5, deviceModel: 'mediatel Linux', systemVersion: 'Linux',
-    appVersion: '1.0.2', langCode: 'es',
+    appVersion: '1.0.3', langCode: 'es',
   });
   client.setLogLevel('error');
   return client;
@@ -95,11 +95,16 @@ async function history(chatId, offsetId = 0, limit = 100) {
   const msgs = await client.getMessages(await entity(chatId), { limit, offsetId });
   return [...msgs].filter(m => m && m.id);
 }
+const messageCache = new Map(); // chatId:id -> mensaje (evita un getMessages por trozo al reproducir)
 async function message(chatId, id) {
   await ensure();
+  const k = chatId + ':' + id;
+  if (messageCache.has(k)) return messageCache.get(k);
   const msgs = await client.getMessages(await entity(chatId), { ids: [Number(id)] });
   const m = [...msgs][0];
   if (!m) throw new Error('Mensaje no encontrado en Telegram');
+  if (messageCache.size > 128) messageCache.clear();
+  messageCache.set(k, m);
   return m;
 }
 function docInfo(msg) {
@@ -136,10 +141,11 @@ async function downloadThumb(chatId, messageId) {
   return buf ? (Buffer.isBuffer(buf) ? buf : Buffer.from(buf)) : null;
 }
 // Rango exacto de un mensaje, para streaming sin bajar el archivo.
-async function downloadRange(chatId, messageId, offset, length) {
+// La señal aborta la descarga en cuanto el reproductor cierra el rango.
+async function downloadRange(chatId, messageId, offset, length, signal) {
   const msg = await message(chatId, messageId);
   const chunks = []; let got = 0;
-  for await (const chunk of client.iterDownload(msg, { offset, limit: length, requestSize: 512 * 1024 })) {
+  for await (const chunk of client.iterDownload(msg, { offset, limit: length, requestSize: 512 * 1024, signal })) {
     chunks.push(chunk); got += chunk.length;
     if (got >= length) break;
   }

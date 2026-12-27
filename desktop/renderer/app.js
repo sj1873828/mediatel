@@ -205,6 +205,7 @@ async function pushAndRender(msg) {
 function entryMenu(e) {
   const items = [
     { label: '▶ Reproducir', fn: () => playEntry(e, visibleEntries()) },
+    { label: '🖥 Reproductor externo', fn: async () => { try { status('Abriendo en ' + await call('externalPlayer', channel.chatId, e) + '…'); } catch (x) { status(x.message); } } },
     { label: '⬇ Descargar', fn: async () => { try { const p = await call('downloadEntry', channel.chatId, e); if (p) status('Descargado en ' + p); } catch (x) { status(x.message); } } },
     { label: '✎ Cambiar título', fn: async () => { const t = await promptModal('Cambiar título', 'Título', false, e.title); if (t) { e.title = t; pushAndRender('Título cambiado'); } } },
     { label: '🖼 Descargar previsualización', fn: async () => {
@@ -250,18 +251,28 @@ async function playEntry(e, queue) {
   video.classList.add('hidden'); audio.classList.add('hidden'); photo.classList.add('hidden');
   status('Cargando desde Telegram…');
   try {
-    const url = await call('streamUrl', channel.chatId, e);
+    const info = await call('streamUrl', channel.chatId, e);
     const media = e.type === 'audio' ? audio : e.type === 'image' ? photo : video;
     media.classList.remove('hidden');
-    media.src = url;
+    if (info.error) { status('No se pudo leer de Telegram: ' + info.error); return; }
+    if (info.playable === false) {
+      status(`Este archivo es ${[info.video, info.audio].filter(Boolean).join(' + ') || 'de un códec no compatible'} y el reproductor interno no lo reproduce. Pulsa 🖥 para abrirlo con mpv/VLC.`);
+      media.removeAttribute('src');
+      return;
+    }
+    media.src = info.url;
     if (media !== photo) {
+      media.onerror = () => status('El reproductor interno no pudo con este archivo' +
+        (info.video ? ` (${info.video})` : '') + '. Pulsa 🖥 para abrirlo con mpv/VLC.');
+      media.onwaiting = () => status('Cargando desde Telegram…');
+      media.onplaying = () => status('');
       media.onloadedmetadata = () => { if (e.positionSec && e.positionSec < (media.duration || 1e9) - 5) media.currentTime = e.positionSec; };
       media.onended = () => { e.positionSec = 0; savePosition(); nextInQueue(); };
       media.ontimeupdate = () => { e.positionSec = Math.floor(media.currentTime); };
       await media.play();
     }
     status('');
-  } catch (x) { status('No se pudo reproducir: ' + x.message); }
+  } catch (x) { status('No se pudo reproducir: ' + x.message + ' Pulsa 🖥 para probar el reproductor externo.'); }
 }
 function nextInQueue() {
   const i = playQueue.findIndex(e => playing && e.id === playing.id);
@@ -279,6 +290,11 @@ $('playerClose').onclick = async () => {
   await savePosition();
   try { catalog = await call('pushCatalog', channel.chatId, catalog); } catch (e) {}
   playing = null; renderGallery();
+};
+$('extBtn').onclick = async () => {
+  if (!playing || !channel) return;
+  try { status('Abriendo en ' + await call('externalPlayer', channel.chatId, playing) + '…'); }
+  catch (x) { status(x.message); }
 };
 $('fsBtn').onclick = () => {
   const v = $('video').classList.contains('hidden') ? $('player') : $('video');

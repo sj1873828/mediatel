@@ -113,24 +113,31 @@ async function webdavRestore(chatId) {
 
 // Lectura por rangos de una ficha (streaming): trozos WDF2/WDF1/claro.
 const partCache = new Map(); // chatId:msgId -> {head, dec, whole}
-async function partState(chatId, part, entry, password) {
+async function partState(chatId, part, entry, password, signal) {
   const k = chatId + ':' + part.messageId;
   if (partCache.has(k)) return partCache.get(k);
-  const head = await tg.downloadRange(chatId, part.messageId, 0, 44);
+  const head = await tg.downloadRange(chatId, part.messageId, 0, 44, signal);
   const st = { format: C.isWdf2(head) ? 'WDF2' : C.isWdf1(head) ? 'WDF1' : null, head };
   if (st.format === 'WDF2') { st.h = C.parse2(head, part.remoteSize || -1); st.dec = new C.Dec2(st.h, password); }
   if (partCache.size > 32) partCache.clear();
   partCache.set(k, st);
   return st;
 }
-async function readPartRange(chatId, part, entry, password, offset, length) {
-  const st = await partState(chatId, part, entry, password);
+const blockCache = new Map(); // chatId:msgId:bloque -> claro descifrado (metadatos y saltos no redescargan)
+async function readPartRange(chatId, part, entry, password, offset, length, signal) {
+  const st = await partState(chatId, part, entry, password, signal);
   if (st.format === 'WDF2') {
     const out = []; let pos = offset, left = length;
     while (left > 0) {
       const i = Math.floor(pos / st.h.chunk), within = pos - i * st.h.chunk;
-      const cipher = await tg.downloadRange(chatId, part.messageId, st.h.cipherOff(i), st.h.plainLen(i) + 16);
-      const plain = st.dec.chunk(i, cipher);
+      const bk = chatId + ':' + part.messageId + ':' + i;
+      let plain = blockCache.get(bk);
+      if (!plain) {
+        const cipher = await tg.downloadRange(chatId, part.messageId, st.h.cipherOff(i), st.h.plainLen(i) + 16, signal);
+        plain = st.dec.chunk(i, cipher);
+        if (blockCache.size > 24) blockCache.clear();
+        blockCache.set(bk, plain);
+      }
       const take = Math.min(left, plain.length - within);
       out.push(plain.subarray(within, within + take)); pos += take; left -= take;
     }
@@ -140,13 +147,13 @@ async function readPartRange(chatId, part, entry, password, offset, length) {
     if (!st.whole) st.whole = C.decrypt1(await tg.downloadWhole(chatId, part.messageId), password);
     return st.whole.subarray(offset, offset + length);
   }
-  return tg.downloadRange(chatId, part.messageId, offset, length);
+  return tg.downloadRange(chatId, part.messageId, offset, length, signal);
 }
 function entryParts(entry) {
   if (entry.parts && entry.parts.length) return entry.parts;
   return [{ messageId: entry.originalMessageId, size: entry.size, remoteSize: entry.size, format: entry.format }];
 }
-async function readEntryRange(chatId, entry, offset, length) {
+async function readEntryRange(chatId, entry, offset, length, signal) {
   const password = store.effectivePassword(chatId);
   const parts = entryParts(entry);
   const out = []; let pos = offset, left = length, base = 0;
@@ -155,7 +162,7 @@ async function readEntryRange(chatId, entry, offset, length) {
     if (left <= 0) break;
     if (pos < base + partLen) {
       const within = pos - base, take = Math.min(left, partLen - within);
-      out.push(await readPartRange(chatId, part, entry, password, within, take));
+      out.push(await readPartRange(chatId, part, entry, password, within, take, signal));
       pos += take; left -= take;
     }
     base += partLen;

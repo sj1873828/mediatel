@@ -11,6 +11,9 @@ const service = require('./src/service');
 const backup = require('./src/backup');
 const cli = require('./src/cli');
 const cover = require('./src/cover');
+const { serveRange } = require('./src/stream-server');
+const codec = require('./src/codec');
+const { spawn } = require('child_process');
 
 // Modo terminal: «subir», «canales», «ayuda» sin abrir ventana.
 let cliArgs = process.argv.slice(app.isPackaged ? 1 : 2);
@@ -54,38 +57,13 @@ function startServer() {
       if (kind !== 'stream' || !st) { res.writeHead(404); return res.end(); }
       const total = st.entry.size || (st.entry.parts || []).reduce((a, p) => a + (p.size || 0), 0);
       return serveRange(req, res, total, mimeOf(st.entry),
-        (off, len) => service.readEntryRange(st.chatId, st.entry, off, len));
-    } catch (e) { try { res.writeHead(500); res.end(String(e.message || e)); } catch (x) {} }
-  });
-  server.listen(0, '127.0.0.1', () => { serverPort = server.address().port; });
-}
-async function serveRange(req, res, total, mime, read) {
-  let start = 0, end = total - 1, status = 200;
-  const range = req.headers.range;
-  if (range) {
-    const m = /bytes=(\d*)-(\d*)/.exec(range);
-    if (m) {
-      if (m[1]) start = parseInt(m[1], 10);
-      if (m[2]) end = Math.min(parseInt(m[2], 10), total - 1);
-      if (!m[1] && m[2]) { start = Math.max(0, total - parseInt(m[2], 10)); end = total - 1; }
-      status = 206;
+        (off, len, signal) => service.readEntryRange(st.chatId, st.entry, off, len, signal));
+    } catch (e) {
+      if (win) win.webContents.send('progress', 'Error reproduciendo: ' + (e.message || e));
+      try { if (!res.headersSent) res.writeHead(500); res.end(String(e.message || e)); } catch (x) {}
     }
-  }
-  if (start > end || start >= total) { res.writeHead(416, { 'Content-Range': `bytes */${total}` }); return res.end(); }
-  res.writeHead(status, {
-    'Content-Type': mime, 'Accept-Ranges': 'bytes',
-    'Content-Length': end - start + 1,
-    ...(status === 206 ? { 'Content-Range': `bytes ${start}-${end}/${total}` } : {}),
   });
-  let pos = start;
-  while (pos <= end) {
-    const n = Math.min(1024 * 1024, end - pos + 1);
-    const buf = await read(pos, n);
-    if (!buf.length) break;
-    if (!res.write(buf)) await new Promise(r => res.once('drain', r));
-    pos += buf.length;
-  }
-  res.end();
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => { serverPort = server.address().port; resolve(serverPort); }));
 }
 function progress(text) { if (win) win.webContents.send('progress', text); }
 function publicSettings() {
@@ -139,7 +117,30 @@ const handlers = {
   streamUrl: async (chatId, entry) => {
     const token = crypto.randomUUID();
     streams.set(token, { chatId, entry });
-    return `http://127.0.0.1:${serverPort}/stream/${token}`;
+    const url = `http://127.0.0.1:${serverPort}/stream/${token}`;
+    // Códec real desde la cabecera ya descifrada: si es HEVC u otro
+    // que Chromium no reproduce, la interfaz avisa y ofrece el
+    // reproductor externo en vez de un play que no hace nada.
+    let info = { video: null, audio: null, playable: null };
+    try {
+      const head = await service.readEntryRange(chatId, entry, 0, Math.min(1024 * 1024, entry.size || 1024 * 1024));
+      info = codec.sniff(head, entry);
+    } catch (e) { info = { ...info, error: e.message || String(e) }; }
+    return { url, ...info };
+  },
+  externalPlayer: async (chatId, entry) => {
+    const token = crypto.randomUUID();
+    streams.set(token, { chatId, entry });
+    const url = `http://127.0.0.1:${serverPort}/stream/${token}`;
+    for (const player of ['mpv', 'vlc', 'celluloid', 'totem', 'ffplay']) {
+      const ok = await new Promise(resolve => {
+        const p = spawn(player, [url], { detached: true, stdio: 'ignore' });
+        p.on('error', () => resolve(false));
+        p.on('spawn', () => { p.unref(); resolve(true); });
+      });
+      if (ok) return player;
+    }
+    throw new Error('No se encontró mpv, VLC ni otro reproductor externo en el sistema');
   },
   downloadEntry: async (chatId, entry) => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], defaultPath: app.getPath('downloads') });
@@ -176,7 +177,7 @@ app.whenReady().then(async () => {
     app.exit(code === null ? 0 : code);
     return;
   }
-  startServer();
+  await startServer();
   for (const [name, fn] of Object.entries(handlers)) {
     ipcMain.handle(name, async (_e, ...args) => {
       try { return { ok: true, data: await fn(...args) }; }

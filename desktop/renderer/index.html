@@ -22,10 +22,11 @@
 <main id="main"></main>
 <div id="player" class="hidden">
   <div id="playerHead"><span id="playerTitle"></span><div class="spacer"></div>
+    <button id="extBtn" class="icon" title="Reproductor externo (mpv/VLC)">🖥</button>
     <button id="fsBtn" class="icon" title="Pantalla completa">⛶</button>
     <button id="playerClose" class="icon" title="Cerrar">✕</button></div>
-  <video id="video" controls></video>
-  <audio id="audio" controls class="hidden"></audio>
+  <video id="video" controls preload="auto" playsinline></video>
+  <audio id="audio" controls preload="auto" class="hidden"></audio>
   <img id="photo" class="hidden" alt="">
 </div>
 <div id="modal" class="hidden"><div id="modalBox"></div></div>

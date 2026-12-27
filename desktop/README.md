@@ -103,6 +103,23 @@ de cifrado, guardada solo como verificador PBKDF2 con sal y en la
 copia `.wdfotos` como clave extra dentro del cifrado. Ojo 👁/🙈 en
 los campos de contraseña para mostrar u ocultar lo escrito.
 
+## Reproducción, versión 1.0.3
+
+El servidor local de rangos acota cada respuesta a 4 MiB y aborta
+la descarga de Telegram en cuanto el reproductor cierra un rango
+(antes seguía descargando el archivo entero y el play no
+arrancaba). Si Telegram o el descifrado fallan, se avisa en
+pantalla en vez de quedarse esperando.
+
+Códecs del reproductor interno (Chromium de Electron): H.264/AAC,
+VP8/VP9, AV1, Opus/Vorbis, FLAC y MP3. **HEVC (H.265), MPEG-2/4,
+AC-3 y DTS no se reproducen dentro**: la aplicación detecta el
+códec en la cabecera del archivo, lo dice en pantalla y ofrece el
+botón 🖥 (también en el menú de cada archivo) para abrirlo con el
+reproductor externo del sistema —mpv, VLC, Celluloid, Totem o
+ffplay, el primero que exista—, servido por el mismo servidor
+local por rangos, descifrando al vuelo sin bajar el archivo entero.
+
 ## Compilación
 
 ```sh

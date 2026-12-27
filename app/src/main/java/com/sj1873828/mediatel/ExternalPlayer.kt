@@ -17,6 +17,7 @@ import kotlin.concurrent.thread
 // HTTP local en 127.0.0.1 con token efímero, por rangos y sin
 // descargar el archivo entero ni exponerlo fuera del dispositivo.
 // Solo escucha en loopback y el token cambia en cada reproducción.
+// La app debe seguir viva mientras el reproductor externo lee.
 // Autor: Ángel
 object ExternalPlayer {
     private var server: ServerSocket? = null

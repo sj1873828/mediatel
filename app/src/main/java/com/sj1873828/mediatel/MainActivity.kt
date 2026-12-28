@@ -84,7 +84,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.38 — Autor: Ángel
+// mediatel 1.0.39 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -1983,13 +1983,6 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                     Text(fmtDur(progressDur), color = Color.White, fontSize = 14.sp)
                 }
             }
-            // Arriba a la derecha: saltar directamente a un minuto.
-            if (engine == "vlc" && error.isEmpty() &&
-                controlsVisible) {
-                Row(Modifier.align(Alignment.TopEnd).padding(12.dp)) {
-                    Pill("⏱ Ir a minuto") { minuteText = ""; minuteDialog = true }
-                }
-            }
             if (minuteDialog) AlertDialog(
                 onDismissRequest = { minuteDialog = false },
                 title = { Text("Ir a un minuto") },
@@ -2049,6 +2042,8 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                         Pill("💬 Subtítulos") { trackMenu = "text" }
                     }
                     Pill("⏩ " + speedLabel(speed)) { speedMenu = true }
+                    if (engine == "vlc")
+                        Pill("⏱ Ir a minuto") { minuteText = ""; minuteDialog = true }
                     Pill(if (engine == "vlc") "Motor: VLC" else "Motor: Exo") {
                         engine = if (engine == "vlc") "exo" else "vlc"
                         Store.put(ctx, "player_engine", engine)

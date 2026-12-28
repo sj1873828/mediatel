@@ -353,6 +353,8 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     var deadList by remember { mutableStateOf<List<Service.DeadFile>?>(null) }
     var countResult by remember { mutableStateOf<Service.EncryptedCount?>(null) }
     var confirmRebuild by remember { mutableStateOf(false) }
+    var partialRebuild by remember { mutableStateOf(false) }
+    var partialCount by remember { mutableStateOf("100") }
     var firstCover by remember { mutableStateOf(Store.getBool(ctx, "first_cover", false)) }
     var externalPlayer by remember { mutableStateOf(Store.getBool(ctx, "external_player", false)) }
     fun playExternal(e: Entry) {
@@ -562,6 +564,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                         if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes para actualizar")
                         Service.refreshChannel(ctx, channel.chatId) } }
                     item("Reconstruir wdcat") { confirmRebuild = true }
+                    item("Reconstruir wdcat parcialmente") { partialRebuild = true }
                     item("Subir") { uploadLauncher.launch(arrayOf("*/*")) }
                     item("Seleccionar") { selecting = true }
                     item((if (externalPlayer) "✓ " else "") + "Reproductor externo") {
@@ -740,6 +743,24 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                 Service.rebuildCatalog(ctx, channel.chatId, cat, firstCover) {
                     st -> scope.launch { status = st; coverTick++ } } } }) { Text("Reconstruir") } },
         dismissButton = { TextButton(onClick = { confirmRebuild = false }) { Text("Cancelar") } })
+    if (partialRebuild) AlertDialog(onDismissRequest = { partialRebuild = false },
+        title = { Text("Reconstruir wdcat parcialmente") },
+        text = { Column {
+            Text("¿Cuántos archivos quieres reconstruir en esta pasada? " +
+                "Si le das otra vez, continúa desde donde lo dejó, " +
+                "con el avance guardado. La galería se va cargando según reconstruye.",
+                color = Muted)
+            Spacer(Modifier.height(10.dp))
+            RoundedField(partialCount, { partialCount = it.filter { c -> c.isDigit() } },
+                Modifier.fillMaxWidth(), placeholder = { Text("Número de archivos") })
+        } },
+        confirmButton = { TextButton(onClick = { partialRebuild = false
+            val n = partialCount.toIntOrNull()?.coerceIn(1, 100000) ?: 100
+            run("Reconstruyendo $n archivos…") {
+                if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                Service.rebuildCatalogPartial(ctx, channel.chatId, cat, firstCover, n) {
+                    st -> scope.launch { status = st; coverTick++ } } } }) { Text("Reconstruir") } },
+        dismissButton = { TextButton(onClick = { partialRebuild = false }) { Text("Cancelar") } })
     countResult?.let { r ->
         AlertDialog(onDismissRequest = { countResult = null },
             title = { Text("Archivos del canal") },

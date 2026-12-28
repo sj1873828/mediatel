@@ -885,6 +885,195 @@ object Service {
             ", $recovered archivos completos cifrados recuperados, $plainAdded sin cifrar añadidos, " +
             "${covers + moreCovers} portadas descargadas en la segunda pasada. El wdcat nuevo quedó al final del canal."
     }
+    // «Reconstruir wdcat parcialmente»: reconstruye el número
+    // de archivos pedido y guarda el avance (segmento y último
+    // mensaje procesado); al darle otra vez continúa desde ahí
+    // hacia adelante sin repetir. La galería se va cargando
+    // según reconstruye (progreso + catálogo local guardado).
+    fun rebuildCatalogPartial(ctx: Context, chatId: Long, cat: Catalog,
+                              firstCover: Boolean, maxFiles: Int,
+                              progress: (String) -> Unit): String {
+        Td.openChat(chatId)
+        val want = maxFiles.coerceIn(1, 100000)
+        val password = Store.effectivePassword(ctx, chatId)
+        val limit = maxSync(ctx, chatId)
+        var top = Store.get(ctx, "partial_top_$chatId").toLongOrNull() ?: 0L
+        var nextId = Store.get(ctx, "partial_next_$chatId").toLongOrNull() ?: 0L
+        val known = HashSet<Long>()
+        for (e in cat.entries) {
+            known.add(e.originalMessageId); known.add(e.previewMessageId)
+            for (part in e.parts) known.add(part.messageId)
+        }
+        val collected = LinkedHashMap<Long, TdApi.Message>()
+        var from = top; var scanned = 0; var reachedEnd = false
+        while (scanned < limit) {
+            val batch = Td.history(chatId, from, minOf(100, limit - scanned))
+            if (batch.isEmpty()) { reachedEnd = true; break }
+            for (m in batch) {
+                if (m.id == from) continue
+                scanned++; from = m.id; collected[m.id] = m
+            }
+            if (batch.size < 100) { reachedEnd = true; break }
+        }
+        val msgs = collected.values.filter { it.id > nextId }.sortedBy { it.id }
+        var done = 0; var lastProcessed = nextId
+        var pendingPreview = 0L; var curParts = mutableListOf<Part>()
+        var curPreview = 0L; var curPlain = 0L; var curTitle = ""
+        var groupId: String? = null; var groupTitle: String? = null
+        var groupSmall: String? = null; var groupNormal: String? = null
+        fun flushEncrypted(): Boolean {
+            if (curParts.isEmpty()) return false
+            var type = "other"; var ext = "bin"
+            if (password.isNotEmpty()) try {
+                val first = curParts.first()
+                val (fileId, remoteSize) = Td.fileRef(chatId, first.messageId)
+                val head = Td.downloadRange(fileId, 0, minOf(44L, remoteSize).toInt())
+                val plainHead = when {
+                    Crypto.isWdf2(head) -> { val h = Crypto.parse2(head, remoteSize)
+                        Crypto.Dec2(h, password).chunk(0,
+                            Td.downloadRange(fileId, h.cipherOff(0), h.plainLen(0) + 16)) }
+                    Crypto.isWdf1(head) -> Crypto.decrypt1(
+                        Td.downloadWhole(chatId, first.messageId).readBytes(), password)
+                    else -> head }
+                val txt = String(plainHead, Charsets.ISO_8859_1)
+                when {
+                    txt.length > 8 && txt.substring(4, 8) == "ftyp" -> { type = "video"; ext = "mp4" }
+                    plainHead.size > 4 && plainHead[0] == 0x1A.toByte() -> { type = "video"; ext = "mkv" }
+                    txt.startsWith("ID3") -> { type = "audio"; ext = "mp3" }
+                    txt.startsWith("fLaC") -> { type = "audio"; ext = "flac" }
+                    txt.startsWith("OggS") -> { type = "audio"; ext = "ogg" }
+                    plainHead.size > 3 && plainHead[0] == 0xFF.toByte() &&
+                        plainHead[1] == 0xD8.toByte() -> { type = "image"; ext = "jpg" }
+                    txt.length > 4 && txt.substring(1, 4) == "PNG" -> { type = "image"; ext = "png" }
+                    txt.startsWith("%PDF") -> { type = "other"; ext = "pdf" }
+                }
+            } catch (e: Exception) { }
+            val clean = curTitle.trim().takeIf { it.isNotEmpty() &&
+                it.lowercase() !in listOf("preview.bin", "preview.jpg", "wdcat.bin", "null") }
+            val title = when {
+                clean == null -> "Archivo recuperado ${done + 1}.$ext"
+                clean.substringAfterLast('.', "").length in 2..5 -> clean
+                ext != "bin" -> "$clean.$ext"
+                else -> clean }
+            cat.entries.add(Entry(id = UUID.randomUUID().toString(), title = title,
+                type = type, size = curPlain, uploadedAt = nowIso(), encrypted = true,
+                chunkMb = rebuildChunkMb(ctx), chatId = chatId,
+                streaming = type in listOf("video", "audio"),
+                format = if (curParts.size > 1) "PARTS" else curParts.first().format,
+                originalMessageId = curParts.first().messageId,
+                previewMessageId = curPreview, parts = curParts.toMutableList(),
+                groupId = groupId, groupTitle = groupTitle,
+                coverSmall = groupSmall, coverNormal = groupNormal))
+            curParts = mutableListOf(); curPreview = 0; curPlain = 0; curTitle = ""
+            done++; Store.saveCatalog(ctx, chatId, cat)
+            progress("Reconstruyendo parcialmente: $done de $want archivos en la galería")
+            return true
+        }
+        for (m in msgs) {
+            if (done >= want) break
+            lastProcessed = m.id
+            if (m.id in known) continue
+            val name = docName(m.content)
+            if (isWdcatName(name, caption(m.content))) { flushEncrypted(); continue }
+            val file = Td.fileOf(m.content) ?: continue
+            val lower = (name ?: "").lowercase()
+            when {
+                lower == "preview.bin" || lower == "preview.jpg" -> {
+                    flushEncrypted(); pendingPreview = m.id
+                    curTitle = caption(m.content).trim() }
+                isDeadName(name) && !Regex(".*\\.part\\d{3}$").matches(lower) -> {
+                    if (password.isEmpty()) throw Exception(
+                        "Hay trozos cifrados pero falta la contraseña de este canal en Ajustes.")
+                    if (curParts.isEmpty()) curPreview = pendingPreview
+                    pendingPreview = 0
+                    if (curTitle.isEmpty()) curTitle = caption(m.content).trim()
+                    val remoteSize = if (file.size > 0) file.size else file.expectedSize
+                    var format: String? = null; var plainSize = remoteSize
+                    try {
+                        val head = Td.downloadRange(file.id, 0, minOf(44L, remoteSize).toInt())
+                        when {
+                            Crypto.isWdf2(head) -> { format = "WDF2"
+                                plainSize = Crypto.parse2(head, remoteSize).plainSize }
+                            Crypto.isWdf1(head) -> { format = "WDF1"
+                                plainSize = maxOf(0, remoteSize - 48) }
+                        }
+                    } catch (e: Exception) { }
+                    curParts.add(Part(m.id, file.remote?.id, file.remote?.uniqueId,
+                        name, plainSize, remoteSize, format))
+                    curPlain += plainSize
+                    val chunkBytes = rebuildChunkMb(ctx).toLong() * 1024 * 1024
+                    if (plainSize < chunkBytes) flushEncrypted()
+                }
+                else -> {
+                    flushEncrypted(); pendingPreview = 0
+                    if (done >= want) break
+                    val cap = caption(m.content).trim()
+                    val title = cap.ifEmpty { name ?: "Archivo ${m.id}" }
+                    val mime = when (val c = m.content) {
+                        is TdApi.MessageVideo -> c.video?.mimeType
+                        is TdApi.MessageDocument -> c.document?.mimeType
+                        is TdApi.MessageAudio -> c.audio?.mimeType
+                        is TdApi.MessagePhoto -> "image/jpeg"
+                        else -> null }
+                    val isImage = m.content is TdApi.MessagePhoto ||
+                        typeOf(name ?: "", mime) == "image"
+                    val type = when (m.content) {
+                        is TdApi.MessageVideo, is TdApi.MessageAnimation -> "video"
+                        is TdApi.MessageAudio -> "audio"
+                        is TdApi.MessagePhoto -> "image"
+                        else -> if (isImage) "image" else typeOf(name ?: title, mime) }
+                    var small: String? = null; var normal: String? = null
+                    if (isImage) try {
+                        val f = Td.downloadWhole(chatId, m.id)
+                        val bmp = BitmapFactory.decodeFile(f.absolutePath)
+                        small = coverB64(bmp, 320); normal = coverB64(bmp, 720)
+                    } catch (e: Exception) { }
+                    if (firstCover && isImage) {
+                        groupId = "g-" + m.id
+                        groupTitle = title.substringBeforeLast('.')
+                        groupSmall = small; groupNormal = normal
+                    } else if (firstCover && groupId != null) {
+                        if (groupSmall != null) small = groupSmall
+                        if (groupNormal != null) normal = groupNormal
+                    }
+                    val size = if (file.size > 0) file.size else file.expectedSize
+                    val dur = when (val c = m.content) {
+                        is TdApi.MessageVideo -> c.video?.duration?.toLong() ?: 0
+                        is TdApi.MessageAudio -> c.audio?.duration?.toLong() ?: 0
+                        else -> 0 }
+                    cat.entries.add(Entry(id = UUID.randomUUID().toString(),
+                        title = title, type = type, durationSec = dur, size = size,
+                        uploadedAt = nowIso(), encrypted = false, chatId = chatId,
+                        streaming = type in listOf("video", "audio"), mimeType = mime,
+                        originalMessageId = m.id,
+                        parts = mutableListOf(Part(m.id, file.remote?.id,
+                            file.remote?.uniqueId, name, size, size, null)),
+                        coverSmall = small, coverNormal = normal,
+                        groupId = if (firstCover) groupId else null,
+                        groupTitle = if (firstCover) groupTitle else null))
+                    done++; Store.saveCatalog(ctx, chatId, cat)
+                    progress("Reconstruyendo parcialmente: $done de $want archivos en la galería")
+                }
+            }
+        }
+        if (done < want) flushEncrypted()
+        val segmentDone = msgs.all { it.id <= lastProcessed } || done < want
+        if (segmentDone) {
+            if (reachedEnd) { top = 0; nextId = 0 }
+            else { top = collected.keys.minOrNull() ?: 0; nextId = 0 }
+        } else nextId = lastProcessed
+        Store.put(ctx, "partial_top_$chatId", top.toString())
+        Store.put(ctx, "partial_next_$chatId", nextId.toString())
+        // Portadas de lo reconstruido en esta pasada.
+        var covers = 0
+        for (e in cat.entries.filter { it.coverSmall == null && it.coverNormal == null }) {
+            try { if (fetchPreviewCheap(ctx, chatId, e)) covers++ } catch (e: Exception) { } }
+        pushCatalog(ctx, chatId, cat)
+        return "Reconstrucción parcial: $done archivo(s) reconstruidos de $want pedidos, " +
+            "$covers portadas. " + if (reachedEnd && segmentDone)
+            "Canal completado: el avance volvió al principio."
+            else "Avance guardado: dale otra vez a «Reconstruir wdcat parcialmente» para seguir desde donde quedó."
+    }
     fun findDead(ctx: Context, chatId: Long, cat: Catalog, progress: (String) -> Unit): List<DeadFile> {
         val refs = cat.entries.flatMap { e -> e.parts.map { it.messageId } + listOf(e.originalMessageId, e.previewMessageId) }.toSet()
         val limit = maxSync(ctx, chatId)

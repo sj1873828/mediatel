@@ -37,6 +37,7 @@ fun VlcPlayerView(
     seekTick: Int = 0,
     seekTargetSec: Long = 0,
     onProgress: (Long, Long) -> Unit = { _, _ -> },
+    onUserActivity: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
@@ -72,8 +73,9 @@ fun VlcPlayerView(
         factory = { c ->
             VLCVideoLayout(c).apply {
                 isFocusable = true; isFocusableInTouchMode = true; keepScreenOn = true
-                setOnClickListener { holder.togglePause() }
+                setOnClickListener { onUserActivity(); holder.togglePause() }
                 setOnKeyListener { _, keyCode, event ->
+                    if (event.action == KeyEvent.ACTION_DOWN) onUserActivity()
                     if (event.action != KeyEvent.ACTION_DOWN) false
                     else when (keyCode) {
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,

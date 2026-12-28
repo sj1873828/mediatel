@@ -46,6 +46,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -83,7 +84,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.36 — Autor: Ángel
+// mediatel 1.0.37 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -1467,13 +1468,16 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     // Al entrar en pantalla completa y al empezar a reproducir
     // se muestran; pasados 3 segundos se ocultan. Con un menú
     // abierto o cargando quedan visibles.
+    // Controles y línea de tiempo visibles 3 segundos y luego
+    // invisibles sobre la película; cualquier tecla del mando
+    // (o toque) los vuelve a mostrar otros 3 segundos.
     LaunchedEffect(fullscreen, buffering, trackMenu, fileMenu, speedMenu,
-            entry.id, controlsTick) {
-        if (!fullscreen) { controlsVisible = true; return@LaunchedEffect }
+            minuteDialog, entry.id, controlsTick) {
         controlsVisible = true
-        if (!buffering && trackMenu.isEmpty() && !fileMenu && !speedMenu) {
+        if (!buffering && trackMenu.isEmpty() && !fileMenu && !speedMenu &&
+            !minuteDialog) {
             kotlinx.coroutines.delay(3000)
-            if (trackMenu.isEmpty() && !fileMenu && !speedMenu)
+            if (trackMenu.isEmpty() && !fileMenu && !speedMenu && !minuteDialog)
                 controlsVisible = false
         }
     }
@@ -1857,7 +1861,8 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
         }
         trackMenu = ""
     }
-    Column(Modifier.fillMaxSize().background(Color.Black)) {
+    Column(Modifier.fillMaxSize().background(Color.Black)
+        .onPreviewKeyEvent { controlsVisible = true; controlsTick++; false }) {
         if (!fullscreen) Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Pill("‹ Volver") { onBack() }; Spacer(Modifier.width(12.dp))
             Text(remember(entry.id, titleTick) { entry.title },
@@ -1901,6 +1906,7 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                     },
                     seekTick = vlcSeekTick,
                     seekTargetSec = vlcSeekTarget,
+                    onUserActivity = { controlsVisible = true; controlsTick++ },
                     onProgress = { pos, dur ->
                         if (pos > 0) progressPos = pos
                         if (dur > 0) progressDur = dur },
@@ -1947,7 +1953,7 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             // la suya): posición, barra para rebobinar/avanzar
             // y duración total.
             if (engine == "vlc" && error.isEmpty() && progressDur > 0 &&
-                (!fullscreen || controlsVisible)) {
+                controlsVisible) {
                 Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
                     .background(Card, RoundedCornerShape(10.dp))
@@ -1971,7 +1977,7 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             }
             // Arriba a la derecha: saltar directamente a un minuto.
             if (engine == "vlc" && error.isEmpty() &&
-                (!fullscreen || controlsVisible)) {
+                controlsVisible) {
                 Row(Modifier.align(Alignment.TopEnd).padding(12.dp)) {
                     Pill("⏱ Ir a minuto") { minuteText = ""; minuteDialog = true }
                 }
@@ -2022,7 +2028,7 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             // TV/Fire TV (botones enfocables, flechas + OK).
             val knownTracks = tracksState.value
             if ((player != null || engine != "exo") && error.isEmpty() &&
-                (!fullscreen || controlsVisible)) {
+                controlsVisible) {
                 Row(Modifier.align(Alignment.TopStart).padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (engine != "exo") {

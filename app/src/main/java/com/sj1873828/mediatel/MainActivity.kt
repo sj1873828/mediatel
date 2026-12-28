@@ -370,6 +370,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     }
     var refresh by remember { mutableStateOf(0) }
     var coverTick by remember { mutableStateOf(0) }
+    var multimediaErrors by remember(channel.chatId) { mutableStateOf<List<String>>(emptyList()) }
     var menuOpen by remember { mutableStateOf(false) }
     var sortOpen by remember { mutableStateOf(false) }
     val searchFocus = remember { FocusRequester() }
@@ -667,8 +668,13 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
         // fichas en cada recomposición bloqueaba la interfaz.
         var entries by remember(channel.chatId) { mutableStateOf<List<Entry>>(emptyList()) }
         LaunchedEffect(cat, query, sort, favOnly, playlistId, typeFilter, coverTick, refresh) {
+            val snapshot = try { cat.entries.toList() }
+                catch (x: ConcurrentModificationException) { cat.entries.toList() }
             entries = withContext(Dispatchers.Default) {
                 visibleEntries(cat, query, sort, favOnly, playlistId, typeFilter) }
+            multimediaErrors = if (typeFilter == "multimedia")
+                withContext(Dispatchers.Default) { multimediaResult(snapshot).errors }
+                else emptyList()
         }
         if (entries.isEmpty()) {
             Spacer(Modifier.height(20.dp))
@@ -700,6 +706,14 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             }
         }
     }
+    if (multimediaErrors.isNotEmpty()) {
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            Text("Errores en Multimedia (${multimediaErrors.size}): se saltaron y se siguió con el resto",
+                color = OnBg, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            multimediaErrors.take(20).forEach {
+                Text("• $it", color = Muted, fontSize = 13.sp) }
+        }
+    }
     if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false },
         title = { Text("Borrar ${selected.size} archivos") },
         text = { Text("Se borrarán sus trozos, preview y ficha del wdcat en Telegram.") },
@@ -724,7 +738,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             run("Buscando wdcat.bin y reconstruyendo si hace falta…") {
                 if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
                 Service.rebuildCatalog(ctx, channel.chatId, cat, firstCover) {
-                    st -> scope.launch { status = st } } } }) { Text("Reconstruir") } },
+                    st -> scope.launch { status = st; coverTick++ } } } }) { Text("Reconstruir") } },
         dismissButton = { TextButton(onClick = { confirmRebuild = false }) { Text("Cancelar") } })
     countResult?.let { r ->
         AlertDialog(onDismissRequest = { countResult = null },
@@ -782,7 +796,8 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
 private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: Boolean,
                            playlistId: String?, typeFilterIn: String): List<Entry> {
     val typeFilter = normalizeTypeFilter(typeFilterIn)
-    var list = cat.entries.toList()
+    var list = try { cat.entries.toList() }
+        catch (x: ConcurrentModificationException) { cat.entries.toList() }
     var multimediaGallery = false
     if (playlistId != null) { val ids = cat.playlists.find { it.id == playlistId }?.entryIds ?: emptyList()
         val byId = list.associateBy { it.id }

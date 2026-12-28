@@ -9,8 +9,8 @@ android {
         applicationId = "com.sj1873828.mediatel"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10025
-        versionName = "1.0.25"
+        versionCode = 10026
+        versionName = "1.0.26"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         resourceConfigurations += listOf("es", "en")
     }

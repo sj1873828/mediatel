@@ -157,11 +157,37 @@ internal fun sortEpisodes(content: List<Entry>): List<Entry> =
             .sortedWith(compareBy({ episodeNumber(it.value.title) }, { it.index }))
             .map { it.value }
     else content
+internal fun cleanGroupValue(v: String?): String? =
+    v?.trim()?.takeIf { it.isNotEmpty() && it.lowercase() != "null" }
+internal fun entryError(e: Entry): String? = when {
+    e.id.isBlank() || e.id.lowercase() == "null" ->
+        "Archivo sin identificador válido (mensaje ${e.originalMessageId})"
+    cleanGroupValue(e.title) == null ->
+        "Archivo sin título válido (mensaje ${e.originalMessageId})"
+    else -> null
+}
+internal data class MultimediaResult(val groups: List<MultimediaGroup>,
+                                     val errors: List<String>)
 internal data class MultimediaGroup(val key: String, val head: Entry, val title: String,
                                     val members: List<Entry>, val content: List<Entry>,
                                     val headIsCover: Boolean = false)
-internal fun multimediaGroups(entries: List<Entry>): List<MultimediaGroup> {
-    val list = seriesOrder(entries)
+internal fun multimediaGroups(entries: List<Entry>): List<MultimediaGroup> =
+    multimediaResult(entries).groups
+internal fun multimediaResult(entries: List<Entry>): MultimediaResult {
+    // Un archivo/grupo con error no bloquea el resto: se salta,
+    // se sigue con la siguiente imagen y sus multimedia, y los
+    // errores se enseñan al final de la galería. Igual cifrado
+    // y sin cifrar.
+    val errors = mutableListOf<String>()
+    val valid = mutableListOf<Entry>()
+    for (e in entries) {
+        e.groupId = cleanGroupValue(e.groupId)
+        e.groupTitle = cleanGroupValue(e.groupTitle)
+        val err = try { entryError(e) } catch (x: Exception) {
+            "Archivo no válido: ${x.message}" }
+        if (err == null) valid.add(e) else errors.add(err)
+    }
+    val list = seriesOrder(valid)
     val groupCounts = HashMap<String, Int>()
     for (e in list) e.groupId?.let { groupCounts[it] = (groupCounts[it] ?: 0) + 1 }
     val groups = LinkedHashMap<String, MutableList<Entry>>()
@@ -196,11 +222,14 @@ internal fun multimediaGroups(entries: List<Entry>): List<MultimediaGroup> {
             else -> groups[groupFor("solo-" + e.id, e, false)]!!.add(e)
         }
     }
-    return groups.map { (key, members) ->
+    val groupsList = groups.map { (key, members) ->
         val head = heads[key] ?: members.first()
         val isCover = headCover[key] ?: false
-        val rawTitle = if (isCover) head.title
-            else head.groupTitle ?: members.first().groupTitle ?: head.title
+        val rawTitle = cleanGroupValue(
+            if (isCover) head.title
+            else head.groupTitle ?: members.firstOrNull()?.groupTitle ?: head.title)
+            ?: members.firstOrNull { cleanGroupValue(it.title) != null }?.title
+            ?: "Sin título"
         MultimediaGroup(key, head,
             cleanEpisodeTitle(rawTitle).ifEmpty { rawTitle },
             members,
@@ -208,6 +237,7 @@ internal fun multimediaGroups(entries: List<Entry>): List<MultimediaGroup> {
                 !(it === head && isCover) && !isCoverImage(it) }),
             isCover)
     }
+    return MultimediaResult(groupsList, errors)
 }
 // Tipo de canal normalizado: Linux guarda «all» y Android
 // «todos» para lo mismo; una copia importada del otro lado no

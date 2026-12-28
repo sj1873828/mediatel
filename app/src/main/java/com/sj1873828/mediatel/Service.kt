@@ -635,7 +635,8 @@ object Service {
                 groupId = if (firstImageCover) groupId else null,
                 groupTitle = if (firstImageCover) groupTitle else null))
             known.add(m.id); added++
-            if (added % 25 == 0) progress("Sincronizando: $added añadidos (${msgs.size} mensajes en esta tanda)")
+            if (added % 25 == 0) { Store.saveCatalog(ctx, chatId, cat)
+                progress("Sincronizando: $added añadidos (${msgs.size} mensajes en esta tanda)") }
         }
         // Orden cronológico del catálogo y reagrupado Multimedia
         // por secuencia (imagen abre grupo, resto dentro), igual
@@ -817,6 +818,7 @@ object Service {
                 parts = curParts.toMutableList(),
                 coverSmall = small, coverNormal = normal)
             cat.entries.add(entry)
+            Store.saveCatalog(ctx, chatId, cat)
             progress("Reconstruyendo wdcat: $recovered archivos cifrados recuperados")
             curParts = mutableListOf(); curPreview = 0; curPlain = 0; curTitle = ""
         }

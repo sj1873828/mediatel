@@ -24,6 +24,14 @@ import javax.crypto.spec.PBEKeySpec
 // encontraban en el móvil y las de Android no se encontraban en
 // Linux, aunque el cifrado fuera correcto. Al leer se aceptan
 // ambos y se normaliza a id TDLib.
+// org.json devuelve el texto «null» al leer un JSON null con
+// optString: sin esto, groupId/groupTitle quedaban como «null»
+// y Multimedia colapsaba todo en un grupo llamado null.
+internal fun JSONObject.strOrNull(k: String): String? =
+    if (isNull(k)) null else optString(k).trim()
+        .takeIf { it.isNotEmpty() && it.lowercase() != "null" }
+internal fun JSONObject.str(k: String, d: String = ""): String =
+    strOrNull(k) ?: d
 object MsgId {
     fun td(id: Long): Long =
         if (id == 0L || (id >= 1_048_576L && id % 1_048_576L == 0L)) id else id shl 20
@@ -35,9 +43,9 @@ data class Part(val messageId: Long, val fileId: String?, val uniqueId: String?,
     fun json() = JSONObject().put("messageId", messageId).put("fileId", fileId ?: JSONObject.NULL)
         .put("fileUniqueId", uniqueId ?: JSONObject.NULL).put("remoteName", remoteName ?: JSONObject.NULL)
         .put("size", size).put("remoteSize", remoteSize).put("format", format ?: JSONObject.NULL)
-    companion object { fun from(o: JSONObject) = Part(MsgId.td(o.optLong("messageId")), o.optString("fileId").ifEmpty { null },
-        o.optString("fileUniqueId").ifEmpty { null }, o.optString("remoteName").ifEmpty { null },
-        o.optLong("size"), o.optLong("remoteSize"), o.optString("format").ifEmpty { null }) }
+    companion object { fun from(o: JSONObject) = Part(MsgId.td(o.optLong("messageId")), o.strOrNull("fileId"),
+        o.strOrNull("fileUniqueId"), o.strOrNull("remoteName"),
+        o.optLong("size"), o.optLong("remoteSize"), o.strOrNull("format")) }
 }
 data class Entry(
     var id: String, var title: String, var artist: String? = null, var type: String = "other",
@@ -66,14 +74,14 @@ data class Entry(
     companion object {
         fun from(o: JSONObject): Entry {
             fun arr(k: String) = mutableListOf<String>().apply { val a = o.optJSONArray(k); if (a != null) for (i in 0 until a.length()) add(a.optString(i)) }
-            val e = Entry(o.optString("id"), o.optString("title"), o.optString("artist").ifEmpty { null }, o.optString("type", "other"),
-                o.optLong("durationSec"), o.optLong("size"), o.optString("uploadedAt"), o.optBoolean("encrypted"),
-                o.optInt("chunkMb", 1), o.optString("mimeType").ifEmpty { null }, o.optLong("chatId"), o.optBoolean("viaClient", true),
-                o.optString("format").ifEmpty { null }, o.optBoolean("streaming"), MsgId.td(o.optLong("originalMessageId")), MsgId.td(o.optLong("previewMessageId")),
-                arr("tags"), o.optString("userText"), mutableListOf(), o.optString("coverSmall").ifEmpty { null },
-                o.optString("coverNormal").ifEmpty { null }, o.optBoolean("favorite"), o.optLong("positionSec"), arr("playlists"),
-                o.optString("groupId").ifEmpty { null }, o.optString("groupTitle").ifEmpty { null },
-                o.optString("lastPlayedAt"))
+            val e = Entry(o.str("id"), o.str("title"), o.strOrNull("artist"), o.str("type", "other"),
+                o.optLong("durationSec"), o.optLong("size"), o.str("uploadedAt"), o.optBoolean("encrypted"),
+                o.optInt("chunkMb", 1), o.strOrNull("mimeType"), o.optLong("chatId"), o.optBoolean("viaClient", true),
+                o.strOrNull("format"), o.optBoolean("streaming"), MsgId.td(o.optLong("originalMessageId")), MsgId.td(o.optLong("previewMessageId")),
+                arr("tags"), o.str("userText"), mutableListOf(), o.strOrNull("coverSmall"),
+                o.strOrNull("coverNormal"), o.optBoolean("favorite"), o.optLong("positionSec"), arr("playlists"),
+                o.strOrNull("groupId"), o.strOrNull("groupTitle"),
+                o.str("lastPlayedAt"))
             val p = o.optJSONArray("parts"); if (p != null) for (i in 0 until p.length()) e.parts.add(Part.from(p.getJSONObject(i)))
             return e
         }
@@ -99,13 +107,13 @@ data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entri
     }
     companion object {
         fun parse(s: String): Catalog {
-            val o = JSONObject(s); val c = Catalog(o.optLong("revision"), o.optString("updatedAt"),
+            val o = JSONObject(s); val c = Catalog(o.optLong("revision"), o.str("updatedAt"),
                 syncCursor = o.optLong("syncCursor"), syncScanned = o.optLong("syncScanned"),
                 syncComplete = o.optBoolean("syncComplete"),
-                syncGroupId = o.optString("syncGroupId").ifEmpty { null },
-                syncGroupTitle = o.optString("syncGroupTitle").ifEmpty { null },
-                syncGroupSmall = o.optString("syncGroupSmall").ifEmpty { null },
-                syncGroupNormal = o.optString("syncGroupNormal").ifEmpty { null })
+                syncGroupId = o.strOrNull("syncGroupId"),
+                syncGroupTitle = o.strOrNull("syncGroupTitle"),
+                syncGroupSmall = o.strOrNull("syncGroupSmall"),
+                syncGroupNormal = o.strOrNull("syncGroupNormal"))
             val e = o.optJSONArray("entries"); if (e != null) for (i in 0 until e.length()) c.entries.add(Entry.from(e.getJSONObject(i)))
             val p = o.optJSONArray("playlists"); if (p != null) for (i in 0 until p.length()) { val x = p.getJSONObject(i)
                 val ids = mutableListOf<String>(); val a = x.optJSONArray("entryIds"); if (a != null) for (j in 0 until a.length()) ids.add(a.optString(j))

@@ -152,6 +152,22 @@ class MultimediaTest {
             groups.map { g -> g.content.map { it.title } })
     }
 
+    @Test fun grupoNullNoColapsaYErrorSaltaAlSiguiente() {
+        // JSON null leído como texto «null» en groupId/groupTitle
+        // colapsaba todo en un grupo «null» sin mostrar más.
+        val r = multimediaResult(listOf(
+            e("i1", "portada.jpg", "image", 10, groupId = "null", groupTitle = "null"),
+            e("v1", "video1.mp4", "video", 20, groupId = "null", groupTitle = "null"),
+            e("bad", "null", "video", 25, groupId = "null", groupTitle = "null"),
+            e("i2", "archivo.png", "image", 30, groupId = "null", groupTitle = "null"),
+            e("v2", "video2.mp4", "video", 40, groupId = "null", groupTitle = "null",
+                encrypted = true)))
+        assertEquals(listOf("portada", "archivo"), r.groups.map { it.title })
+        assertEquals(listOf(listOf("video1.mp4"), listOf("video2.mp4")),
+            r.groups.map { g -> g.content.map { it.title } })
+        assertEquals(1, r.errors.size)
+    }
+
     @Test fun seriesNumeradasQueReinicianYSueltos() {
         val groups = multimediaGroups(listOf(
             e("a0", "000_SerieA.jpg", "image", 10),

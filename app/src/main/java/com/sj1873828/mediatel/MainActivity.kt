@@ -83,7 +83,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.32 — Autor: Ángel
+// mediatel 1.0.33 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -1420,11 +1420,11 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     var vlcAudioTick by remember(entry.id) { mutableStateOf(0) }
     var vlcSubtitleTick by remember(entry.id) { mutableStateOf(0) }
     LaunchedEffect(entry.id, ready, engine) {
-        if (engine == "vlc" && ready && vlcUrl == null) {
+        if (engine != "exo" && ready && vlcUrl == null) {
             val (uri, problem) = withContext(Dispatchers.IO) {
                 ExternalPlayer.serveUrl(ctx, channel, entry) }
             if (uri != null) vlcUrl = uri.toString()
-            else { error = problem ?: "No se pudo preparar VLC interno."
+            else { error = problem ?: "No se pudo preparar el reproductor interno."
                 buffering = false }
         }
     }
@@ -1857,7 +1857,29 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
         Box(Modifier.fillMaxWidth().weight(1f)) {
             if (effectiveType(entry) == "audio" && !fullscreen)
                 Cover(entry, entry.title, Modifier.fillMaxSize(), preferNormal = true)
-            if (engine == "vlc" && vlcUrl != null) key(entry.id, vlcUrl) {
+            if (engine == "mpv" && vlcUrl != null) key(entry.id, vlcUrl) {
+                MpvPlayerView(
+                    url = vlcUrl!!,
+                    startSec = entry.positionSec,
+                    audioCycleTick = vlcAudioTick,
+                    subtitleCycleTick = vlcSubtitleTick,
+                    speed = speed,
+                    onBuffering = { buffering = it },
+                    onStatus = { status = it },
+                    onError = { error = it; buffering = false },
+                    onEnded = { onNext() },
+                    onPosition = { pos, dur ->
+                        entry.positionSec = if (dur > 0 && pos >= dur - 5) 0 else pos
+                        if (pos > 0) entry.lastPlayedAt = Service.nowIso()
+                        if (dur > 0) entry.durationSec = dur
+                        scope.launch(Dispatchers.IO) { try {
+                            Store.saveCatalog(ctx, channel.chatId, cat)
+                            if (Td.ready) Service.pushCatalog(ctx, channel.chatId, cat)
+                        } catch (e: Exception) { } }
+                    },
+                    modifier = Modifier.fillMaxSize())
+            }
+            else if (engine == "vlc" && vlcUrl != null) key(entry.id, vlcUrl) {
                 VlcPlayerView(
                     url = vlcUrl!!,
                     startSec = entry.positionSec,
@@ -1934,11 +1956,11 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             // Selector de pistas: táctil en móvil y con mando en
             // TV/Fire TV (botones enfocables, flechas + OK).
             val knownTracks = tracksState.value
-            if ((player != null || engine == "vlc") && error.isEmpty() &&
+            if ((player != null || engine != "exo") && error.isEmpty() &&
                 (!fullscreen || controlsVisible)) {
                 Row(Modifier.align(Alignment.TopStart).padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (engine == "vlc") {
+                    if (engine != "exo") {
                         Pill("🎧 Audio") { vlcAudioTick++ }
                         Pill("💬 Subtítulos") { vlcSubtitleTick++ }
                     } else if (knownTracks != null && knownTracks.groups.any {
@@ -1948,13 +1970,16 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                         Pill("💬 Subtítulos") { trackMenu = "text" }
                     }
                     Pill("⏩ " + speedLabel(speed)) { speedMenu = true }
-                    Pill(if (engine == "vlc") "Motor: VLC" else "Motor: Exo") {
-                        engine = if (engine == "vlc") "exo" else "vlc"
+                    Pill("Motor: " + when (engine) {
+                        "vlc" -> "VLC"; "mpv" -> "MPV"; else -> "Exo" }) {
+                        engine = when (engine) {
+                            "exo" -> "vlc"; "vlc" -> "mpv"; else -> "exo" }
                         Store.put(ctx, "player_engine", engine)
                         vlcUrl = null; error = ""; buffering = true
-                        status = if (engine == "vlc")
-                            "Motor VLC interno (libVLC integrada)"
-                            else "Motor ExoPlayer"
+                        status = when (engine) {
+                            "vlc" -> "Motor VLC interno (libVLC integrada)"
+                            "mpv" -> "Motor MPV interno (libmpv integrada)"
+                            else -> "Motor ExoPlayer" }
                     }
                 }
             }

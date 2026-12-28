@@ -204,7 +204,8 @@ class ExternalPlaybackService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        if (intent == null) { stopSelf(); return START_NOT_STICKY }
+        if (intent.action == ACTION_STOP) {
             ExternalPlayer.stopServer()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -228,7 +229,10 @@ class ExternalPlaybackService : Service() {
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mediatel:external-player")
                 .apply { setReferenceCounted(false); acquire() }
         }
-        return START_STICKY
+        // NOT_STICKY: si el sistema mata el proceso, el servicio
+        // no debe resucitar solo en segundo plano (en Fire TV eso
+        // cerraba la app al volver a abrirla).
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -269,16 +273,6 @@ class ExternalPlaybackService : Service() {
         private const val EXTRA_TITLE = "title"
 
         fun start(ctx: Context, title: String) {
-            // Android 13+: sin permiso la notificación no se ve,
-            // pero el servicio en primer plano funciona igual.
-            if (Build.VERSION.SDK_INT >= 33 && ctx is android.app.Activity &&
-                ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                    != PackageManager.PERMISSION_GRANTED) {
-                try {
-                    ctx.requestPermissions(
-                        arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4712)
-                } catch (e: Exception) { }
-            }
             val intent = Intent(ctx, ExternalPlaybackService::class.java)
                 .putExtra(EXTRA_TITLE, title)
             try {

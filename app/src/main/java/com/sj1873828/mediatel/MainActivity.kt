@@ -83,8 +83,13 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.31 — Autor: Ángel
-class App : Application()
+// mediatel 1.0.32 — Autor: Ángel
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        CrashLog.install(this)
+    }
+}
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
 private val OnBg = Color(0xFFF2F6FF); private val Muted = Color(0xFF9FB3CC)
@@ -92,6 +97,11 @@ private val OnBg = Color(0xFFF2F6FF); private val Muted = Color(0xFF9FB3CC)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Arranque nuevo de la interfaz: ningún reproductor
+        // externo está leyendo ya del servidor local; se para el
+        // servicio en primer plano que pudiera quedar de antes.
+        ExternalPlaybackService.stop(this)
+        ExternalPlayer.stopServer()
         setContent { MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Card, onBackground = OnBg, onSurface = OnBg)) { Root() } }
     }
 }
@@ -196,6 +206,16 @@ private fun Root() {
     var device by remember { mutableStateOf(Store.get(ctx, "device_type")) }
     val tv = device == "tv" || device == "firetv"
     LaunchedEffect(Unit) { if (Store.secret(ctx, "api_id").isNotEmpty()) withContext(Dispatchers.IO) { Td.start(ctx) } }
+    var crashText by remember { mutableStateOf(CrashLog.last(ctx)) }
+    if (crashText != null) AlertDialog(
+        onDismissRequest = { crashText = null },
+        title = { Text("La app se cerró la última vez") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text(crashText!!.take(4000), fontSize = 13.sp, color = Muted) } },
+        confirmButton = { TextButton(onClick = {
+            CrashLog.clear(ctx); crashText = null }) { Text("Borrar y seguir") } },
+        dismissButton = { TextButton(onClick = { crashText = null }) {
+            Text("Seguir") } })
     Surface(Modifier.fillMaxSize(), color = Bg) {
         when {
             device.isEmpty() -> DevicePicker { device = it; Store.put(ctx, "device_type", it) }

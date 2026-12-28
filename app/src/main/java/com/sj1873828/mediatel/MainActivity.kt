@@ -83,7 +83,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.34 — Autor: Ángel
+// mediatel 1.0.35 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -1419,6 +1419,22 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     var vlcUrl by remember(entry.id) { mutableStateOf<String?>(null) }
     var vlcAudioTick by remember(entry.id) { mutableStateOf(0) }
     var vlcSubtitleTick by remember(entry.id) { mutableStateOf(0) }
+    // El aviso de estado (p. ej. "VLC interno · Audio: ...") se
+    // oculta solo a los 3 segundos: no debe quedarse sobre la
+    // película.
+    LaunchedEffect(status) {
+        if (status.isNotEmpty()) { delay(3000); status = "" }
+    }
+    // Mientras el reproductor está abierto, la pantalla no se
+    // apaga ni salta el protector de pantalla del Fire TV,
+    // aunque no se toque el mando.
+    DisposableEffect(Unit) {
+        val window = (ctx as? android.app.Activity)?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
     LaunchedEffect(entry.id, ready, engine) {
         if (engine != "exo" && ready && vlcUrl == null) {
             val (uri, problem) = withContext(Dispatchers.IO) {

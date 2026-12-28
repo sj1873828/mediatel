@@ -59,7 +59,7 @@ fun VlcPlayerView(
     AndroidView(
         factory = { c ->
             VLCVideoLayout(c).apply {
-                isFocusable = true; isFocusableInTouchMode = true
+                isFocusable = true; isFocusableInTouchMode = true; keepScreenOn = true
                 setOnClickListener { holder.togglePause() }
                 setOnKeyListener { _, keyCode, event ->
                     if (event.action != KeyEvent.ACTION_DOWN) false

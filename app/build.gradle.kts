@@ -9,8 +9,8 @@ android {
         applicationId = "com.sj1873828.mediatel"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10030
-        versionName = "1.0.30"
+        versionCode = 10031
+        versionName = "1.0.31"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         resourceConfigurations += listOf("es", "en")
     }
@@ -36,15 +36,12 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
-    // Decodificador de audio FFmpeg (fork de Jellyfin del
-    // decoder-ffmpeg de Media3, que Google no publica en Maven):
-    // sin él, vídeos grandes con audio AC-3/E-AC-3/DTS/TrueHD se
-    // veían sin sonido en aparatos cuyo hardware no decodifica
-    // esos códecs. DefaultRenderersFactory lo carga por reflexión
-    // (androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer) con
-    // EXTENSION_RENDERER_MODE_ON, como wdmedia-Android activa las
-    // extensiones con PREFER + fallback de decodificador.
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
+    // libVLC integrada en el paquete (reproductor interno VLC):
+    // decodifica AC-3/E-AC-3/DTS/TrueHD multicanal que el
+    // hardware de Fire TV no decodifica (vídeos que se veían sin
+    // sonido), sin abrir VLC externo. Sustituye al decoder
+    // FFmpeg de Media3 de la 1.0.30, que cerraba la app en Fire TV.
+    implementation("org.videolan.android:libvlc-all:3.6.4")
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("io.github.tdlib-android:core:0.1.6")

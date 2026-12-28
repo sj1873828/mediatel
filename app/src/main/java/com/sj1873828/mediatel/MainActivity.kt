@@ -83,7 +83,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.30 — Autor: Ángel
+// mediatel 1.0.31 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -1390,6 +1390,24 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
         Store.get(ctx, "playback_speed", "1").toFloatOrNull()
             ?.takeIf { it in PLAYBACK_SPEEDS } ?: 1f) }
     var speedMenu by remember(entry.id) { mutableStateOf(false) }
+    // Motor interno: VLC (libVLC integrada) por defecto en Fire
+    // TV, donde el audio multicanal no sonaba con ExoPlayer; en
+    // el resto ExoPlayer. Se puede cambiar con el botón Motor y
+    // queda recordado.
+    var engine by remember(entry.id) { mutableStateOf(
+        Store.get(ctx, "player_engine", if (fireTv) "vlc" else "exo")) }
+    var vlcUrl by remember(entry.id) { mutableStateOf<String?>(null) }
+    var vlcAudioTick by remember(entry.id) { mutableStateOf(0) }
+    var vlcSubtitleTick by remember(entry.id) { mutableStateOf(0) }
+    LaunchedEffect(entry.id, ready, engine) {
+        if (engine == "vlc" && ready && vlcUrl == null) {
+            val (uri, problem) = withContext(Dispatchers.IO) {
+                ExternalPlayer.serveUrl(ctx, channel, entry) }
+            if (uri != null) vlcUrl = uri.toString()
+            else { error = problem ?: "No se pudo preparar VLC interno."
+                buffering = false }
+        }
+    }
     var reorder by remember(entry.id) { mutableStateOf(false) }
     // Controles sobre el vídeo a pantalla completa: audio y
     // subtítulos arriba a la izquierda, ✕ y ⋮ arriba a la
@@ -1515,22 +1533,19 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
         if (!ready) { ready = withContext(Dispatchers.IO) { Td.ensure(ctx, 30_000) }
             if (!ready) { error = "Sin sesión de Telegram: inicia sesión en Ajustes para reproducir."; buffering = false } }
     }
-    val player = remember(entry.id, ready) {
-        if (!ready) null else try {
-            // Como wdmedia-Android: DefaultRenderersFactory con
-            // extensiones activas y fallback de decodificador, y
-            // buffer por defecto (sin LoadControl propio).
-            // wdmedia usa EXTENSION_RENDERER_MODE_PREFER; aquí ON:
-            // el hardware decodifica primero (AAC/MP3/Opus sin
-            // gasto extra) y el renderer FFmpeg entra solo para
-            // lo que el aparato no decodifica (AC-3, E-AC-3, DTS,
-            // TrueHD…), que era el «se ve pero no se oye» en
-            // vídeos grandes con esos formatos de audio.
+    val player = remember(entry.id, ready, engine) {
+        if (!ready || engine != "exo") null else try {
+            // Como wdmedia-Android: DefaultRenderersFactory de
+            // serie, fallback de decodificador y buffer por
+            // defecto. Extensiones apagadas: el decoder FFmpeg de
+            // Media3 (1.0.30) cerraba la app en Fire TV; el audio
+            // que el hardware no decodifica lo reproduce el motor
+            // VLC interno (libVLC integrada, ver VlcPlayer.kt).
             val builder = ExoPlayer.Builder(ctx)
             builder.setRenderersFactory(DefaultRenderersFactory(ctx)
                 .setEnableDecoderFallback(true)
                 .setExtensionRendererMode(
-                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON))
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF))
             // Idioma preferido recordado (defecto español) y
             // subtítulos según la última elección; sin tunneling.
             builder.setTrackSelector(DefaultTrackSelector(ctx).apply {
@@ -1822,7 +1837,29 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
         Box(Modifier.fillMaxWidth().weight(1f)) {
             if (effectiveType(entry) == "audio" && !fullscreen)
                 Cover(entry, entry.title, Modifier.fillMaxSize(), preferNormal = true)
-            if (player != null) key(entry.id) { AndroidView(
+            if (engine == "vlc" && vlcUrl != null) key(entry.id, vlcUrl) {
+                VlcPlayerView(
+                    url = vlcUrl!!,
+                    startSec = entry.positionSec,
+                    audioCycleTick = vlcAudioTick,
+                    subtitleCycleTick = vlcSubtitleTick,
+                    speed = speed,
+                    onBuffering = { buffering = it },
+                    onStatus = { status = it },
+                    onError = { error = it; buffering = false },
+                    onEnded = { onNext() },
+                    onPosition = { pos, dur ->
+                        entry.positionSec = if (dur > 0 && pos >= dur - 5) 0 else pos
+                        if (pos > 0) entry.lastPlayedAt = Service.nowIso()
+                        if (dur > 0) entry.durationSec = dur
+                        scope.launch(Dispatchers.IO) { try {
+                            Store.saveCatalog(ctx, channel.chatId, cat)
+                            if (Td.ready) Service.pushCatalog(ctx, channel.chatId, cat)
+                        } catch (e: Exception) { } }
+                    },
+                    modifier = Modifier.fillMaxSize())
+            }
+            else if (player != null) key(entry.id) { AndroidView(
                 factory = { c ->
                     // PlayerView por defecto, como wdmedia: sin
                     // superficies especiales por dispositivo.
@@ -1877,17 +1914,28 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             // Selector de pistas: táctil en móvil y con mando en
             // TV/Fire TV (botones enfocables, flechas + OK).
             val knownTracks = tracksState.value
-            if (player != null && error.isEmpty() &&
+            if ((player != null || engine == "vlc") && error.isEmpty() &&
                 (!fullscreen || controlsVisible)) {
                 Row(Modifier.align(Alignment.TopStart).padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (knownTracks != null && knownTracks.groups.any {
+                    if (engine == "vlc") {
+                        Pill("🎧 Audio") { vlcAudioTick++ }
+                        Pill("💬 Subtítulos") { vlcSubtitleTick++ }
+                    } else if (knownTracks != null && knownTracks.groups.any {
                             it.type == C.TRACK_TYPE_AUDIO ||
                             it.type == C.TRACK_TYPE_TEXT }) {
                         Pill("🎧 Audio") { trackMenu = "audio" }
                         Pill("💬 Subtítulos") { trackMenu = "text" }
                     }
                     Pill("⏩ " + speedLabel(speed)) { speedMenu = true }
+                    Pill(if (engine == "vlc") "Motor: VLC" else "Motor: Exo") {
+                        engine = if (engine == "vlc") "exo" else "vlc"
+                        Store.put(ctx, "player_engine", engine)
+                        vlcUrl = null; error = ""; buffering = true
+                        status = if (engine == "vlc")
+                            "Motor VLC interno (libVLC integrada)"
+                            else "Motor ExoPlayer"
+                    }
                 }
             }
         }

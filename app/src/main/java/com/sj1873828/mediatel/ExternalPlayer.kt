@@ -143,19 +143,27 @@ object ExternalPlayer {
 
     // Devuelve null si se lanzó el reproductor externo, o el motivo
     // claro si no se pudo.
+    // Arranca el servidor local para este archivo y devuelve su
+    // URL 127.0.0.1 con token, o null + motivo en el segundo
+    // valor. Lo usan el reproductor externo y el VLC interno.
     @Synchronized
-    fun play(ctx: Context, channel: Channel, entry: Entry): String? {
+    fun serveUrl(ctx: Context, channel: Channel, entry: Entry): Pair<Uri?, String?> {
         if (entry.type == "image" || entry.type == "other")
-            return "El reproductor externo es para vídeo y audio; este archivo es de otro tipo."
+            return null to "El reproductor es para vídeo y audio; este archivo es de otro tipo."
         reader = EntryReader(channel.chatId, entry, Store.effectivePassword(ctx, channel.chatId))
         if (reader!!.plainSize <= 0)
-            return "No se conoce el tamaño del archivo en el catálogo: sincroniza el canal o usa Descargar."
+            return null to "No se conoce el tamaño del archivo en el catálogo: sincroniza el canal o usa Descargar."
         token = UUID.randomUUID().toString()
         mime = mimeOf(entry); title = entry.title
         val port = ensureServer()
         val ext = entry.title.substringAfterLast('.', "").lowercase()
             .filter { it.isLetterOrDigit() }.ifEmpty { if (entry.type == "audio") "mp3" else "mp4" }
-        val uri = Uri.parse("http://127.0.0.1:$port/$token/archivo.$ext")
+        return Uri.parse("http://127.0.0.1:$port/$token/archivo.$ext") to null
+    }
+
+    fun play(ctx: Context, channel: Channel, entry: Entry): String? {
+        val (uri, problem) = serveUrl(ctx, channel, entry)
+        if (uri == null) return problem
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mime)
             putExtra(Intent.EXTRA_TITLE, title)

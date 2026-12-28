@@ -40,6 +40,76 @@ object Crypto {
         c.init(Cipher.DECRYPT_MODE, key(password, data.copyOfRange(4, 20)), GCMParameterSpec(128, data.copyOfRange(20, 32))); c.updateAAD(AAD1)
         return c.doFinal(data.copyOfRange(32, data.size))
     }
+    // WDF1 en streaming, mismo formato exacto: la copia completa
+    // ya no se carga entera en memoria (zip + cifrado + relectura
+    // eran varias copias del archivo y la app se cerraba por
+    // falta de memoria en canales grandes).
+    class Encrypt1OutputStream(private val out: OutputStream,
+                               password: String) : OutputStream() {
+        private val cipher: Cipher
+        private var finished = false
+        init {
+            val salt = ByteArray(16).also(rnd::nextBytes)
+            val nonce = ByteArray(12).also(rnd::nextBytes)
+            cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key(password, salt),
+                GCMParameterSpec(128, nonce))
+            cipher.updateAAD(AAD1)
+            out.write("WDF1".toByteArray()); out.write(salt); out.write(nonce)
+        }
+        override fun write(b: Int) { write(byteArrayOf(b.toByte())) }
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            val enc = cipher.update(b, off, len)
+            if (enc != null && enc.isNotEmpty()) out.write(enc)
+        }
+        override fun flush() { out.flush() }
+        fun finish() {
+            if (finished) return; finished = true
+            val tail = cipher.doFinal()
+            if (tail.isNotEmpty()) out.write(tail)
+            out.flush()
+        }
+        override fun close() { finish(); out.close() }
+    }
+    class Decrypt1InputStream(private val input: InputStream,
+                              password: String) : InputStream() {
+        private val cipher: Cipher
+        private var plain = ByteArray(0); private var pos = 0
+        private var ended = false
+        init {
+            val head = ByteArray(32); var read = 0
+            while (read < 32) {
+                val n = input.read(head, read, 32 - read)
+                require(n > 0) { "No es un archivo cifrado WDF1" }; read += n
+            }
+            require(isWdf1(head)) { "No es un archivo cifrado WDF1" }
+            cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE,
+                key(password, head.copyOfRange(4, 20)),
+                GCMParameterSpec(128, head.copyOfRange(20, 32)))
+            cipher.updateAAD(AAD1)
+        }
+        private fun fill(): Boolean {
+            if (pos < plain.size) return true
+            if (ended) return false
+            val buf = ByteArray(64 * 1024)
+            val n = input.read(buf)
+            plain = if (n < 0) { ended = true; cipher.doFinal() }
+                    else cipher.update(buf, 0, n) ?: ByteArray(0)
+            pos = 0
+            return plain.isNotEmpty() || fill()
+        }
+        override fun read(): Int =
+            if (!fill()) -1 else plain[pos++].toInt() and 255
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            if (!fill()) return -1
+            val n = minOf(len, plain.size - pos)
+            plain.copyInto(b, off, pos, pos + n); pos += n
+            return n
+        }
+        override fun close() { input.close() }
+    }
     fun encryptFile1(input: File, output: File, password: String) { output.writeBytes(encrypt1(input.readBytes(), password)) }
     fun decryptFile1(input: File, output: File, password: String) { output.writeBytes(decrypt1(input.readBytes(), password)) }
 

@@ -85,8 +85,12 @@ object Td {
         TdApi.PhoneNumberAuthenticationSettings(false, false, false, false, false, null, emptyArray())))
     fun submitCode(code: String) = request(TdApi.CheckAuthenticationCode(code.trim()))
     fun submitPassword(p: String) = request(TdApi.CheckAuthenticationPassword(p))
-    fun close() { try { client?.send(TdApi.Close()) { } } catch (e: Exception) { }
-        val end = System.currentTimeMillis() + 12_000; while (client != null && System.currentTimeMillis() < end) Thread.sleep(100); client = null; authState = "closed" }
+    fun close(): Boolean { try { client?.send(TdApi.Close()) { } } catch (e: Exception) { }
+        val end = System.currentTimeMillis() + 20_000
+        while (client != null && System.currentTimeMillis() < end) Thread.sleep(100)
+        val closed = client == null
+        if (closed) authState = "closed"
+        return closed }
     fun logout() { if (started) request(TdApi.LogOut()) }
 
     fun listChats(limit: Int): List<Channel> {

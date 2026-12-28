@@ -106,6 +106,9 @@ private fun entryScore(e: Entry): Int =
 internal fun absorbEntry(dst: Entry, src: Entry): Entry {
     if (dst.coverSmall == null) dst.coverSmall = src.coverSmall
     if (dst.coverNormal == null) dst.coverNormal = src.coverNormal
+    if (dst.manualCoverId == null) {
+        dst.manualCoverId = src.manualCoverId
+        dst.manualCoverTitle = src.manualCoverTitle }
     if (src.favorite) dst.favorite = true
     if (src.lastPlayedAt > dst.lastPlayedAt) {
         dst.lastPlayedAt = src.lastPlayedAt; dst.positionSec = src.positionSec
@@ -189,6 +192,8 @@ internal fun multimediaResult(entries: List<Entry>): MultimediaResult {
     for (e in entries) {
         e.groupId = cleanGroupValue(e.groupId)
         e.groupTitle = cleanGroupValue(e.groupTitle)
+        e.manualCoverId = cleanGroupValue(e.manualCoverId)
+        e.manualCoverTitle = cleanGroupValue(e.manualCoverTitle)
         val err = try { entryError(e) } catch (x: Exception) {
             "Archivo no válido: ${x.message}" }
         if (err == null) valid.add(e) else errors.add(err)
@@ -196,6 +201,11 @@ internal fun multimediaResult(entries: List<Entry>): MultimediaResult {
     val list = seriesOrder(valid)
     val groupCounts = HashMap<String, Int>()
     for (e in list) e.groupId?.let { groupCounts[it] = (groupCounts[it] ?: 0) + 1 }
+    // Carátulas conocidas antes de agrupar: un archivo movido a
+    // mano puede ir a una carátula anterior o posterior a su
+    // sitio en el canal.
+    val coverHeads = list.filter { isCoverImage(it) || isStoredHead(it, groupCounts) }
+        .associateBy { it.id }
     val groups = LinkedHashMap<String, MutableList<Entry>>()
     val heads = HashMap<String, Entry>(); val headCover = HashMap<String, Boolean>()
     var current: String? = null; var currentIsCover = false
@@ -213,8 +223,18 @@ internal fun multimediaResult(entries: List<Entry>): MultimediaResult {
                 current = groupFor("portada-" + e.id, e, true)
                 currentIsCover = true
                 groups[current!!]!!.add(e) }
-            current != null && currentIsCover ->
-                groups[current!!]!!.add(e)
+            // «Reordenar carátulas»: la carátula elegida a mano
+            // manda sobre la secuencia. No cambia el grupo en
+            // curso: los archivos siguientes siguen con la
+            // carátula que les toca por orden del canal.
+            e.manualCoverId != null && coverHeads.containsKey(e.manualCoverId) -> {
+                val head = coverHeads[e.manualCoverId]!!
+                groups[groupFor("portada-" + head.id, head, true)]!!.add(e) }
+            current != null && currentIsCover -> {
+                if (e.manualCoverId != null) errors.add(
+                    "«${e.title}»: la carátula elegida a mano ya no está " +
+                    "en el canal; queda en la que le toca por orden")
+                groups[current!!]!!.add(e) }
             e.groupId != null -> {
                 // Sin imagen previa (portada consumida al
                 // sincronizar en versiones antiguas): manda el
@@ -228,7 +248,13 @@ internal fun multimediaResult(entries: List<Entry>): MultimediaResult {
             else -> groups[groupFor("solo-" + e.id, e, false)]!!.add(e)
         }
     }
-    val groupsList = groups.map { (key, members) ->
+    // Orden de la galería: por la carátula en el canal, aunque un
+    // archivo movido a mano haya creado su grupo antes de llegar
+    // a ella en la secuencia.
+    val orderedGroups = groups.entries.sortedWith(compareBy(
+        { channelOrderKey(heads[it.key] ?: it.value.first()) },
+        { it.value.firstOrNull()?.uploadedAt ?: "" }))
+    val groupsList = orderedGroups.map { (key, members) ->
         val head = heads[key] ?: members.first()
         val isCover = headCover[key] ?: false
         val rawTitle = cleanGroupValue(
@@ -245,6 +271,47 @@ internal fun multimediaResult(entries: List<Entry>): MultimediaResult {
     }
     return MultimediaResult(groupsList, errors)
 }
+// «Reordenar carátulas»: cinco carátulas a la izquierda y cinco
+// a la derecha de la que hoy contiene el archivo (o de la más
+// cercana por orden del canal si está suelto), para elegir a qué
+// carátula va. Devuelve las candidatas y el índice global de la
+// carátula de referencia dentro de todas.
+internal fun coverCandidates(entries: List<Entry>, entry: Entry,
+                             radius: Int = 5): Pair<List<MultimediaGroup>, Int> {
+    val covers = multimediaGroups(entries).filter { it.headIsCover }
+    if (covers.isEmpty()) return emptyList<MultimediaGroup>() to -1
+    var anchor = covers.indexOfFirst { g -> g.members.any { it.id == entry.id } }
+    if (anchor < 0) {
+        val key = channelOrderKey(entry)
+        anchor = covers.indexOfLast { channelOrderKey(it.head) <= key }
+        if (anchor < 0) anchor = 0
+    }
+    val from = maxOf(0, anchor - radius)
+    val to = minOf(covers.size, anchor + radius + 1)
+    return covers.subList(from, to) to anchor
+}
+// Reconstruye toda la biblioteca Multimedia en las fichas: cada
+// archivo queda con el groupId/groupTitle de su carátula (la
+// elegida a mano si la hay) y hereda su portada si le falta. Al
+// publicar el wdcat después, la biblioteca queda reconstruida
+// igual en todos los dispositivos.
+internal fun rebuildMultimediaLibrary(entries: List<Entry>): MultimediaResult {
+    val result = multimediaResult(entries)
+    for (g in result.groups) for (e in g.members) {
+        e.groupId = g.key; e.groupTitle = g.title
+        if (g.headIsCover && e !== g.head) {
+            if (e.coverSmall == null) e.coverSmall = g.head.coverSmall
+            if (e.coverNormal == null) e.coverNormal = g.head.coverNormal
+        }
+    }
+    return result
+}
+// Velocidades del reproductor: más despacio y más rápido.
+internal val PLAYBACK_SPEEDS = listOf(0.75f, 0.8f, 0.9f, 0.95f, 1f,
+    1.1f, 1.2f, 1.3f, 1.4f, 1.5f, 1.6f, 1.7f, 1.8f, 1.9f, 2f)
+internal fun speedLabel(speed: Float): String =
+    if (speed == speed.toInt().toFloat()) "${speed.toInt()}×"
+    else ("%.2f".format(speed).trimEnd('0').trimEnd('.', ',')) + "×"
 // Tipo de canal normalizado: Linux guarda «all» y Android
 // «todos» para lo mismo; una copia importada del otro lado no
 // debe dejar el canal sin tipo o con un filtro imposible.

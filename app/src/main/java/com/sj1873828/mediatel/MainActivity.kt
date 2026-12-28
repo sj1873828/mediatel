@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,7 +82,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.21 — Autor: Ángel
+// mediatel 1.0.29 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -353,6 +354,8 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     var deadList by remember { mutableStateOf<List<Service.DeadFile>?>(null) }
     var countResult by remember { mutableStateOf<Service.EncryptedCount?>(null) }
     var confirmRebuild by remember { mutableStateOf(false) }
+    var showReorder by remember { mutableStateOf(false) }
+    var reorderFor by remember { mutableStateOf<Entry?>(null) }
     var partialRebuild by remember { mutableStateOf(false) }
     var partialCount by remember { mutableStateOf("100") }
     var firstCover by remember { mutableStateOf(Store.getBool(ctx, "first_cover", false)) }
@@ -535,7 +538,9 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             EntryMenu(ctx, channel, cat, e, onClose = { menuFor = null },
             onPlay = { menuFor = null; if (effectiveType(e) == "image") viewing = e else playing = e },
             onExternal = { menuFor = null; playExternal(e) },
-            onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
+            onChanged = { refresh++ }, run = { l, b -> run(l, b) },
+            onReorder = if (typeFilter == "multimedia" &&
+                effectiveType(e) != "image") ({ menuFor = null; reorderFor = e }) else null) }
         return
     }
     Column(Modifier.fillMaxSize().padding(horizontal = if (tv) 32.dp else 14.dp, vertical = if (tv) 20.dp else 10.dp)) {
@@ -565,6 +570,8 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                         Service.refreshChannel(ctx, channel.chatId) } }
                     item("Reconstruir wdcat") { confirmRebuild = true }
                     item("Reconstruir wdcat parcialmente") { partialRebuild = true }
+                    if (typeFilter == "multimedia")
+                        item("Reordenar carátulas") { showReorder = true }
                     item("Subir") { uploadLauncher.launch(arrayOf("*/*")) }
                     item("Seleccionar") { selecting = true }
                     item((if (externalPlayer) "✓ " else "") + "Reproductor externo") {
@@ -728,7 +735,13 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             EntryMenu(ctx, channel, cat, e, onClose = { menuFor = null },
         onPlay = { menuFor = null; if (effectiveType(e) == "image") viewing = e else playing = e },
         onExternal = { menuFor = null; playExternal(e) },
-        onChanged = { refresh++ }, run = { l, b -> run(l, b) }) }
+        onChanged = { refresh++ }, run = { l, b -> run(l, b) },
+        onReorder = if (typeFilter == "multimedia" &&
+            effectiveType(e) != "image") ({ menuFor = null; reorderFor = e }) else null) }
+    if (showReorder || reorderFor != null)
+        ReorderCoverDialog(ctx, channel, cat, reorderFor,
+            onClose = { showReorder = false; reorderFor = null },
+            run = { l, b -> run(l, b) }, onChanged = { refresh++ })
     if (confirmRebuild) AlertDialog(onDismissRequest = { confirmRebuild = false },
         title = { Text("Reconstruir wdcat") },
         text = { Text("Se buscará wdcat.bin hacia atrás en el historial aunque no esté al final. " +
@@ -991,7 +1004,8 @@ private fun EntryCard(e: Entry, wide: Boolean, selecting: Boolean, selected: Boo
 @Composable
 private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catalog, e: Entry,
                       onClose: () -> Unit, onPlay: () -> Unit, onExternal: () -> Unit,
-                      onChanged: () -> Unit, run: (String, () -> String) -> Unit) {
+                      onChanged: () -> Unit, run: (String, () -> String) -> Unit,
+                      onReorder: (() -> Unit)? = null) {
     var rename by remember { mutableStateOf(false) }; var newTitle by remember { mutableStateOf(e.title) }
     var tags by remember { mutableStateOf(false) }; var tagText by remember { mutableStateOf(e.tags.joinToString(", ")) }
     var coverDialog by remember { mutableStateOf(false) }
@@ -1090,6 +1104,7 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
                 val intent = Intent(Intent.ACTION_SEND).setType(e.mimeType ?: "*/*").putExtra(Intent.EXTRA_STREAM, uri)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 ctx.startActivity(Intent.createChooser(intent, "Compartir")); "Compartiendo" }; onClose() }
+            if (onReorder != null) item("Reordenar carátulas") { onReorder() }
             item("Cambiar título") { rename = true }
             item("🖼 Cambiar portada") { coverDialog = true }
             item("Descargar previsualización") { run("Buscando previsualización…") {
@@ -1108,6 +1123,133 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
             item("Etiquetas y texto") { tags = true }
             item("Eliminar") { run("Eliminando…") { val (ok, fail) = Service.deleteEntries(ctx, channel.chatId, cat, setOf(e.id))
                 if (ok > 0) "Eliminado" else "No se pudo eliminar" }; onClose() }
+        } },
+        confirmButton = { TextButton(onClick = onClose) { Text("Cerrar") } })
+}
+
+@Composable
+private fun CoverChoice(group: MultimediaGroup, label: String,
+                        current: Boolean, onClick: () -> Unit) {
+    var focused by remember(group.key) { mutableStateOf(false) }
+    Column(Modifier.width(108.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (current) Color(0xFF1B3A5F) else Card)
+            .border(if (focused) 3.dp else if (current) 2.dp else 0.dp,
+                if (focused) Color.White else Accent, RoundedCornerShape(12.dp))
+            .onFocusChanged { focused = it.isFocused }
+            .focusable().clickable { onClick() }.padding(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+        Cover(group.head, group.title,
+            Modifier.fillMaxWidth().aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(8.dp)), preferNormal = true)
+        Text(label, color = if (current) Color.White else Muted,
+            fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(top = 6.dp))
+        Text(group.title, color = OnBg, fontSize = 13.sp, maxLines = 2,
+            overflow = TextOverflow.Ellipsis)
+        Text("${group.content.size} archivo(s)", color = Muted, fontSize = 12.sp)
+    }
+}
+
+// «Reordenar carátulas» (Multimedia): si un archivo no se agrupa
+// bien, se elige a qué carátula va entre las cinco de la
+// izquierda y las cinco de la derecha de la suya. La elección
+// queda en la ficha (manualCoverId) y se reconstruye toda la
+// biblioteca en el wdcat, para que se vea igual en el resto de
+// dispositivos.
+@Composable
+private fun ReorderCoverDialog(ctx: android.content.Context, channel: Channel,
+                               cat: Catalog, initial: Entry?,
+                               onClose: () -> Unit,
+                               run: (String, () -> String) -> Unit,
+                               onChanged: () -> Unit) {
+    var selectedId by remember(initial?.id) { mutableStateOf(initial?.id) }
+    var query by remember { mutableStateOf("") }
+    val content = remember(cat.entries.size, selectedId) {
+        seriesOrder(cat.entries).filter { !isCoverImage(it) } }
+    val selected = content.find { it.id == selectedId }
+    fun apply(head: Entry?) {
+        val e = selected ?: return
+        run("Reconstruyendo la biblioteca en el wdcat…") {
+            e.manualCoverId = head?.id
+            e.manualCoverTitle = head?.title
+            val result = rebuildMultimediaLibrary(cat.entries)
+            Service.pushCatalog(ctx, channel.chatId, cat)
+            val covers = result.groups.count { it.headIsCover }
+            if (head == null)
+                "«${e.title}» vuelve a la carátula que le toca por orden " +
+                "del canal. Biblioteca reconstruida en el wdcat: " +
+                "$covers carátula(s), ${cat.entries.size} archivo(s)."
+            else "«${e.title}» ahora va en la carátula " +
+                "«${cleanEpisodeTitle(head.title).ifEmpty { head.title }}». " +
+                "Biblioteca reconstruida en el wdcat: $covers carátula(s), " +
+                "${cat.entries.size} archivo(s)."
+        }
+        onChanged(); onClose()
+    }
+    AlertDialog(onDismissRequest = onClose,
+        title = { Text("Reordenar carátulas") },
+        text = { Column(Modifier.heightIn(max = 560.dp)) {
+            if (selected == null) {
+                Text("Elige el archivo que no está en su carátula. Después " +
+                    "verás cinco carátulas a la izquierda y cinco a la " +
+                    "derecha para decir a cuál va.", color = Muted)
+                RoundedField(query, { query = it },
+                    Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    placeholder = { Text("Buscar archivo") })
+                val shown = content.filter { query.isBlank() ||
+                    it.title.lowercase().contains(query.lowercase()) }
+                if (shown.isEmpty())
+                    Text("No hay archivos que reordenar en este canal.", color = Muted)
+                LazyColumn(Modifier.heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(shown, key = { it.id }) { e ->
+                        Row(Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp)).background(Card)
+                                .focusable().clickable { selectedId = e.id }
+                                .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                            Cover(e, e.title, Modifier.width(54.dp).aspectRatio(2f / 3f)
+                                .clip(RoundedCornerShape(8.dp)))
+                            Column(Modifier.padding(start = 12.dp)) {
+                                Text(e.title, color = OnBg, maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis)
+                                Text(e.groupTitle?.let { "Ahora en: $it" } ?: "",
+                                    color = Muted, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            } else {
+                val (candidates, anchor) = coverCandidates(cat.entries, selected)
+                val start = maxOf(0, anchor - 5)
+                Text("Archivo: ${selected.title}", color = OnBg,
+                    fontWeight = FontWeight.Bold, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis)
+                Text("Toca la carátula a la que va este archivo: cinco a " +
+                    "la izquierda y cinco a la derecha de la suya. Al " +
+                    "elegirla se reconstruye toda la biblioteca en el wdcat.",
+                    color = Muted, modifier = Modifier.padding(vertical = 8.dp))
+                if (candidates.isEmpty())
+                    Text("Este canal aún no tiene carátulas (imágenes) " +
+                        "entre las que elegir.", color = Muted)
+                else Row(Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    candidates.forEachIndexed { i, group ->
+                        val global = start + i
+                        CoverChoice(group, when {
+                            global < anchor -> "← ${anchor - global}"
+                            global > anchor -> "${global - anchor} →"
+                            else -> "Su carátula ahora"
+                        }, global == anchor) { apply(group.head) }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Automática (orden del canal)") { apply(null) }
+                    Pill("Elegir otro archivo") { selectedId = null }
+                }
+            }
         } },
         confirmButton = { TextButton(onClick = onClose) { Text("Cerrar") } })
 }
@@ -1243,6 +1385,11 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     val audioInfoState = remember(entry.id) { mutableStateOf("") }
     val savedAppliedState = remember(entry.id) { mutableStateOf(false) }
     var trackMenu by remember(entry.id) { mutableStateOf("") }
+    var speed by remember(entry.id) { mutableStateOf(
+        Store.get(ctx, "playback_speed", "1").toFloatOrNull()
+            ?.takeIf { it in PLAYBACK_SPEEDS } ?: 1f) }
+    var speedMenu by remember(entry.id) { mutableStateOf(false) }
+    var reorder by remember(entry.id) { mutableStateOf(false) }
     // Controles sobre el vídeo a pantalla completa: audio y
     // subtítulos arriba a la izquierda, ✕ y ⋮ arriba a la
     // derecha. Se muestran al empezar a reproducir (y al tocar
@@ -1259,12 +1406,14 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     // Al entrar en pantalla completa y al empezar a reproducir
     // se muestran; pasados 3 segundos se ocultan. Con un menú
     // abierto o cargando quedan visibles.
-    LaunchedEffect(fullscreen, buffering, trackMenu, fileMenu, entry.id, controlsTick) {
+    LaunchedEffect(fullscreen, buffering, trackMenu, fileMenu, speedMenu,
+            entry.id, controlsTick) {
         if (!fullscreen) { controlsVisible = true; return@LaunchedEffect }
         controlsVisible = true
-        if (!buffering && trackMenu.isEmpty() && !fileMenu) {
+        if (!buffering && trackMenu.isEmpty() && !fileMenu && !speedMenu) {
             kotlinx.coroutines.delay(3000)
-            if (trackMenu.isEmpty() && !fileMenu) controlsVisible = false
+            if (trackMenu.isEmpty() && !fileMenu && !speedMenu)
+                controlsVisible = false
         }
     }
     // Inmersivo de raíz: al girar a horizontal el sistema restaura
@@ -1425,6 +1574,7 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                     "3gp", "3g2" -> "video/3gpp"; else -> null }
                 val item = MediaItem.Builder().setUri(Uri.parse("mediatel://${entry.id}"))
                     .apply { if (mime != null) setMimeType(mime) }.build()
+                setPlaybackSpeed(speed)
                 setMediaSource(ProgressiveMediaSource.Factory(factory).createMediaSource(item)); prepare()
                 if (entry.positionSec > 5 &&
                     (entry.durationSec <= 0 || entry.positionSec < entry.durationSec - 5))
@@ -1716,14 +1866,17 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             // Selector de pistas: táctil en móvil y con mando en
             // TV/Fire TV (botones enfocables, flechas + OK).
             val knownTracks = tracksState.value
-            if (player != null && error.isEmpty() && knownTracks != null &&
-                knownTracks.groups.any { it.type == C.TRACK_TYPE_AUDIO ||
-                    it.type == C.TRACK_TYPE_TEXT } &&
+            if (player != null && error.isEmpty() &&
                 (!fullscreen || controlsVisible)) {
                 Row(Modifier.align(Alignment.TopStart).padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Pill("🎧 Audio") { trackMenu = "audio" }
-                    Pill("💬 Subtítulos") { trackMenu = "text" }
+                    if (knownTracks != null && knownTracks.groups.any {
+                            it.type == C.TRACK_TYPE_AUDIO ||
+                            it.type == C.TRACK_TYPE_TEXT }) {
+                        Pill("🎧 Audio") { trackMenu = "audio" }
+                        Pill("💬 Subtítulos") { trackMenu = "text" }
+                    }
+                    Pill("⏩ " + speedLabel(speed)) { speedMenu = true }
                 }
             }
         }
@@ -1760,6 +1913,28 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             } },
             confirmButton = { TextButton(onClick = { trackMenu = "" }) { Text("Cerrar") } })
     }
+    if (speedMenu) AlertDialog(onDismissRequest = { speedMenu = false },
+        title = { Text("Velocidad de reproducción") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            PLAYBACK_SPEEDS.forEach { value ->
+                TrackRow(speedLabel(value), value == speed) {
+                    speed = value; speedMenu = false
+                    Store.put(ctx, "playback_speed", value.toString())
+                    try { (currentPlayer ?: player)?.setPlaybackSpeed(value) }
+                    catch (x: Exception) { }
+                    status = "Velocidad: " + speedLabel(value)
+                }
+            }
+        } },
+        confirmButton = { TextButton(onClick = { speedMenu = false }) {
+            Text("Cerrar") } })
+    if (reorder) ReorderCoverDialog(ctx, channel, cat, entry,
+        onClose = { reorder = false },
+        run = { label, block -> scope.launch { status = label
+            status = try { withContext(Dispatchers.IO) { block() } }
+                catch (x: Exception) { "Error: ${x.message}" }
+            titleTick++ } },
+        onChanged = { titleTick++ })
     // ⋮ de pantalla completa: mismo menú del archivo que en la
     // galería (favorito, renombrar/editar, portada, etiquetas,
     // descargar, eliminar…), sin salir del reproductor.
@@ -1773,7 +1948,10 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
         run = { label, block -> scope.launch { status = label
             status = try { withContext(Dispatchers.IO) { block() } }
                 catch (x: Exception) { "Error: ${x.message}" }
-            titleTick++ } })
+            titleTick++ } },
+        onReorder = if (normalizeTypeFilter(channel.typeFilter) == "multimedia" &&
+            effectiveType(entry) != "image")
+            ({ fileMenu = false; reorder = true }) else null)
 }
 
 @Composable
@@ -1819,26 +1997,76 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     // se elige el archivo, para no dejar un .mediatel vacío si
     // se cancela. Importar: primero el archivo, luego la clave.
     var showExport by remember { mutableStateOf(false) }
-    var exportSelection by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    // La selección sobrevive a que Android recree la pantalla
+    // mientras se elige el archivo (en TV o con poca memoria
+    // pasaba: la copia salía sin canales o no salía). La
+    // contraseña no se guarda en el estado: si la pantalla se
+    // recrea, se pide repetir en vez de exportar mal.
+    var exportSelection by rememberSaveable {
+        mutableStateOf(longArrayOf()) }
     var exportPassword by remember { mutableStateOf("") }
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        if (uri != null) run("Exportando copia cifrada…") { saveAll()
-            val bytes = WdFotosBackup.exportBytes(ctx, exportPassword, exportSelection)
-            ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                ?: throw Exception("No se pudo escribir el archivo")
-            // Verificar de verdad: releer lo escrito, que sea
-            // exactamente la copia y que dentro vayan solo los
-            // canales marcados.
-            val written = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: throw Exception("No se pudo releer el archivo exportado")
-            if (!written.contentEquals(bytes))
-                throw Exception("La copia no quedó bien escrita en el archivo elegido")
-            val (nChannels, nEntries) =
-                WdFotosBackup.verifyExport(ctx, written, exportPassword, exportSelection)
-            "Copia .mediatel exportada y verificada donde elegiste: " +
-                "$nChannels canal(es) marcado(s), $nEntries ficha(s), " +
-                "${written.size / 1024} KB. Se puede importar en mediatel, ytdltel y wdFotos" } }
+        if (uri != null) {
+            val selection = exportSelection.toSet()
+            val password = exportPassword
+            if (password.isEmpty()) {
+                status = "La pantalla se recreó mientras elegías el archivo " +
+                    "y se perdió la contraseña de la copia: pulsa otra vez " +
+                    "«Exportar copia». No se ha escrito nada."
+                return@rememberLauncherForActivityResult
+            }
+            run("Exportando copia cifrada…") {
+                val dir = File(ctx.cacheDir, "export").apply { mkdirs() }
+                val tmp = File(dir, "mediatel.mediatel")
+                try {
+                    // Primero a un temporal en streaming y verificada
+                    // dentro; solo entonces se copia al destino, para
+                    // no dejar un archivo a medias si algo falla.
+                    val (nChannels, nEntries) = WdFotosBackup.exportToFile(
+                        ctx, password, selection, tmp)
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    tmp.inputStream().use { input ->
+                        (ctx.contentResolver.openOutputStream(uri, "wt")
+                            ?: throw Exception("No se pudo escribir el archivo"))
+                            .use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = input.read(buf); if (n < 0) break
+                                    digest.update(buf, 0, n); out.write(buf, 0, n)
+                                }
+                                out.flush()
+                            }
+                    }
+                    val expected = digest.digest()
+                    val writtenDigest =
+                        java.security.MessageDigest.getInstance("SHA-256")
+                    (ctx.contentResolver.openInputStream(uri)
+                        ?: throw Exception("No se pudo releer el archivo exportado"))
+                        .use { input ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf); if (n < 0) break
+                                writtenDigest.update(buf, 0, n)
+                            }
+                        }
+                    if (!expected.contentEquals(writtenDigest.digest()))
+                        throw Exception("La copia no quedó bien escrita en el " +
+                            "archivo elegido: repite la exportación")
+                    val (vChannels, vEntries) =
+                        (ctx.contentResolver.openInputStream(uri)
+                            ?: throw Exception("No se pudo releer el archivo exportado"))
+                            .use { WdFotosBackup.verifyExportStream(
+                                ctx, it, password, selection) }
+                    if (vChannels != nChannels || vEntries != nEntries)
+                        throw Exception("La copia escrita no coincide con la verificada")
+                    "Copia .mediatel exportada y verificada donde elegiste: " +
+                        "$nChannels canal(es) marcado(s), $nEntries ficha(s), " +
+                        "${tmp.length() / 1024} KB. Se puede importar en " +
+                        "mediatel, ytdltel y wdFotos"
+                } finally { try { tmp.delete() } catch (x: Exception) { } }
+            }
+        } }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) pendingImport = uri }
     val plainBackupLauncher = rememberLauncherForActivityResult(
@@ -1897,7 +2125,8 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                     dialogError = "Escribe una contraseña para la copia o guarda " +
                         "primero la contraseña de cifrado general en Ajustes."
                 } else {
-                    exportSelection = selected
+                    saveAll()
+                    exportSelection = selected.toLongArray()
                     exportPassword = pass.ifEmpty { encPass }
                     showExport = false
                     exportLauncher.launch("mediatel.mediatel")

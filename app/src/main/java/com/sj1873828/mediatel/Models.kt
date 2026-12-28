@@ -55,7 +55,11 @@ data class Entry(
     var previewMessageId: Long = 0, var tags: MutableList<String> = mutableListOf(), var userText: String = "",
     var parts: MutableList<Part> = mutableListOf(), var coverSmall: String? = null, var coverNormal: String? = null,
     var favorite: Boolean = false, var positionSec: Long = 0, var playlists: MutableList<String> = mutableListOf(),
-    var groupId: String? = null, var groupTitle: String? = null, var lastPlayedAt: String = ""
+    var groupId: String? = null, var groupTitle: String? = null, var lastPlayedAt: String = "",
+    // Carátula elegida a mano en «Reordenar carátulas»: manda
+    // sobre el orden del canal y viaja en el wdcat, para que la
+    // corrección se vea en todos los dispositivos.
+    var manualCoverId: String? = null, var manualCoverTitle: String? = null
 ) {
     fun json(): JSONObject {
         val o = JSONObject()
@@ -69,6 +73,8 @@ data class Entry(
         o.put("favorite", favorite); o.put("positionSec", positionSec); o.put("playlists", JSONArray(playlists))
         o.put("groupId", groupId ?: JSONObject.NULL); o.put("groupTitle", groupTitle ?: JSONObject.NULL)
         o.put("lastPlayedAt", lastPlayedAt)
+        o.put("manualCoverId", manualCoverId ?: JSONObject.NULL)
+        o.put("manualCoverTitle", manualCoverTitle ?: JSONObject.NULL)
         return o
     }
     companion object {
@@ -81,7 +87,8 @@ data class Entry(
                 arr("tags"), o.str("userText"), mutableListOf(), o.strOrNull("coverSmall"),
                 o.strOrNull("coverNormal"), o.optBoolean("favorite"), o.optLong("positionSec"), arr("playlists"),
                 o.strOrNull("groupId"), o.strOrNull("groupTitle"),
-                o.str("lastPlayedAt"))
+                o.str("lastPlayedAt"), o.strOrNull("manualCoverId"),
+                o.strOrNull("manualCoverTitle"))
             val p = o.optJSONArray("parts"); if (p != null) for (i in 0 until p.length()) e.parts.add(Part.from(p.getJSONObject(i)))
             return e
         }

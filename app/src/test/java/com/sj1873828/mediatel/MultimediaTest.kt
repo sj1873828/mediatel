@@ -190,6 +190,43 @@ class MultimediaTest {
         assertEquals("multimedia", normalizeTypeFilter(" Multimedia "))
     }
 
+    @Test fun reordenarCaratulasCincoYRebuild() {
+        // 13 carátulas con su vídeo; el vídeo de la séptima se
+        // mueve a mano a la segunda y la biblioteca se reconstruye.
+        val entries = mutableListOf<Entry>()
+        for (i in 0 until 13) {
+            entries.add(e("p$i", "portada$i.jpg", "image", (i * 20 + 10).toLong()))
+            entries.add(e("v$i", "video$i.mp4", "video", (i * 20 + 20).toLong()))
+        }
+        val target = entries.find { it.id == "v6" }!!
+        val (candidates, anchor) = coverCandidates(entries, target)
+        assertEquals(6, anchor)
+        assertEquals(11, candidates.size)
+        assertEquals("portada1", candidates.first().title)
+        assertEquals("portada11", candidates.last().title)
+        target.manualCoverId = "p1"; target.manualCoverTitle = "portada1.jpg"
+        val result = rebuildMultimediaLibrary(entries)
+        val groups = result.groups
+        assertEquals(13, groups.size)
+        assertEquals(listOf("video1.mp4", "video6.mp4"),
+            groups[1].content.map { it.title })
+        assertEquals(emptyList<String>(), groups[6].content.map { it.title })
+        // Reconstruida en las fichas para el wdcat.
+        assertEquals("portada-p1", target.groupId)
+        assertEquals("portada1", target.groupTitle)
+        // Los siguientes no se mueven con él.
+        assertEquals(listOf("video7.mp4"), groups[7].content.map { it.title })
+    }
+
+    @Test fun velocidadesReproductor() {
+        assertEquals(listOf(0.75f, 0.8f, 0.9f, 0.95f, 1f, 1.1f, 1.2f,
+            1.3f, 1.4f, 1.5f, 1.6f, 1.7f, 1.8f, 1.9f, 2f), PLAYBACK_SPEEDS)
+        assertEquals("1×", speedLabel(1f))
+        assertEquals("0.75×", speedLabel(0.75f))
+        assertEquals("1.5×", speedLabel(1.5f))
+        assertEquals("2×", speedLabel(2f))
+    }
+
     @Test fun cualquierFormatoDeImagenEsCaratula() {
         // JPG, PNG, WebP, GIF y cualquier otro formato de imagen
         // abre grupo como carátula principal en Multimedia.

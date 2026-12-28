@@ -1,11 +1,17 @@
 package com.sj1873828.mediatel
 
 import android.content.Context
+import android.util.JsonReader
+import android.util.JsonToken
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -46,41 +52,55 @@ object WdFotosBackup {
             else all.filter { it.chatId in selectedChatIds }
     }
 
-    fun exportBytes(context: Context, password: String,
-                    selectedChatIds: Set<Long>? = null): ByteArray {
+    // Exporta a un archivo temporal en streaming: zip cifrado
+    // WDF1 escrito trozo a trozo, sin cargar la copia entera en
+    // memoria. Antes se construían el zip, el cifrado, la
+    // relectura y la verificación como ByteArray completos (la
+    // sesión TDLib y las portadas del histórico pesan mucho) y
+    // la app se cerraba por falta de memoria o dejaba el archivo
+    // a medias. Devuelve canales y fichas verificados dentro.
+    fun exportToFile(context: Context, password: String,
+                     selectedChatIds: Set<Long>?,
+                     output: File): Pair<Int, Int> {
+        require(password.isNotEmpty()) {
+            "Escribe una contraseña para la copia" }
         val wasStarted = Td.started
-        if (wasStarted) Td.close()
+        if (wasStarted && !Td.close())
+            throw Exception("Telegram no terminó de cerrar su sesión: " +
+                "espera unos segundos y repite la exportación, para " +
+                "que la copia no salga incompleta")
         try {
-            val zipBytes = ByteArrayOutputStream()
-            ZipOutputStream(zipBytes).use { zip ->
-                val meta = collectMeta(context, selectedChatIds).toString().toByteArray(Charsets.UTF_8)
-                zip.putNextEntry(ZipEntry("meta.json"))
-                zip.write(meta)
-                zip.closeEntry()
-
-                val history = JSONObject()
-                    .put("app", "wdFotos")
-                    .put("kind", "telegram-history")
-                    .put("version", 1)
-                    .put("entries", historyEntries(context, selectedChatIds))
-                    .toString().toByteArray(Charsets.UTF_8)
-                zip.putNextEntry(ZipEntry("wdfotos_telegram.json"))
-                zip.write(history)
-                zip.closeEntry()
-
-                val tdlibDir = File(context.filesDir, "tdlib")
-                if (tdlibDir.exists()) {
-                    tdlibDir.walkTopDown().filter { it.isFile }.forEach { file ->
-                        val rel = file.relativeTo(tdlibDir).path
-                        zip.putNextEntry(ZipEntry("tdlib/$rel"))
-                        file.inputStream().use { it.copyTo(zip) }
+            output.parentFile?.mkdirs()
+            BufferedOutputStream(output.outputStream()).use { raw ->
+                Crypto.Encrypt1OutputStream(raw, password).use { encrypted ->
+                    ZipOutputStream(BufferedOutputStream(encrypted)).use { zip ->
+                        zip.putNextEntry(ZipEntry("meta.json"))
+                        zip.write(collectMeta(context, selectedChatIds)
+                            .toString().toByteArray(Charsets.UTF_8))
                         zip.closeEntry()
+                        zip.putNextEntry(ZipEntry("wdfotos_telegram.json"))
+                        writeHistory(zip, context, selectedChatIds)
+                        zip.closeEntry()
+                        val tdlibDir = File(context.filesDir, "tdlib")
+                        if (tdlibDir.exists()) {
+                            tdlibDir.walkTopDown().filter { it.isFile }
+                                .sortedBy { it.path }.forEach { file ->
+                                    val rel = file.relativeTo(tdlibDir).path
+                                    zip.putNextEntry(ZipEntry("tdlib/$rel"))
+                                    file.inputStream().use { it.copyTo(zip) }
+                                    zip.closeEntry()
+                                }
+                        }
                     }
                 }
             }
-            return Crypto.encrypt1(zipBytes.toByteArray(), password)
+            if (output.length() <= 32)
+                throw Exception("La copia exportada quedó vacía")
+            return output.inputStream().use {
+                verifyExportStream(context, it, password, selectedChatIds) }
         } finally {
-            if (wasStarted && Store.secret(context, "api_id").isNotEmpty()) Td.start(context)
+            if (wasStarted && Store.secret(context, "api_id").isNotEmpty())
+                Td.start(context)
         }
     }
 
@@ -123,6 +143,16 @@ object WdFotosBackup {
         putPref("mediatel_capture_sec", Store.getInt(context, "capture_sec", 30))
         putPref("mediatel_webdav_url", Store.get(context, "webdav_url"))
         putPref("mediatel_webdav_user", Store.get(context, "webdav_user"))
+        // Resto de ajustes propios: la copia es completa también
+        // en tipo de dispositivo, vista, orden y reproductor.
+        putPref("mediatel_device_type", Store.get(context, "device_type", "movil"))
+        putPref("mediatel_view", Store.get(context, "view", "Galería"))
+        putPref("mediatel_sort", Store.get(context, "sort", "recientes"))
+        putPref("mediatel_first_cover", Store.getBool(context, "first_cover", false))
+        putPref("mediatel_external_player", Store.getBool(context, "external_player", false))
+        putPref("mediatel_pref_audio_lang", Store.get(context, "pref_audio_lang", "es"))
+        putPref("mediatel_pref_text_lang", Store.get(context, "pref_text_lang"))
+        putPref("mediatel_playback_speed", Store.get(context, "playback_speed", "1"))
 
         val secure = JSONObject()
         // Secretos originales conservados de una importación anterior.
@@ -157,18 +187,32 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.20")
+            .put("appVersion", "mediatel-1.0.29")
             .put("prefs", prefMap)
             .put("secure", secure)
     }
 
     // Histórico en el formato de ytdltel/wdFotos, desde los
-    // catálogos locales de cada canal.
-    private fun historyEntries(context: Context, selectedChatIds: Set<Long>?): JSONArray {
-        val out = JSONArray()
+    // catálogos locales de cada canal, escrito ficha a ficha:
+    // con las portadas embebidas, el JSONArray entero en memoria
+    // era otra de las causas del cierre al exportar.
+    private fun writeHistory(out: OutputStream, context: Context,
+                             selectedChatIds: Set<Long>?) {
+        fun write(text: String) { out.write(text.toByteArray(Charsets.UTF_8)) }
+        write("{\"app\":\"wdFotos\",\"kind\":\"telegram-history\"," +
+            "\"version\":1,\"entries\":[")
+        var first = true
         for (channel in selectedChannels(context, selectedChatIds)) {
             for (e in Store.loadCatalog(context, channel.chatId).entries) {
-                out.put(JSONObject()
+                if (!first) write(",")
+                first = false
+                write(historyEntry(context, channel, e).toString())
+            }
+        }
+        write("]}")
+    }
+    private fun historyEntry(context: Context, channel: Channel, e: Entry) =
+        JSONObject()
                     .put("key", e.id)
                     .put("localId", e.id)
                     .put("name", e.title)
@@ -204,41 +248,48 @@ object WdFotosBackup {
                     .put("playlists", JSONArray(e.playlists))
                     .put("groupId", e.groupId ?: JSONObject.NULL)
                     .put("groupTitle", e.groupTitle ?: JSONObject.NULL)
+                    .put("manualCoverId", e.manualCoverId ?: JSONObject.NULL)
+                    .put("manualCoverTitle", e.manualCoverTitle ?: JSONObject.NULL)
                     .put("coverSmall", e.coverSmall ?: JSONObject.NULL)
-                    .put("coverNormal", e.coverNormal ?: JSONObject.NULL))
-            }
-        }
-        return out
-    }
+                    .put("coverNormal", e.coverNormal ?: JSONObject.NULL)
 
-    // Verificación real de una copia recién exportada: se
-    // descifra con su contraseña y se comprueba que dentro van
-    // exactamente los canales marcados (ni uno desmarcado, con
-    // sus contraseñas por canal solo de los marcados) y su
-    // histórico. Devuelve canales y fichas que lleva.
-    fun verifyExport(context: Context, data: ByteArray, password: String,
-                     selectedChatIds: Set<Long>? = null): Pair<Int, Int> {
-        if (!Crypto.isWdf1(data))
-            throw Exception("La copia exportada no tiene cabecera WDF1")
-        val zip = Crypto.decrypt1(data, password)
+    // Verificación real de una copia recién exportada, en
+    // streaming: se descifra con su contraseña (la etiqueta GCM
+    // se comprueba al llegar al final), se lee el zip entrada a
+    // entrada sin cargar la sesión ni el histórico enteros y se
+    // comprueba que dentro van exactamente los canales marcados
+    // (ni uno desmarcado, con sus contraseñas solo de los
+    // marcados) y su histórico. Devuelve canales y fichas.
+    fun verifyExportStream(context: Context, data: InputStream,
+                           password: String,
+                           selectedChatIds: Set<Long>? = null): Pair<Int, Int> {
         var meta: JSONObject? = null
-        var entries = JSONArray()
-        ZipInputStream(ByteArrayInputStream(zip)).use { input ->
-            var entry = input.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) {
-                    val bytes = input.readBytes()
-                    when (entry.name) {
-                        "meta.json" -> meta = JSONObject(String(bytes, Charsets.UTF_8))
-                        "wdfotos_telegram.json", "mediatel_telegram.json" ->
-                            entries = JSONObject(String(bytes, Charsets.UTF_8))
-                                .optJSONArray("entries") ?: JSONArray()
+        var entries = 0
+        val historyChats = HashSet<Long>()
+        var sawHistory = false
+        Crypto.Decrypt1InputStream(BufferedInputStream(data), password).use { plain ->
+            ZipInputStream(plain).use { input ->
+                var entry = input.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        when (entry.name) {
+                            "meta.json" -> meta = JSONObject(
+                                String(input.readBytes(), Charsets.UTF_8))
+                            "wdfotos_telegram.json", "mediatel_telegram.json" -> {
+                                sawHistory = true
+                                val (count, chats) = readHistoryIndex(input)
+                                entries = count; historyChats.addAll(chats)
+                            }
+                            else -> skipFully(input)
+                        }
                     }
+                    entry = input.nextEntry
                 }
-                entry = input.nextEntry
             }
         }
         val metaJson = meta ?: throw Exception("La copia exportada no lleva meta.json")
+        if (!sawHistory)
+            throw Exception("La copia exportada no lleva el histórico")
         val wanted = selectedChannels(context, selectedChatIds).map { it.chatId }
         val insideText = metaJson.optJSONObject("prefs")
             ?.optJSONObject("mediatel_channels")?.optString("v") ?: "[]"
@@ -256,12 +307,40 @@ object WdFotosBackup {
                 id != null && id !in wanted)
                 throw Exception("La copia exportada lleva secretos de un canal desmarcado")
         }
-        for (i in 0 until entries.length()) {
-            val chatId = entries.optJSONObject(i)?.optLong("chatId") ?: 0L
-            if (chatId != 0L && chatId !in wanted)
-                throw Exception("La copia exportada lleva histórico de un canal desmarcado")
+        if (historyChats.any { it != 0L && it !in wanted })
+            throw Exception("La copia exportada lleva histórico de un canal desmarcado")
+        return inside.size to entries
+    }
+    private fun skipFully(input: InputStream) {
+        val buf = ByteArray(64 * 1024)
+        while (input.read(buf) >= 0) { }
+    }
+    // Cuenta fichas e ids de canal del histórico sin cargarlo:
+    // JsonReader en streaming sobre la entrada del zip.
+    private fun readHistoryIndex(input: InputStream): Pair<Int, Set<Long>> {
+        var count = 0; val chats = HashSet<Long>()
+        val reader = JsonReader(input.reader(Charsets.UTF_8))
+        reader.beginObject()
+        while (reader.hasNext()) {
+            if (reader.nextName() == "entries" &&
+                reader.peek() == JsonToken.BEGIN_ARRAY) {
+                reader.beginArray()
+                while (reader.hasNext()) {
+                    count++
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        if (reader.nextName() == "chatId" &&
+                            reader.peek() == JsonToken.NUMBER)
+                            chats.add(reader.nextLong())
+                        else reader.skipValue()
+                    }
+                    reader.endObject()
+                }
+                reader.endArray()
+            } else reader.skipValue()
         }
-        return inside.size to entries.length()
+        reader.endObject()
+        return count to chats
     }
 
     data class ImportResult(val channels: Int, val entries: Int, val hasSession: Boolean)
@@ -388,6 +467,22 @@ object WdFotosBackup {
                         Store.put(context, "webdav_url", value?.toString() ?: "")
                     "mediatel_webdav_user" ->
                         Store.put(context, "webdav_user", value?.toString() ?: "")
+                    "mediatel_device_type" ->
+                        Store.put(context, "device_type", value?.toString() ?: "movil")
+                    "mediatel_view" ->
+                        Store.put(context, "view", value?.toString() ?: "Galería")
+                    "mediatel_sort" ->
+                        Store.put(context, "sort", value?.toString() ?: "recientes")
+                    "mediatel_first_cover" ->
+                        Store.putBool(context, "first_cover", value == true)
+                    "mediatel_external_player" ->
+                        Store.putBool(context, "external_player", value == true)
+                    "mediatel_pref_audio_lang" ->
+                        Store.put(context, "pref_audio_lang", value?.toString() ?: "es")
+                    "mediatel_pref_text_lang" ->
+                        Store.put(context, "pref_text_lang", value?.toString() ?: "")
+                    "mediatel_playback_speed" ->
+                        Store.put(context, "playback_speed", value?.toString() ?: "1")
                 }
             }
         }
@@ -472,6 +567,8 @@ object WdFotosBackup {
                 lastPlayedAt = o.optString("lastPlayedAt"),
                 groupId = if (o.isNull("groupId")) null else o.optString("groupId").ifEmpty { null },
                 groupTitle = if (o.isNull("groupTitle")) null else o.optString("groupTitle").ifEmpty { null },
+                manualCoverId = if (o.isNull("manualCoverId")) null else o.optString("manualCoverId").ifEmpty { null },
+                manualCoverTitle = if (o.isNull("manualCoverTitle")) null else o.optString("manualCoverTitle").ifEmpty { null },
                 coverSmall = if (o.isNull("coverSmall")) null else o.optString("coverSmall").ifEmpty { null },
                 coverNormal = if (o.isNull("coverNormal")) null else o.optString("coverNormal").ifEmpty { null }
             )

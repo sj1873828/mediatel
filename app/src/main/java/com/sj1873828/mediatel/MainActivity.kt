@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.40 — Autor: Ángel
+// mediatel 1.0.41 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()

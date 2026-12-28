@@ -39,9 +39,16 @@ internal val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp",
     "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "apng", "mng",
     "flif", "heics", "avci", "jpe", "pjpeg", "tgs", "dng", "kdc", "mrw",
     "pef", "srw", "x3f", "erf", "mos", "ii", "fff", "rwl", "gpr")
+// Todo contenedor de vídeo que Telegram acepta/muestra (como
+// vídeo, animación, nota de vídeo o documento): en Multimedia
+// va dentro del grupo de la imagen anterior, que es su portada.
 internal val VIDEO_EXTS = setOf("mp4", "m4v", "mkv", "webm", "mov", "avi",
     "ts", "m2ts", "mts", "mpg", "mpeg", "mpe", "wmv", "flv", "ogv", "ogm",
-    "f4v", "vob", "asf", "rm", "rmvb", "divx", "3g2", "3gp", "qt", "mxf", "wtv")
+    "f4v", "vob", "asf", "rm", "rmvb", "divx", "3g2", "3gp", "3gpp", "qt",
+    "mxf", "wtv", "m2v", "mp2", "mpv", "m4p", "m4s", "ogx", "xvid", "vp6",
+    "flc", "fli", "gifv", "tod", "mod", "vro", "dvr-ms", "viv", "vivo",
+    "f4p", "h264", "h265", "hevc", "av1", "ivf", "vp8", "vp9", "mk3d",
+    "wm", "wmp", "wmx", "wvx", "ram", "ra", "rv", "sdp", "smv", "swf")
 internal val AUDIO_EXTS = setOf("mp3", "flac", "ogg", "opus", "m4a", "aac",
     "wav", "oga", "mka", "wma", "aif", "aiff", "amr", "awb", "m4b")
 internal fun nameExt(name: String?): String {

@@ -26,7 +26,7 @@ object Service {
     fun typeOf(name: String, mime: String?): String {
         val n = name.lowercase()
         return when {
-            mime?.startsWith("video/") == true || n.substringAfterLast('.', "") in setOf("mp4","m4v","mkv","webm","mov","avi","ts","m2ts","mts","mpg","mpeg","mpe","wmv","flv","ogv","ogm","f4v","vob","asf","rm","rmvb","divx","3g2","3gp","qt","mxf","wtv") -> "video"
+            mime?.startsWith("video/") == true || nameExt(n) in VIDEO_EXTS -> "video"
             mime?.startsWith("audio/") == true || n.substringAfterLast('.', "") in setOf("mp3","flac","ogg","opus","m4a","aac","wav","oga","mka","wma","aif","aiff","amr","awb") -> "audio"
             mime?.startsWith("image/") == true || nameExt(n) in IMAGE_EXTS -> "image"
             else -> "other"
@@ -594,6 +594,7 @@ object Service {
                 is TdApi.MessagePhoto -> "image/jpeg"
                 is TdApi.MessageAnimation -> c.animation?.mimeType
                 is TdApi.MessageSticker -> "image/webp"
+                is TdApi.MessageVideoNote -> "video/mp4"
                 else -> null }
             // Todo lo que Telegram muestra como imagen puede ser
             // portada: foto, documento de imagen (jpg/png/webp/
@@ -612,7 +613,7 @@ object Service {
             // «other» y luego no reproducir desde el menú.
             val mime = contentMime ?: if (isImage) "image/jpeg" else null
             val type = when (m.content) {
-                is TdApi.MessageVideo -> "video"
+                is TdApi.MessageVideo, is TdApi.MessageVideoNote -> "video"
                 is TdApi.MessageAnimation ->
                     if (isImage) "image" else "video"
                 is TdApi.MessageAudio -> "audio"
@@ -631,6 +632,7 @@ object Service {
                     is TdApi.MessageAudio -> c.audio?.albumCoverThumbnail?.file
                     is TdApi.MessageAnimation -> c.animation?.thumbnail?.file
                     is TdApi.MessageSticker -> c.sticker?.thumbnail?.file
+                    is TdApi.MessageVideoNote -> c.videoNote?.thumbnail?.file
                     else -> null }
                 if (thumb != null) { val f = Td.downloadWholeById(thumb.id); val bmp = BitmapFactory.decodeFile(f.absolutePath)
                     small = coverB64(bmp, 320); normal = coverB64(bmp, 720) }
@@ -644,6 +646,7 @@ object Service {
             }
             val size = if (file.size > 0) file.size else file.expectedSize
             val dur = when (val c = m.content) { is TdApi.MessageVideo -> c.video?.duration?.toLong() ?: 0
+                is TdApi.MessageVideoNote -> c.videoNote?.duration?.toLong() ?: 0
                 is TdApi.MessageAudio -> c.audio?.duration?.toLong() ?: 0; else -> 0 }
             cat.entries.add(Entry(id = UUID.randomUUID().toString(), title = title, type = type, durationSec = dur,
                 size = size, uploadedAt = nowIso(), encrypted = false, chatId = chatId, streaming = type in listOf("video", "audio"),

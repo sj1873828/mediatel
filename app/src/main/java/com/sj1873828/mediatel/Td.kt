@@ -149,6 +149,7 @@ object Td {
         is TdApi.MessageAnimation -> content.animation?.animation
         is TdApi.MessageAudio -> content.audio?.audio
         is TdApi.MessageSticker -> content.sticker?.sticker
+        is TdApi.MessageVideoNote -> content.videoNote?.video
         else -> null
     }
     fun downloadWhole(chatId: Long, messageId: Long, progress: ((Long, Long) -> Unit)? = null): File {

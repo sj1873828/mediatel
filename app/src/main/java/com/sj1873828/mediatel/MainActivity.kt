@@ -84,7 +84,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.37 — Autor: Ángel
+// mediatel 1.0.38 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -206,7 +206,8 @@ private fun Root() {
     var unlocked by remember { mutableStateOf(setOf<Long>()) }
     var device by remember { mutableStateOf(Store.get(ctx, "device_type")) }
     val tv = device == "tv" || device == "firetv"
-    LaunchedEffect(Unit) { if (Store.secret(ctx, "api_id").isNotEmpty()) withContext(Dispatchers.IO) { Td.start(ctx) } }
+    LaunchedEffect(Unit) { if (Store.secret(ctx, "api_id").isNotEmpty()) withContext(Dispatchers.IO) {
+        Td.start(ctx); Td.pruneCache(ctx) } }
     var crashText by remember { mutableStateOf(CrashLog.last(ctx)) }
     if (crashText != null) AlertDialog(
         onDismissRequest = { crashText = null },
@@ -1442,6 +1443,13 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
+    // Poda periódica de la caché mientras se reproduce.
+    LaunchedEffect(entry.id) {
+        while (true) {
+            withContext(Dispatchers.IO) { Td.pruneCache(ctx) }
+            delay(60_000)
+        }
+    }
     LaunchedEffect(entry.id, ready, engine) {
         if (engine != "exo" && ready && vlcUrl == null) {
             val (uri, problem) = withContext(Dispatchers.IO) {
@@ -2140,6 +2148,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     var encPass by remember { mutableStateOf(Store.secret(ctx, "encryption_password")) }
     var chunkMb by remember { mutableStateOf(Store.getInt(ctx, "chunk_mb", 1).toString()) }
     var captureSec by remember { mutableStateOf(Store.getInt(ctx, "capture_sec", 30).toString()) }
+    var cacheMb by remember { mutableStateOf(Store.getInt(ctx, "cache_limit_mb", 250).toString()) }
     var webdavUrl by remember { mutableStateOf(Store.get(ctx, "webdav_url")) }
     var webdavUser by remember { mutableStateOf(Store.get(ctx, "webdav_user")) }
     var webdavPass by remember { mutableStateOf(Store.secret(ctx, "webdav_password")) }
@@ -2158,6 +2167,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Store.putBool(ctx, "encrypt", encrypt); Store.putSecret(ctx, "encryption_password", encPass)
         Store.putInt(ctx, "chunk_mb", chunkMb.toIntOrNull()?.coerceIn(1, 1900) ?: 1)
         Store.putInt(ctx, "capture_sec", captureSec.toIntOrNull()?.coerceIn(0, 3600) ?: 30)
+        Store.putInt(ctx, "cache_limit_mb", cacheMb.toIntOrNull()?.coerceIn(50, 8192) ?: 250)
         Store.put(ctx, "webdav_url", webdavUrl.trim()); Store.put(ctx, "webdav_user", webdavUser.trim())
         Store.putSecret(ctx, "webdav_password", webdavPass)
         Store.saveChannels(ctx, channels)
@@ -2492,6 +2502,10 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Field("Tamaño de troceo (MB)", chunkMb) { chunkMb = it.filter { c -> c.isDigit() } }
         Text("Previsualización de vídeo", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
         Field("Segundo de captura", captureSec) { captureSec = it.filter { c -> c.isDigit() } }
+        Field("Caché máxima de reproducción (MB)", cacheMb) { cacheMb = it.filter { c -> c.isDigit() } }
+        Text("Los trozos ya reproducidos se borran solos y la caché " +
+            "de descargas nunca pasa de este tamaño (250 MB por defecto).",
+            color = Muted, fontSize = 13.sp)
         Text("Copia wdcat en WebDAV", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
         Field("URL WebDAV", webdavUrl) { webdavUrl = it }; Field("Usuario WebDAV", webdavUser) { webdavUser = it }
         Field("Contraseña WebDAV", webdavPass, true) { webdavPass = it }

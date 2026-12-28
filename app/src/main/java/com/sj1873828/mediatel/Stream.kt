@@ -73,6 +73,8 @@ private class PartReader(
     private val lock = Any()
     private val cache = ChunkCache()
     private var downloader: RangeDownloader? = null
+    var fileId: Int = 0
+        private set
     private var header: Crypto.H2? = null
     private var decryptor: Crypto.Dec2? = null
     private var wdf1Plain: ByteArray? = null
@@ -89,6 +91,7 @@ private class PartReader(
     private fun open() {
         if (opened) return
         val (fid, remoteSize) = Td.fileRef(chatId, part.messageId)
+        fileId = fid
         val dl = RangeDownloader(fid, remoteSize); downloader = dl
         val headLen = if (remoteSize in 1..43) remoteSize.toInt() else 44
         val head = dl.downloadRange(0, headLen)
@@ -173,6 +176,20 @@ class EntryReader(private val chatId: Long, private val entry: Entry, private va
 
     private fun readerFor(i: Int): PartReader =
         readers[i] ?: PartReader(chatId, parts[i], password).also { readers[i] = it }
+    // Al avanzar a un trozo nuevo, el anterior ya reproducido se
+    // borra de la caché de TDLib en segundo plano: streaming real,
+    // sin acumular la película entera en el almacenamiento.
+    private var lastPart = -1
+    private fun notePart(pi: Int) {
+        if (pi == lastPart) return
+        val previous = lastPart; lastPart = pi
+        if (previous in readers.indices) {
+            val fid = readers[previous]?.fileId ?: 0
+            readers[previous] = null
+            if (fid != 0) Thread { Td.deleteDownloaded(fid) }
+                .apply { isDaemon = true; name = "mediatel-cache" }.start()
+        }
+    }
 
     // Lectura exacta del rango pedido, sin copiar el bloque de
     // 1 MiB entero en cada lectura del reproductor (antes cada
@@ -189,6 +206,7 @@ class EntryReader(private val chatId: Long, private val entry: Entry, private va
                 val available = parts[pi].size - within
                 if (available <= 0) break
                 val count = minOf((wanted - done).toLong(), available).toInt()
+                notePart(pi)
                 val bytes = readerFor(pi).readAt(within, count)
                 if (bytes.isEmpty()) break
                 bytes.copyInto(out, done, 0, bytes.size); done += bytes.size
@@ -210,6 +228,7 @@ class EntryReader(private val chatId: Long, private val entry: Entry, private va
                 val available = parts[pi].size - within
                 if (available <= 0) break
                 val count = minOf((length - done).toLong(), available).toInt()
+                notePart(pi)
                 val bytes = readerFor(pi).readAt(within, count)
                 if (bytes.isEmpty()) break
                 bytes.copyInto(out, done, 0, bytes.size); done += bytes.size

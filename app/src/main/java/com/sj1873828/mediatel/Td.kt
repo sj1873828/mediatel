@@ -166,6 +166,25 @@ object Td {
         throw Exception("Descarga sin completar")
     }
     fun fileState(fileId: Int): TdApi.File = request(TdApi.GetFile(fileId)) as TdApi.File
+    // Caché de descargas acotada (1.0.38): los trozos que TDLib
+    // descarga para el streaming quedaban en el almacenamiento
+    // interno sin borrarse (1,5 GB y aviso del sistema). Se pide
+    // a TDLib que optimice su almacenamiento hasta el límite de
+    // Ajustes (250 MB por defecto): borra lo más antiguo ya
+    // reproducido y nunca pasa de ese tamaño. La inmunidad de
+    // 60 s protege el trozo que se está reproduciendo ahora.
+    fun pruneCache(context: Context) {
+        if (!ready) return
+        val mb = Store.getInt(context, "cache_limit_mb", 250).coerceIn(50, 8192)
+        try {
+            request(TdApi.OptimizeStorage(
+                mb.toLong() * 1024 * 1024, 0, 0, 60,
+                null, longArrayOf(), longArrayOf(), false, 0))
+        } catch (e: Exception) { }
+    }
+    fun deleteDownloaded(fileId: Int) {
+        try { request(TdApi.DeleteFile(fileId)) } catch (e: Exception) { }
+    }
     // Apunta la ventana de descarga a [offset, offset+limit): TDLib
     // mantiene una sola ventana contigua por archivo.
     fun startDownloadRange(fileId: Int, offset: Long, limit: Long): TdApi.File =

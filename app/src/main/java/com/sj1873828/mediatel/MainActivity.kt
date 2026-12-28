@@ -339,6 +339,12 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var showLogs by remember { mutableStateOf(false) }
+    val logs = remember { mutableStateListOf<String>() }
+    LaunchedEffect(status) {
+        if (status.isNotEmpty() && logs.lastOrNull() != status) {
+            logs.add(status); if (logs.size > 500) logs.removeAt(0) } }
     var menuFor by remember { mutableStateOf<Entry?>(null) }
     var playing by remember(channel.chatId) { mutableStateOf<Entry?>(null) }
     var openGroup by remember(channel.chatId) { mutableStateOf<String?>(null) }
@@ -369,9 +375,10 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     val searchFocus = remember { FocusRequester() }
 
     fun run(label: String, block: () -> String) {
-        scope.launch { status = label
+        scope.launch { status = label; busy = true
             try { val msg = withContext(Dispatchers.IO) { block() }; status = msg; refresh++ }
-            catch (e: Exception) { status = "Error: ${e.message}" } }
+            catch (e: Exception) { status = "Error: ${e.message}" }
+            busy = false }
     }
     fun openEntry(e: Entry) {
         if (selecting) { selected = if (e.id in selected) selected - e.id else selected + e.id; return }
@@ -565,7 +572,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                         item((if (view == v) "✓ " else "") + "Vista: $v") { view = v; Store.put(ctx, "view", v) } }
                     item("Sincronizar") { run("Sincronizando canal…") {
                         if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
-                        val n = Service.syncOpen(ctx, channel.chatId, cat, firstCover) { s -> scope.launch { status = s } }
+                        val n = Service.syncAll(ctx, channel.chatId, cat, firstCover) { s -> scope.launch { status = s } }
                         Service.lastSyncInfo.ifEmpty { "Sincronizado: $n archivos nuevos en wdcat" } } }
                     item((if (firstCover) "✓ " else "") + "La primera imagen es la portada") {
                         firstCover = !firstCover; Store.putBool(ctx, "first_cover", firstCover) }
@@ -627,7 +634,34 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                 Pill("Cancelar") { selecting = false; selected = emptySet() }
             }
         }
-        if (status.isNotEmpty()) Text(status, color = Muted, modifier = Modifier.padding(vertical = 6.dp))
+        if (busy || status.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                    .clickable { showLogs = true }) {
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text((if (busy) "⏳ " else "") + status + "  ·  toca para ver el registro",
+                    color = Muted, fontSize = 13.sp, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
+        if (showLogs) {
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { showLogs = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                Column(Modifier.fillMaxSize().background(Bg).padding(16.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        TopIcon("‹", "Cerrar registro") { showLogs = false }
+                        Text("Registro del proceso", fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                            color = OnBg, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+                        if (busy) CircularProgressIndicator(color = Accent, modifier = Modifier.size(22.dp))
+                    }
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(logs.toList()) { line ->
+                            Text(line, color = OnBg, fontSize = 14.sp) }
+                    }
+                }
+            }
+        }
         // Listado calculado fuera del hilo principal y solo cuando
         // cambian sus entradas: filtrar/ordenar/agrupar miles de
         // fichas en cada recomposición bloqueaba la interfaz.
@@ -713,7 +747,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                     if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
                     try { Service.refreshChannel(ctx, channel.chatId) } catch (e: Exception) { }
                     val cat2 = Store.loadCatalog(ctx, channel.chatId)
-                    val n = Service.syncOpen(ctx, channel.chatId, cat2, firstCover) { st -> scope.launch { status = st } }
+                    val n = Service.syncAll(ctx, channel.chatId, cat2, firstCover) { st -> scope.launch { status = st } }
                     var ok = 0
                     for (e in cat2.entries.filter { it.coverSmall == null && it.coverNormal == null }) {
                         try { if (Service.fetchPreviewCheap(ctx, channel.chatId, e)) ok++ } catch (x: Exception) { } }

@@ -481,6 +481,28 @@ object Service {
     // por mensaje y se reagrupa por secuencia, porque las tandas
     // llegan de nuevo a viejo y la portada puede venir en una
     // tanda posterior a sus vídeos.
+    // Sincronizar todo por tandas: cada tanda es el máximo de
+    // mensajes de Ajustes (1000 por defecto), con pausa entre
+    // tandas para no arriesgar un baneo, actualizando y
+    // sobrescribiendo el wdcat al final de cada tanda hasta
+    // completar el canal. Portadas y archivos, cifrado y sin
+    // cifrar, agrupado Multimedia incluido.
+    fun syncAll(ctx: Context, chatId: Long, cat: Catalog, firstImageCover: Boolean,
+                progress: (String) -> Unit): Int {
+        var total = 0; var batch = 0
+        while (true) {
+            batch++
+            progress("Tanda $batch: leyendo mensajes del canal (máximo ${maxSync(ctx, chatId)} por tanda)…")
+            val n = syncOpen(ctx, chatId, cat, firstImageCover, progress)
+            total += n
+            progress("Tanda $batch terminada: $n nuevos, ${cat.entries.size} fichas en la galería, wdcat actualizado al final del canal.")
+            if (cat.syncComplete || batch >= 200) break
+            progress("Pausa entre tandas… quedan mensajes más antiguos, sigo desde donde quedó.")
+            Thread.sleep(2000)
+        }
+        progress("Sincronización completa: $total archivos nuevos en $batch tanda(s), ${cat.entries.size} fichas en total.")
+        return total
+    }
     fun syncOpen(ctx: Context, chatId: Long, cat: Catalog, firstImageCoverIn: Boolean, progress: (String) -> Unit): Int {
         val firstImageCover = firstImageCoverIn ||
             normalizeTypeFilter(Store.channels(ctx)
@@ -538,6 +560,7 @@ object Service {
                 if (freshInBatch == 0 || batch.size < want) { reachedEnd = true; break }
             }
         }
+        progress("Mensajes leídos en esta tanda: ${scannedNew + scannedOld}; agrupando portadas y archivos…")
         val msgs = collected.values.sortedBy { it.id } // cronológico
         var added = 0
         var groupId: String? = cat.syncGroupId; var groupTitle: String? = cat.syncGroupTitle
@@ -656,6 +679,7 @@ object Service {
         }
         cat.syncGroupId = groupId; cat.syncGroupTitle = groupTitle
         cat.syncGroupSmall = groupSmall; cat.syncGroupNormal = groupNormal
+        progress("Guardando wdcat actualizado en el canal (${cat.entries.size} fichas)…")
         pushCatalog(ctx, chatId, cat)
         return added
     }
@@ -845,7 +869,7 @@ object Service {
         // además publica el wdcat nuevo al final. El antiguo
         // roto solo se retira tras esa publicación.
         cat.syncCursor = 0; cat.syncScanned = 0; cat.syncComplete = false
-        val plainAdded = syncOpen(ctx, chatId, cat, firstCover, progress)
+        val plainAdded = syncAll(ctx, chatId, cat, firstCover, progress)
         // Segunda pasada: portadas que falten, descargando la
         // imagen de cada archivo (preview/miniatura; captura si
         // es razonable), ya con el wdcat reconstruido publicado.

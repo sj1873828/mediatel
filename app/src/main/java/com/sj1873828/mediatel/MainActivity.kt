@@ -83,7 +83,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.35 — Autor: Ángel
+// mediatel 1.0.36 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -1419,6 +1419,12 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     var vlcUrl by remember(entry.id) { mutableStateOf<String?>(null) }
     var vlcAudioTick by remember(entry.id) { mutableStateOf(0) }
     var vlcSubtitleTick by remember(entry.id) { mutableStateOf(0) }
+    var vlcSeekTick by remember(entry.id) { mutableStateOf(0) }
+    var vlcSeekTarget by remember(entry.id) { mutableStateOf(0L) }
+    var progressPos by remember(entry.id) { mutableStateOf(entry.positionSec) }
+    var progressDur by remember(entry.id) { mutableStateOf(entry.durationSec) }
+    var minuteDialog by remember(entry.id) { mutableStateOf(false) }
+    var minuteText by remember(entry.id) { mutableStateOf("") }
     // El aviso de estado (p. ej. "VLC interno · Audio: ...") se
     // oculta solo a los 3 segundos: no debe quedarse sobre la
     // película.
@@ -1893,6 +1899,11 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                             if (Td.ready) Service.pushCatalog(ctx, channel.chatId, cat)
                         } catch (e: Exception) { } }
                     },
+                    seekTick = vlcSeekTick,
+                    seekTargetSec = vlcSeekTarget,
+                    onProgress = { pos, dur ->
+                        if (pos > 0) progressPos = pos
+                        if (dur > 0) progressDur = dur },
                     modifier = Modifier.fillMaxSize())
             }
             else if (player != null) key(entry.id) { AndroidView(
@@ -1932,6 +1943,66 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .padding(16.dp).background(Card, RoundedCornerShape(10.dp))
                     .padding(horizontal = 14.dp, vertical = 10.dp))
+            // Línea de tiempo del motor VLC (ExoPlayer ya trae
+            // la suya): posición, barra para rebobinar/avanzar
+            // y duración total.
+            if (engine == "vlc" && error.isEmpty() && progressDur > 0 &&
+                (!fullscreen || controlsVisible)) {
+                Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .background(Card, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(fmtDur(progressPos), color = Color.White, fontSize = 14.sp)
+                    var scrub by remember(entry.id) { mutableStateOf<Float?>(null) }
+                    Slider(
+                        value = scrub ?: progressPos.toFloat(),
+                        onValueChange = { scrub = it },
+                        onValueChangeFinished = {
+                            val target = (scrub ?: progressPos.toFloat()).toLong()
+                            scrub = null
+                            vlcSeekTarget = target; vlcSeekTick++
+                            progressPos = target
+                        },
+                        valueRange = 0f..progressDur.toFloat(),
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
+                    Text(fmtDur(progressDur), color = Color.White, fontSize = 14.sp)
+                }
+            }
+            // Arriba a la derecha: saltar directamente a un minuto.
+            if (engine == "vlc" && error.isEmpty() &&
+                (!fullscreen || controlsVisible)) {
+                Row(Modifier.align(Alignment.TopEnd).padding(12.dp)) {
+                    Pill("⏱ Ir a minuto") { minuteText = ""; minuteDialog = true }
+                }
+            }
+            if (minuteDialog) AlertDialog(
+                onDismissRequest = { minuteDialog = false },
+                title = { Text("Ir a un minuto") },
+                text = { Column {
+                    Text("Escribe el minuto (por ejemplo 45) y salta " +
+                        "directamente a ese punto.", color = Muted)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(minuteText,
+                        { minuteText = it.filter { c -> c.isDigit() || c == '.' || c == ':' } },
+                        label = { Text("Minuto") }, singleLine = true)
+                } },
+                confirmButton = { TextButton(onClick = {
+                    val parts = minuteText.split(":")
+                    val sec = when {
+                        parts.size == 2 -> (parts[0].toLongOrNull() ?: 0) * 60 +
+                            (parts[1].toLongOrNull() ?: 0)
+                        else -> ((minuteText.toDoubleOrNull() ?: 0.0) * 60).toLong()
+                    }
+                    minuteDialog = false
+                    if (sec > 0) {
+                        vlcSeekTarget = sec; vlcSeekTick++
+                        progressPos = sec
+                        status = "Saltando al minuto " + minuteText
+                    }
+                }) { Text("Saltar") } },
+                dismissButton = { TextButton(onClick = { minuteDialog = false }) {
+                    Text("Cancelar") } })
             // Pantalla completa: audio y subtítulos arriba a la
             // izquierda; ✕ para cerrar y, a su derecha, ⋮ con
             // las acciones del archivo (favorito, renombrar/

@@ -34,6 +34,9 @@ fun VlcPlayerView(
     onError: (String) -> Unit,
     onEnded: () -> Unit,
     onPosition: (Long, Long) -> Unit,
+    seekTick: Int = 0,
+    seekTargetSec: Long = 0,
+    onProgress: (Long, Long) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
@@ -46,6 +49,15 @@ fun VlcPlayerView(
         if (subtitleCycleTick > 0) holder.cycleSubtitle()?.let(onStatus)
     }
     LaunchedEffect(speed) { holder.setSpeed(speed) }
+    LaunchedEffect(seekTick) {
+        if (seekTick > 0) holder.seekTo(seekTargetSec)
+    }
+    LaunchedEffect(url) {
+        while (true) {
+            onProgress(holder.positionSec(), holder.durationSec())
+            kotlinx.coroutines.delay(1000)
+        }
+    }
 
     DisposableEffect(url) {
         onDispose {
@@ -174,6 +186,11 @@ private class VlcHolder {
             mp.spuTrack = next.id
             "Subtítulos: " + next.name
         } catch (e: Exception) { null }
+    }
+
+    fun seekTo(sec: Long) {
+        val mp = player ?: return
+        try { mp.time = (sec * 1000).coerceAtLeast(0) } catch (e: Exception) { }
     }
 
     fun positionSec(): Long = try { (player?.time ?: 0) / 1000 } catch (e: Exception) { 0 }

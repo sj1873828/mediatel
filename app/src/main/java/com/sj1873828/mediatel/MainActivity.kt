@@ -380,6 +380,8 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     val galleryGridState = rememberLazyGridState()
     val galleryListState = rememberLazyListState()
     var lastOpenedId by remember(channel.chatId) { mutableStateOf<String?>(null) }
+    var openGroup by remember(channel.chatId) { mutableStateOf<String?>(null) }
+    var viewing by remember(channel.chatId) { mutableStateOf<Entry?>(null) }
     BackHandler {
         when {
             playing != null -> playing = null
@@ -389,8 +391,6 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             else -> onBack()
         }
     }
-    var openGroup by remember(channel.chatId) { mutableStateOf<String?>(null) }
-    var viewing by remember(channel.chatId) { mutableStateOf<Entry?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var deadList by remember { mutableStateOf<List<Service.DeadFile>?>(null) }
     var countResult by remember { mutableStateOf<Service.EncryptedCount?>(null) }

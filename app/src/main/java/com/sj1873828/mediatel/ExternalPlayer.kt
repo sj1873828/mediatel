@@ -1,9 +1,19 @@
 package com.sj1873828.mediatel
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
@@ -17,7 +27,11 @@ import kotlin.concurrent.thread
 // HTTP local en 127.0.0.1 con token efímero, por rangos y sin
 // descargar el archivo entero ni exponerlo fuera del dispositivo.
 // Solo escucha en loopback y el token cambia en cada reproducción.
-// La app debe seguir viva mientras el reproductor externo lee.
+// La app debe seguir viva mientras el reproductor externo lee:
+// para eso se arranca ExternalPlaybackService, un servicio en
+// primer plano (mediaPlayback) con notificación y wake lock.
+// Sin él, Android mataba el proceso en segundo plano al cabo de
+// un rato y la reproducción externa se detenía a mitad de vídeo.
 // Autor: Ángel
 object ExternalPlayer {
     private var server: ServerSocket? = null
@@ -148,12 +162,126 @@ object ExternalPlayer {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         return try {
+            // Servicio en primer plano ANTES de pasar a segundo
+            // plano: mantiene vivo el proceso (y el servidor local)
+            // mientras el reproductor externo lee por rangos.
+            ExternalPlaybackService.start(ctx, title)
             ctx.startActivity(Intent.createChooser(intent, "Reproductor externo"))
             null
         } catch (e: ActivityNotFoundException) {
+            ExternalPlaybackService.stop(ctx)
             "No hay ningún reproductor externo instalado que acepte este tipo de archivo ($mime)."
         } catch (e: Exception) {
+            ExternalPlaybackService.stop(ctx)
             "No se pudo abrir el reproductor externo: ${e.message}"
+        }
+    }
+
+    @Synchronized
+    fun stopServer() {
+        try { server?.close() } catch (e: Exception) { }
+        server = null; reader = null; token = ""
+    }
+}
+
+// Servicio en primer plano que mantiene vivo mediatel mientras un
+// reproductor externo reproduce desde el servidor local. Es la vía
+// que Android prevé para esto (tipo mediaPlayback): el proceso deja
+// de ser candidato a que el sistema lo mate en segundo plano, sin
+// trucos de «movimiento». Notificación con botón Detener, que
+// cierra también el servidor local.
+class ExternalPlaybackService : Service() {
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            ExternalPlayer.stopServer()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }
+            ?: "Reproductor externo"
+        val notification = buildNotification(title)
+        try {
+            if (Build.VERSION.SDK_INT >= 29)
+                startForeground(NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            else startForeground(NOTIFICATION_ID, notification)
+        } catch (e: Exception) {
+            // Si el sistema rechaza el primer plano, se sigue sin
+            // él: el servidor local funciona igual mientras la app
+            // siga viva.
+        }
+        if (wakeLock?.isHeld != true) {
+            wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mediatel:external-player")
+                .apply { setReferenceCounted(false); acquire() }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (e: Exception) { }
+        wakeLock = null
+        super.onDestroy()
+    }
+
+    private fun buildNotification(title: String): Notification {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL_ID) == null) {
+            manager.createNotificationChannel(NotificationChannel(
+                CHANNEL_ID, "Reproductor externo", NotificationManager.IMPORTANCE_LOW))
+        }
+        val openIntent = PendingIntent.getActivity(this, 0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val stopIntent = PendingIntent.getService(this, 1,
+            Intent(this, ExternalPlaybackService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val builder = if (Build.VERSION.SDK_INT >= 26)
+            Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
+        return builder
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("mediatel: sirviendo al reproductor externo")
+            .setContentText(title)
+            .setOngoing(true)
+            .setContentIntent(openIntent)
+            .addAction(Notification.Action.Builder(
+                android.R.drawable.ic_media_pause, "Detener", stopIntent).build())
+            .build()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "external-player"
+        private const val NOTIFICATION_ID = 4711
+        private const val ACTION_STOP = "com.sj1873828.mediatel.STOP_EXTERNAL"
+        private const val EXTRA_TITLE = "title"
+
+        fun start(ctx: Context, title: String) {
+            // Android 13+: sin permiso la notificación no se ve,
+            // pero el servicio en primer plano funciona igual.
+            if (Build.VERSION.SDK_INT >= 33 && ctx is android.app.Activity &&
+                ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                try {
+                    ctx.requestPermissions(
+                        arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4712)
+                } catch (e: Exception) { }
+            }
+            val intent = Intent(ctx, ExternalPlaybackService::class.java)
+                .putExtra(EXTRA_TITLE, title)
+            try {
+                if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent)
+                else ctx.startService(intent)
+            } catch (e: Exception) { }
+        }
+
+        fun stop(ctx: Context) {
+            try { ctx.stopService(Intent(ctx, ExternalPlaybackService::class.java)) }
+            catch (e: Exception) { }
         }
     }
 }

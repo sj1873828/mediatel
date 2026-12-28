@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -82,7 +83,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.29 — Autor: Ángel
+// mediatel 1.0.30 — Autor: Ángel
 class App : Application()
 
 private val Bg = Color(0xFF0B1220); private val Card = Color(0xFF16233C); private val Accent = Color(0xFF1E88E5)
@@ -1516,16 +1517,20 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     }
     val player = remember(entry.id, ready) {
         if (!ready) null else try {
-            // Como wdmedia-Android: DefaultRenderersFactory de
-            // serie, fallback de decodificador y buffer por
-            // defecto (sin LoadControl propio). Extensiones
-            // apagadas del todo: ninguna librería nativa extra
-            // puede tumbar la app al dar reproducir.
+            // Como wdmedia-Android: DefaultRenderersFactory con
+            // extensiones activas y fallback de decodificador, y
+            // buffer por defecto (sin LoadControl propio).
+            // wdmedia usa EXTENSION_RENDERER_MODE_PREFER; aquí ON:
+            // el hardware decodifica primero (AAC/MP3/Opus sin
+            // gasto extra) y el renderer FFmpeg entra solo para
+            // lo que el aparato no decodifica (AC-3, E-AC-3, DTS,
+            // TrueHD…), que era el «se ve pero no se oye» en
+            // vídeos grandes con esos formatos de audio.
             val builder = ExoPlayer.Builder(ctx)
             builder.setRenderersFactory(DefaultRenderersFactory(ctx)
                 .setEnableDecoderFallback(true)
                 .setExtensionRendererMode(
-                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF))
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON))
             // Idioma preferido recordado (defecto español) y
             // subtítulos según la última elección; sin tunneling.
             builder.setTrackSelector(DefaultTrackSelector(ctx).apply {
@@ -1544,6 +1549,12 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             // permiso y esto lanzaba SecurityException al crear
             // el player (cierre al dar reproducir).
             builder.setWakeMode(C.WAKE_MODE_NETWORK)
+            // AudioAttributes como wdmedia-Android (USAGE_MEDIA /
+            // MOVIE y foco de audio gestionado por el player).
+            builder.setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(), true)
             builder.build().apply {
                 if (entry.parts.isEmpty() && entry.originalMessageId == 0L) {
                     error = "Este archivo no tiene trozos en Telegram en su ficha del wdcat: " +

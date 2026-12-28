@@ -1,8 +1,6 @@
 package com.sj1873828.mediatel
 
 import android.view.KeyEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -10,7 +8,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
-import dev.jdtech.mpv.MPVLib
+import `is`.xyz.mpv.BaseMPVView
+import `is`.xyz.mpv.MPV
+import `is`.xyz.mpv.MPVNode
 
 // Reproductor interno MPV (libmpv integrada en el paquete,
 // 1.0.33): máxima compatibilidad de códecs de vídeo y audio
@@ -53,7 +53,7 @@ fun MpvPlayerView(
 
     AndroidView(
         factory = { c ->
-            SurfaceView(c).apply {
+            MediatelMpvView(c, startSec).apply {
                 isFocusable = true; isFocusableInTouchMode = true
                 setOnClickListener { holder.togglePause() }
                 setOnKeyListener { _, keyCode, event ->
@@ -66,7 +66,7 @@ fun MpvPlayerView(
                         else -> false
                     }
                 }
-                holder.start(ctx, this, url, startSec, speed,
+                holder.start(ctx, this, url, speed,
                     onBuffering, onStatus, onError, onEnded)
                 requestFocus()
             }
@@ -75,130 +75,102 @@ fun MpvPlayerView(
     )
 }
 
-private class MpvHolder : MPVLib.EventObserver {
-    private var mpv: MPVLib? = null
+private class MediatelMpvView(
+    ctx: android.content.Context, private val startSec: Long
+) : BaseMPVView(ctx, null) {
+    override fun initOptions() {
+        mpv.setOptionString("vo", "gpu")
+        mpv.setOptionString("hwdec", "mediacodec-copy")
+        mpv.setOptionString("ao", "audiotrack")
+        mpv.setOptionString("cache", "yes")
+        mpv.setOptionString("demuxer-max-bytes", "64MiB")
+        mpv.setOptionString("demuxer-max-back-bytes", "16MiB")
+        if (startSec > 5) mpv.setOptionString("start", startSec.toString())
+    }
+    override fun postInitOptions() { }
+}
+
+private class MpvHolder : MPV.EventObserver {
+    private var view: MediatelMpvView? = null
     private var onBuffering: (Boolean) -> Unit = {}
     private var onStatus: (String) -> Unit = {}
     private var onError: (String) -> Unit = {}
     private var onEnded: () -> Unit = {}
 
-    override fun event(eventId: Int) {
+    override fun event(eventId: Int, data: MPVNode) {
         when (eventId) {
-            MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED -> {
+            MPV.mpvEvent.MPV_EVENT_FILE_LOADED -> {
                 onBuffering(false)
                 onStatus("MPV interno reproduciendo")
             }
-            MPVLib.MpvEvent.MPV_EVENT_END_FILE -> onEnded()
+            MPV.mpvEvent.MPV_EVENT_END_FILE -> onEnded()
         }
     }
-
-    override fun eventEndFile(reason: Int, error: Int) {
-        if (error != 0) onError("MPV interno no pudo reproducir este archivo.")
-    }
-
     override fun eventProperty(property: String) {}
     override fun eventProperty(property: String, value: Long) {}
-    override fun eventProperty(property: String, value: Double) {}
     override fun eventProperty(property: String, value: Boolean) {
         if (property == "paused-for-cache") onBuffering(value)
     }
     override fun eventProperty(property: String, value: String) {}
+    override fun eventProperty(property: String, value: Double) {}
+    override fun eventProperty(property: String, value: MPVNode) {}
 
     fun start(
-        ctx: android.content.Context, view: SurfaceView, url: String,
-        startSec: Long, speed: Float,
+        ctx: android.content.Context, view: MediatelMpvView, url: String,
+        speed: Float,
         onBuffering: (Boolean) -> Unit, onStatus: (String) -> Unit,
         onError: (String) -> Unit, onEnded: () -> Unit
     ) {
+        this.view = view
         this.onBuffering = onBuffering; this.onStatus = onStatus
         this.onError = onError; this.onEnded = onEnded
         try {
-            val player = MPVLib.create(ctx)
-            if (player == null) {
-                onError("No se pudo crear MPV interno en este dispositivo.")
-                return
-            }
-            mpv = player
-            player.setOptionString("vo", "gpu")
-            player.setOptionString("hwdec", "mediacodec-copy")
-            player.setOptionString("ao", "audiotrack")
-            player.setOptionString("cache", "yes")
-            player.setOptionString("demuxer-max-bytes", "64MiB")
-            player.setOptionString("demuxer-max-back-bytes", "16MiB")
-            if (startSec > 5) player.setOptionString("start", startSec.toString())
-            player.init()
-            player.addObserver(this)
-            player.observeProperty("paused-for-cache", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
-            view.holder.addCallback(object : SurfaceHolder.Callback {
-                override fun surfaceCreated(holder: SurfaceHolder) {
-                    try {
-                        player.attachSurface(holder.surface)
-                        player.setPropertyString("force-window", "yes")
-                        player.command(arrayOf("loadfile", url))
-                        if (speed != 1f) player.setPropertyDouble("speed", speed.toDouble())
-                    } catch (e: Exception) {
-                        onError("MPV interno: ${e.message}")
-                    }
-                }
-                override fun surfaceChanged(
-                    holder: SurfaceHolder, format: Int, width: Int, height: Int
-                ) {
-                    try { player.setPropertyString("android-surface-size", "${width}x$height") }
-                    catch (e: Exception) { }
-                }
-                override fun surfaceDestroyed(holder: SurfaceHolder) {
-                    try {
-                        player.setPropertyString("force-window", "no")
-                        player.detachSurface()
-                    } catch (e: Exception) { }
-                }
-            })
-            if (view.holder.surface?.isValid == true) {
-                player.attachSurface(view.holder.surface)
-                player.command(arrayOf("loadfile", url))
-            }
+            view.initialize(ctx.filesDir.path, ctx.cacheDir.path)
+            view.mpv.addObserver(this)
+            view.mpv.observeProperty(
+                "paused-for-cache", MPV.mpvFormat.MPV_FORMAT_FLAG)
+            view.playFile(url)
+            if (speed != 1f) view.mpv.setPropertyDouble("speed", speed.toDouble())
         } catch (e: Exception) {
             onError("No se pudo iniciar MPV interno: ${e.message}")
         }
     }
 
     fun togglePause() {
-        val player = mpv ?: return
+        val mpv = view?.mpv ?: return
         try {
-            val paused = player.getPropertyBoolean("pause") ?: false
-            player.setPropertyBoolean("pause", !paused)
+            val paused = mpv.getPropertyBoolean("pause") ?: false
+            mpv.setPropertyBoolean("pause", !paused)
         } catch (e: Exception) { }
     }
 
     fun seekBy(seconds: Int) {
-        try { mpv?.command(arrayOf("seek", seconds.toString(), "relative")) }
+        try { view?.mpv?.command("seek", seconds.toString(), "relative") }
         catch (e: Exception) { }
     }
 
     fun setSpeed(speed: Float) {
-        try { mpv?.setPropertyDouble("speed", speed.toDouble()) }
+        try { view?.mpv?.setPropertyDouble("speed", speed.toDouble()) }
         catch (e: Exception) { }
     }
 
     fun cycleTrack(property: String): String? {
-        val player = mpv ?: return null
+        val mpv = view?.mpv ?: return null
         return try {
-            player.command(arrayOf("cycle", property))
+            mpv.command("cycle", property)
             if (property == "aid") "Audio: siguiente pista (MPV)"
             else "Subtítulos: siguiente pista (MPV)"
         } catch (e: Exception) { null }
     }
 
     fun positionSec(): Long =
-        try { mpv?.getPropertyLong("time-pos") ?: 0 } catch (e: Exception) { 0 }
+        try { view?.mpv?.getPropertyLong("time-pos") ?: 0 } catch (e: Exception) { 0 }
     fun durationSec(): Long =
-        try { mpv?.getPropertyLong("duration") ?: 0 } catch (e: Exception) { 0 }
+        try { view?.mpv?.getPropertyLong("duration") ?: 0 } catch (e: Exception) { 0 }
 
     fun release() {
-        try { mpv?.removeObserver(this) } catch (e: Exception) { }
-        try { mpv?.command(arrayOf("stop")) } catch (e: Exception) { }
-        try { mpv?.detachSurface() } catch (e: Exception) { }
-        try { mpv?.destroy() } catch (e: Exception) { }
-        mpv = null
+        try { view?.mpv?.removeObserver(this) } catch (e: Exception) { }
+        try { view?.destroy() } catch (e: Exception) { }
+        view = null
     }
 }

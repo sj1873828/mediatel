@@ -3,5 +3,5 @@
 -dontwarn org.drinkless.tdlib.**
 -keep class org.videolan.** { *; }
 -dontwarn org.videolan.**
--keep class dev.jdtech.** { *; }
--dontwarn dev.jdtech.**
+-keep class is.xyz.mpv.** { *; }
+-dontwarn is.xyz.mpv.**

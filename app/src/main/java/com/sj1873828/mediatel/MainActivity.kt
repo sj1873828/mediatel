@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.41 — Autor: Ángel
+// mediatel 1.0.42 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -118,11 +118,12 @@ private fun effectiveType(e: Entry): String {
     // Tipo efectivo: una ficha heredada «other» con título
     // .mp4/.jpg y trozo opaco .bin es vídeo/imagen aunque su
     // type guardado no lo diga (misma detección que Multimedia).
-    if (isCoverImage(e)) return "image"
     val t = e.type.trim().lowercase()
     if (t == "video" || t == "audio") return t
     val mime = (e.mimeType ?: "").trim().lowercase()
     if (mime.startsWith("video/")) return "video"
+    if (entryNames(e).any { nameExt(it) in VIDEO_EXTS }) return "video"
+    if (isCoverImage(e)) return "image"
     if (mime.startsWith("audio/")) return "audio"
     val exts = entryNames(e).map { nameExt(it) }
     if (exts.any { it in VIDEO_EXTS }) return "video"

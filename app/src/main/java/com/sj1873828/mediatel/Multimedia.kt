@@ -66,12 +66,19 @@ internal fun episodeNumber(title: String): Int =
 internal fun cleanEpisodeTitle(title: String): String =
     title.replace(Regex("^\\d+_"), "").replace(Regex("\\.[^/.]+$"), "")
 internal fun isCoverImage(e: Entry): Boolean {
+    // Un vídeo de Telegram con previsualización parece una
+    // imagen en el timeline, pero es un archivo de vídeo: nunca
+    // abre grupo ni es portada, va dentro de la portada anterior.
+    // Antes una ficha así rompía toda la galería a partir de ahí.
     val t = e.type.trim().lowercase()
-    if (t in setOf("image", "photo", "imagen", "picture")) return true
     if (t == "video" || t == "audio") return false
     val mime = (e.mimeType ?: "").trim().lowercase()
-    if (mime.startsWith("image/")) return true
     if (mime.startsWith("video/") || mime.startsWith("audio/")) return false
+    if (entryNames(e).any { nameExt(it) in VIDEO_EXTS || nameExt(it) in AUDIO_EXTS })
+        return false
+    if (e.durationSec > 0 || e.streaming) return false
+    if (t in setOf("image", "photo", "imagen", "picture")) return true
+    if (mime.startsWith("image/")) return true
     // Título y trozos: el trozo cifrado es «….bin» y no dice
     // nada; el título «portada.jpg» sí. Antes mandaba el trozo y
     // la imagen heredada no abría grupo.

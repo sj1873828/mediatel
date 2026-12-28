@@ -600,9 +600,13 @@ object Service {
             // portada: foto, documento de imagen (jpg/png/webp/
             // gif/heic/avif…), sticker webp/png y animación GIF.
             // La animación MP4 es vídeo, no portada.
-            val isImage = m.content is TdApi.MessagePhoto ||
-                m.content is TdApi.MessageSticker ||
-                typeOf(name ?: "", contentMime) == "image"
+            // Vídeo con previsualización (MessageVideo/VideoNote
+            // y animación MP4) es archivo de vídeo, nunca imagen
+            // ni portada, aunque en Telegram parezca una foto.
+            val isImage = when (m.content) {
+                is TdApi.MessageVideo, is TdApi.MessageVideoNote -> false
+                is TdApi.MessagePhoto, is TdApi.MessageSticker -> true
+                else -> typeOf(name ?: "", contentMime) == "image" }
             // Trozos cifrados huérfanos no se indexan: son archivos
             // muertos (se buscan desde ⋮), no fichas sin sentido.
             if (isDeadName(name)) continue

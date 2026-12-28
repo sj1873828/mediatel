@@ -99,11 +99,15 @@ object Service {
                     found++; if (firstFoundAt < 0) firstFoundAt = scanned
                     if (tried < 10) { tried++; try {
                         val f = Td.downloadWhole(chatId, m.id)
-                        val cat = Catalog.parse(Crypto.wdcatDecode(f.readBytes(), password))
+                        val cat = Catalog.parse(Crypto.wdcatDecodeFile(f, password))
                         if (best == null || cat.revision > best!!.revision ||
                             (cat.revision == best!!.revision && cat.updatedAt > best!!.updatedAt)) {
                             best = cat; bestMsg = m.id }
-                    } catch (e: Exception) {
+                        // La primera copia buena es la más reciente:
+                        // no descifrar hasta diez catálogos de
+                        // decenas de MB (OOM en Fire TV normal).
+                        return best
+                    } catch (e: Throwable) {
                         lastCatalogBroken = true
                         lastCatalogError = if (password.isEmpty())
                             "Hay wdcat.bin en el canal pero falta la contraseña de cifrado (la propia del canal o la general) en Ajustes"
@@ -133,7 +137,7 @@ object Service {
     // y las portadas/favoritos/posición se completan de ambos lados.
     fun loadChannel(ctx: Context, chatId: Long): Catalog {
         val local = Store.loadCatalog(ctx, chatId)
-        val remote = try { fetchCatalog(ctx, chatId) } catch (e: Exception) {
+        val remote = try { fetchCatalog(ctx, chatId) } catch (e: Throwable) {
             lastCatalogError = "Error buscando wdcat.bin: ${e.message}"; null }
         if (remote == null) {
             // Canal nuevo sin wdcat.bin: no es un error. Se crea el
@@ -192,7 +196,7 @@ object Service {
     fun refreshChannel(ctx: Context, chatId: Long): String {
         val local = Store.loadCatalog(ctx, chatId)
         val before = local.entries.map { it.id }.toSet()
-        val remote = try { fetchCatalog(ctx, chatId) } catch (e: Exception) {
+        val remote = try { fetchCatalog(ctx, chatId) } catch (e: Throwable) {
             throw Exception("No se pudo leer wdcat.bin del canal: ${e.message}. Se mantiene la galería local.") }
         if (remote == null) throw Exception(
             if (lastCatalogFound == 0) "Este canal aún no tiene wdcat.bin: sube un archivo o sincroniza para crearlo. Se mantiene la galería local."
@@ -715,7 +719,7 @@ object Service {
     fun rebuildCatalog(ctx: Context, chatId: Long, cat: Catalog,
                        firstCover: Boolean, progress: (String) -> Unit): String {
         Td.openChat(chatId)
-        val remote = try { fetchCatalog(ctx, chatId) } catch (e: Exception) { null }
+        val remote = try { fetchCatalog(ctx, chatId) } catch (e: Throwable) { null }
         if (remote != null) {
             val merged = mergeCatalogs(cat, remote)
             cat.entries.clear(); cat.entries.addAll(merged.entries)

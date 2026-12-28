@@ -164,4 +164,27 @@ object Crypto {
         require(data.size > 8 && String(data, 0, 5) == "WDCAT") { "No es wdcat.bin" }
         return String(decrypt1(data.copyOfRange(8, data.size), password), Charsets.UTF_8)
     }
+    // wdcat en streaming desde archivo (1.0.34): el catálogo de
+    // Marc pesa ~36 MB cifrado; descifrarlo entero en memoria
+    // hacía varias copias de 36 MB y el Fire TV normal (heap
+    // 128 MB) cerraba la app con OutOfMemoryError al cargar la
+    // configuración. Así solo vive el texto JSON resultante.
+    fun wdcatDecodeFile(file: File, password: String): String {
+        file.inputStream().buffered().use { input ->
+            val head = ByteArray(8); var read = 0
+            while (read < 8) {
+                val n = input.read(head, read, 8 - read)
+                require(n > 0) { "No es wdcat.bin" }; read += n
+            }
+            require(String(head, 0, 5) == "WDCAT") { "No es wdcat.bin" }
+            val plain = Decrypt1InputStream(input, password)
+            val out = StringBuilder()
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = plain.read(buf); if (n < 0) break
+                out.append(String(buf, 0, n, Charsets.UTF_8))
+            }
+            return out.toString()
+        }
+    }
 }

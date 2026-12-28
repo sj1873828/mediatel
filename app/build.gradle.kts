@@ -43,7 +43,7 @@ dependencies {
     // FFmpeg de Media3 de la 1.0.30, que cerraba la app en Fire TV.
     implementation("org.videolan.android:libvlc-all:3.6.4")
     // libmpv integrada (motor MPV interno, máxima compatibilidad)
-    implementation("io.github.abdallahmehiz:mpv-android-lib:0.2.2")
+    implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.12")
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("io.github.tdlib-android:core:0.1.6")

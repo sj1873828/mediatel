@@ -29,8 +29,14 @@ package com.sj1873828.mediatel
 // sin message_id), y las fichas duplicadas del mismo mensaje
 // (caché local antigua fusionada con el wdcat) se deduplican por
 // mensaje al leer, sin exigir resincronizar.
+// Cualquier formato de imagen puede ser la carátula principal
+// de un canal Multimedia: JPG, PNG, WebP, GIF y el resto.
 internal val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp",
-    "heic", "heif", "avif", "tif", "tiff", "jfif")
+    "heic", "heif", "avif", "tif", "tiff", "jfif", "svg", "svgz", "jxl",
+    "ico", "cur", "pnm", "pbm", "pgm", "ppm", "pam", "qoi", "dds", "exr",
+    "hdr", "jp2", "j2k", "jpx", "jpf", "ktx", "ktx2", "pvr", "astc", "tga",
+    "icb", "vda", "vst", "pcx", "xbm", "xpm", "wmf", "emf", "psd", "dng",
+    "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf")
 internal val VIDEO_EXTS = setOf("mp4", "m4v", "mkv", "webm", "mov", "avi",
     "ts", "m2ts", "mts", "mpg", "mpeg", "mpe", "wmv", "flv", "ogv", "ogm",
     "f4v", "vob", "asf", "rm", "rmvb", "divx", "3g2", "3gp", "qt", "mxf", "wtv")

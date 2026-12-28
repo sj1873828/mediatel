@@ -189,4 +189,20 @@ class MultimediaTest {
         assertEquals("todos", normalizeTypeFilter("all"))
         assertEquals("multimedia", normalizeTypeFilter(" Multimedia "))
     }
+
+    @Test fun cualquierFormatoDeImagenEsCaratula() {
+        // JPG, PNG, WebP, GIF y cualquier otro formato de imagen
+        // abre grupo como carátula principal en Multimedia.
+        val formatos = listOf("jpg", "png", "webp", "gif", "avif",
+            "heic", "bmp", "tiff", "svg", "jxl", "ico")
+        val entries = mutableListOf<Entry>()
+        formatos.forEachIndexed { i, ext ->
+            entries.add(e("p$i", "portada.$ext", "other", (i * 20 + 10).toLong()))
+            entries.add(e("v$i", "video$i.mp4", "video", (i * 20 + 20).toLong()))
+        }
+        val groups = multimediaGroups(entries)
+        assertEquals(formatos.size, groups.size)
+        groups.forEachIndexed { i, g ->
+            assertEquals(listOf("video$i.mp4"), g.content.map { it.title }) }
+    }
 }

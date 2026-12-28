@@ -28,7 +28,7 @@ object Service {
         return when {
             mime?.startsWith("video/") == true || n.substringAfterLast('.', "") in setOf("mp4","m4v","mkv","webm","mov","avi","ts","m2ts","mts","mpg","mpeg","mpe","wmv","flv","ogv","ogm","f4v","vob","asf","rm","rmvb","divx","3g2","3gp","qt","mxf","wtv") -> "video"
             mime?.startsWith("audio/") == true || n.substringAfterLast('.', "") in setOf("mp3","flac","ogg","opus","m4a","aac","wav","oga","mka","wma","aif","aiff","amr","awb") -> "audio"
-            mime?.startsWith("image/") == true || n.substringAfterLast('.', "") in setOf("jpg","jpeg","png","webp","gif","bmp","heic","heif") -> "image"
+            mime?.startsWith("image/") == true || nameExt(n) in IMAGE_EXTS -> "image"
             else -> "other"
         }
     }
@@ -757,6 +757,9 @@ object Service {
             fun at(off: Int, txt: String) = head.size >= off + txt.length &&
                 String(head, off, txt.length) == txt
             return when {
+                at(8, "avif") || at(8, "avis") -> "image" to "avif"
+                at(8, "heic") || at(8, "heix") || at(8, "hevc") ||
+                    at(8, "mif1") || at(8, "msf1") -> "image" to "heic"
                 at(4, "ftyp") -> "video" to "mp4"
                 head.size > 4 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() -> "video" to "mkv"
                 at(0, "ID3") || (head.size > 1 && head[0] == 0xFF.toByte() &&
@@ -765,6 +768,12 @@ object Service {
                 at(0, "OggS") -> "audio" to "ogg"
                 head.size > 3 && head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte() -> "image" to "jpg"
                 at(1, "PNG") -> "image" to "png"
+                at(0, "GIF8") -> "image" to "gif"
+                at(0, "RIFF") && at(8, "WEBP") -> "image" to "webp"
+                at(0, "BM") -> "image" to "bmp"
+                at(0, "II*") || at(0, "MM\u0000*") -> "image" to "tiff"
+                head.size > 2 && head[0] == 0xFF.toByte() &&
+                    head[1] == 0x0A.toByte() -> "image" to "jxl"
                 at(0, "%PDF") -> "other" to "pdf"
                 at(0, "PK") -> "other" to "epub"
                 else -> "other" to "bin"
@@ -937,6 +946,11 @@ object Service {
                     else -> head }
                 val txt = String(plainHead, Charsets.ISO_8859_1)
                 when {
+                    txt.length > 12 && txt.substring(8, 12) in
+                        listOf("avif", "avis") -> { type = "image"; ext = "avif" }
+                    txt.length > 12 && txt.substring(8, 12) in
+                        listOf("heic", "heix", "hevc", "mif1", "msf1") ->
+                        { type = "image"; ext = "heic" }
                     txt.length > 8 && txt.substring(4, 8) == "ftyp" -> { type = "video"; ext = "mp4" }
                     plainHead.size > 4 && plainHead[0] == 0x1A.toByte() -> { type = "video"; ext = "mkv" }
                     txt.startsWith("ID3") -> { type = "audio"; ext = "mp3" }
@@ -945,6 +959,10 @@ object Service {
                     plainHead.size > 3 && plainHead[0] == 0xFF.toByte() &&
                         plainHead[1] == 0xD8.toByte() -> { type = "image"; ext = "jpg" }
                     txt.length > 4 && txt.substring(1, 4) == "PNG" -> { type = "image"; ext = "png" }
+                    txt.startsWith("GIF8") -> { type = "image"; ext = "gif" }
+                    txt.startsWith("RIFF") && txt.length > 12 &&
+                        txt.substring(8, 12) == "WEBP" -> { type = "image"; ext = "webp" }
+                    txt.startsWith("BM") -> { type = "image"; ext = "bmp" }
                     txt.startsWith("%PDF") -> { type = "other"; ext = "pdf" }
                 }
             } catch (e: Exception) { }

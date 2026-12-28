@@ -1243,10 +1243,30 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     val audioInfoState = remember(entry.id) { mutableStateOf("") }
     val savedAppliedState = remember(entry.id) { mutableStateOf(false) }
     var trackMenu by remember(entry.id) { mutableStateOf("") }
+    // Controles sobre el vídeo a pantalla completa: audio y
+    // subtítulos arriba a la izquierda, ✕ y ⋮ arriba a la
+    // derecha. Se muestran al empezar a reproducir (y al tocar
+    // o pulsar el mando, cuando el controlador se muestra) y
+    // se ocultan pasados 3 segundos.
+    var controlsVisible by remember(entry.id) { mutableStateOf(true) }
+    var fileMenu by remember(entry.id) { mutableStateOf(false) }
+    var controlsTick by remember(entry.id) { mutableStateOf(0) }
+    var titleTick by remember(entry.id) { mutableStateOf(0) }
     // En TV/Fire TV siempre a pantalla completa en horizontal; en
     // móvil con cabecera y botón ⛶ para pasar a pantalla completa.
     var fullscreen by remember { mutableStateOf(tv) }
     BackHandler { if (fullscreen && !tv) fullscreen = false else onBack() }
+    // Al entrar en pantalla completa y al empezar a reproducir
+    // se muestran; pasados 3 segundos se ocultan. Con un menú
+    // abierto o cargando quedan visibles.
+    LaunchedEffect(fullscreen, buffering, trackMenu, fileMenu, entry.id, controlsTick) {
+        if (!fullscreen) { controlsVisible = true; return@LaunchedEffect }
+        controlsVisible = true
+        if (!buffering && trackMenu.isEmpty() && !fileMenu) {
+            kotlinx.coroutines.delay(3000)
+            if (trackMenu.isEmpty() && !fileMenu) controlsVisible = false
+        }
+    }
     // Inmersivo de raíz: al girar a horizontal el sistema restaura
     // las barras y el efecto no se reaplicaba solo, por eso se
     // veían cortinilla y navegación. Ahora se aplica al entrar,
@@ -1622,7 +1642,8 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         if (!fullscreen) Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Pill("‹ Volver") { onBack() }; Spacer(Modifier.width(12.dp))
-            Text(entry.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+            Text(remember(entry.id, titleTick) { entry.title },
+                color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Pill("Siguiente") { onNext() }; Spacer(Modifier.width(8.dp))
             TopIcon("⛶", "Pantalla completa") { fullscreen = true }
@@ -1647,7 +1668,15 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                     PlayerView(c).apply {
                         this.player = player; useController = true
                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        controllerShowTimeoutMs = if (tv) 4000 else 3000
+                        controllerShowTimeoutMs = 3000
+                        // Tocar el vídeo o pulsar el mando muestra
+                        // el controlador: los botones de arriba
+                        // vuelven con él y se ocultan a los 3 s.
+                        setControllerVisibilityListener(
+                            PlayerView.ControllerVisibilityListener { visibility ->
+                                if (visibility == View.VISIBLE) {
+                                    controlsVisible = true; controlsTick++ }
+                            })
                         setShowNextButton(false); setShowPreviousButton(false)
                         setKeepScreenOn(true)
                         if (tv) requestFocus()
@@ -1669,15 +1698,28 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .padding(16.dp).background(Card, RoundedCornerShape(10.dp))
                     .padding(horizontal = 14.dp, vertical = 10.dp))
-            if (fullscreen && !tv) Box(Modifier.align(Alignment.TopEnd).padding(10.dp)) {
-                TopIcon("✕", "Salir de pantalla completa") { fullscreen = false }
+            // Pantalla completa: audio y subtítulos arriba a la
+            // izquierda; ✕ para cerrar y, a su derecha, ⋮ con
+            // las acciones del archivo (favorito, renombrar/
+            // editar…) arriba a la derecha. Se muestran al
+            // empezar y se ocultan pasados 3 segundos.
+            if (fullscreen && controlsVisible) {
+                Row(Modifier.align(Alignment.TopEnd).padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TopIcon("✕", if (tv) "Cerrar reproductor"
+                        else "Salir de pantalla completa") {
+                        if (tv) onBack() else fullscreen = false }
+                    TopIcon("⋮", "Acciones del archivo") { fileMenu = true }
+                }
             }
             // Selector de pistas: táctil en móvil y con mando en
             // TV/Fire TV (botones enfocables, flechas + OK).
             val knownTracks = tracksState.value
             if (player != null && error.isEmpty() && knownTracks != null &&
                 knownTracks.groups.any { it.type == C.TRACK_TYPE_AUDIO ||
-                    it.type == C.TRACK_TYPE_TEXT }) {
+                    it.type == C.TRACK_TYPE_TEXT } &&
+                (!fullscreen || controlsVisible)) {
                 Row(Modifier.align(Alignment.TopStart).padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Pill("🎧 Audio") { trackMenu = "audio" }
@@ -1718,6 +1760,20 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             } },
             confirmButton = { TextButton(onClick = { trackMenu = "" }) { Text("Cerrar") } })
     }
+    // ⋮ de pantalla completa: mismo menú del archivo que en la
+    // galería (favorito, renombrar/editar, portada, etiquetas,
+    // descargar, eliminar…), sin salir del reproductor.
+    if (fileMenu) EntryMenu(ctx, channel, cat, entry,
+        onClose = { fileMenu = false; titleTick++ },
+        onPlay = { fileMenu = false },
+        onExternal = { fileMenu = false
+            val problem = ExternalPlayer.play(ctx, channel, entry)
+            if (problem != null) error = problem },
+        onChanged = { titleTick++ },
+        run = { label, block -> scope.launch { status = label
+            status = try { withContext(Dispatchers.IO) { block() } }
+                catch (x: Exception) { "Error: ${x.message}" }
+            titleTick++ } })
 }
 
 @Composable

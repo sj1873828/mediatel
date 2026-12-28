@@ -2,7 +2,6 @@ package com.sj1873828.mediatel
 
 import android.net.Uri
 import android.view.KeyEvent
-import android.view.SurfaceView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -13,6 +12,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
 
 // Reproductor interno con libVLC integrado en el paquete (1.0.31):
 // decodifica por software el audio que el hardware de Fire TV no
@@ -58,7 +58,7 @@ fun VlcPlayerView(
 
     AndroidView(
         factory = { c ->
-            SurfaceView(c).apply {
+            VLCVideoLayout(c).apply {
                 isFocusable = true; isFocusableInTouchMode = true
                 setOnClickListener { holder.togglePause() }
                 setOnKeyListener { _, keyCode, event ->
@@ -86,7 +86,7 @@ private class VlcHolder {
     private var seekApplied = false
 
     fun start(
-        ctx: android.content.Context, surface: SurfaceView, url: String,
+        ctx: android.content.Context, surface: VLCVideoLayout, url: String,
         startSec: Long, speed: Float,
         onBuffering: (Boolean) -> Unit, onStatus: (String) -> Unit,
         onError: (String) -> Unit, onEnded: () -> Unit

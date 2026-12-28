@@ -668,6 +668,15 @@ object Service {
             Regex(".*\\.part\\d{3}$").matches(n)
     }
 
+    // Patrón de troceo al reconstruir/contar: el tamaño
+    // configurado si Ángel lo puso (>1 MB); si no, 75 MB por
+    // trozo por defecto. En el timeline: 75, 75, 75… y un
+    // trozo por debajo de 75 cierra un archivo completo.
+    fun rebuildChunkMb(ctx: Context): Int {
+        val configured = Store.getInt(ctx, "chunk_mb", 1).coerceIn(1, 1900)
+        return if (configured > 1) configured else 75
+    }
+
     // «Reconstruir wdcat»: si el wdcat del canal no descifra o
     // está roto, se lista el canal por tandas (máximo de
     // sincronizados mensajes) y se reconstruye el catálogo:
@@ -776,7 +785,7 @@ object Service {
             val entry = Entry(id = UUID.randomUUID().toString(),
                 title = title, type = type,
                 size = curPlain, uploadedAt = nowIso(), encrypted = true,
-                chunkMb = Store.getInt(ctx, "chunk_mb", 1).coerceIn(1, 1900),
+                chunkMb = rebuildChunkMb(ctx),
                 chatId = chatId, streaming = type in listOf("video", "audio"),
                 format = if (curParts.size > 1) "PARTS" else curParts.first().format,
                 originalMessageId = curParts.first().messageId,
@@ -822,10 +831,10 @@ object Service {
                     curParts.add(Part(m.id, file.remote?.id, file.remote?.uniqueId,
                         name, plainSize, remoteSize, format))
                     curPlain += plainSize
-                    // Trozo no lleno = último de ese archivo.
-                    val chunkBytes = Store.getInt(ctx, "chunk_mb", 1)
-                        .coerceIn(1, 1900).toLong() * 1024 * 1024
-                    if (plainSize < minOf(chunkBytes, 1024L * 1024)) flushEncrypted()
+                    // Patrón 75, 75, 75…: trozo por debajo del
+                    // tamaño de troceo = último de ese archivo.
+                    val chunkBytes = rebuildChunkMb(ctx).toLong() * 1024 * 1024
+                    if (plainSize < chunkBytes) flushEncrypted()
                 }
                 else -> { flushEncrypted(); pendingPreview = 0 }
             }
@@ -927,7 +936,7 @@ object Service {
                     if (m.id in refs) fileLoaded = true
                     val f = Td.fileOf(m.content)
                     val remote = if ((f?.size ?: 0) > 0) f!!.size else f?.expectedSize ?: 0
-                    lastWasFull = remote >= 1024L * 1024
+                    lastWasFull = remote >= rebuildChunkMb(ctx).toLong() * 1024 * 1024
                 }
                 Td.fileOf(m.content) != null -> closeFile()
             }

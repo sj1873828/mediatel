@@ -36,7 +36,9 @@ internal val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp",
     "ico", "cur", "pnm", "pbm", "pgm", "ppm", "pam", "qoi", "dds", "exr",
     "hdr", "jp2", "j2k", "jpx", "jpf", "ktx", "ktx2", "pvr", "astc", "tga",
     "icb", "vda", "vst", "pcx", "xbm", "xpm", "wmf", "emf", "psd", "dng",
-    "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf")
+    "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "apng", "mng",
+    "flif", "heics", "avci", "jpe", "pjpeg", "tgs", "dng", "kdc", "mrw",
+    "pef", "srw", "x3f", "erf", "mos", "ii", "fff", "rwl", "gpr")
 internal val VIDEO_EXTS = setOf("mp4", "m4v", "mkv", "webm", "mov", "avi",
     "ts", "m2ts", "mts", "mpg", "mpeg", "mpe", "wmv", "flv", "ogv", "ogm",
     "f4v", "vob", "asf", "rm", "rmvb", "divx", "3g2", "3gp", "qt", "mxf", "wtv")
@@ -271,13 +273,13 @@ internal fun multimediaResult(entries: List<Entry>): MultimediaResult {
     }
     return MultimediaResult(groupsList, errors)
 }
-// «Reordenar carátulas»: cinco carátulas a la izquierda y cinco
+// «Reordenar carátulas»: diez carátulas a la izquierda y diez
 // a la derecha de la que hoy contiene el archivo (o de la más
 // cercana por orden del canal si está suelto), para elegir a qué
 // carátula va. Devuelve las candidatas y el índice global de la
 // carátula de referencia dentro de todas.
 internal fun coverCandidates(entries: List<Entry>, entry: Entry,
-                             radius: Int = 5): Pair<List<MultimediaGroup>, Int> {
+                             radius: Int = 10): Pair<List<MultimediaGroup>, Int> {
     val covers = multimediaGroups(entries).filter { it.headIsCover }
     if (covers.isEmpty()) return emptyList<MultimediaGroup>() to -1
     var anchor = covers.indexOfFirst { g -> g.members.any { it.id == entry.id } }

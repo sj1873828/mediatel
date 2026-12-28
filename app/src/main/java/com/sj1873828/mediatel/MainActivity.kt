@@ -34,6 +34,8 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -84,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.39 — Autor: Ángel
+// mediatel 1.0.40 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -371,6 +373,21 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             logs.add(status); if (logs.size > 500) logs.removeAt(0) } }
     var menuFor by remember { mutableStateOf<Entry?>(null) }
     var playing by remember(channel.chatId) { mutableStateOf<Entry?>(null) }
+    // Posición de la galería: se conserva al entrar al reproductor
+    // y volver atrás (antes la galería se recreaba y volvía al
+    // principio, o atrás salía de la app).
+    val galleryGridState = rememberLazyGridState()
+    val galleryListState = rememberLazyListState()
+    var lastOpenedId by remember(channel.chatId) { mutableStateOf<String?>(null) }
+    BackHandler {
+        when {
+            playing != null -> playing = null
+            viewing != null -> viewing = null
+            openGroup != null -> openGroup = null
+            selecting -> { selecting = false; selected = emptySet() }
+            else -> onBack()
+        }
+    }
     var openGroup by remember(channel.chatId) { mutableStateOf<String?>(null) }
     var viewing by remember(channel.chatId) { mutableStateOf<Entry?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -423,6 +440,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             if (group != null && group.content.size == 1 && group.content[0].id != e.id) {
                 openEntry(group.content[0]); return }
         }
+        lastOpenedId = e.id
         when (effectiveType(e)) { "image" -> viewing = e; "other" -> menuFor = e
             else -> if (externalPlayer) playExternal(e) else playing = e }
     }
@@ -709,6 +727,17 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                 withContext(Dispatchers.Default) { multimediaResult(snapshot).errors }
                 else emptyList()
         }
+        // Al volver del reproductor, la galería queda en la zona
+        // donde estaba: se desplaza hasta la portada abierta.
+        LaunchedEffect(playing, viewing, entries) {
+            if (playing == null && viewing == null && lastOpenedId != null) {
+                val idx = entries.indexOfFirst { it.id == lastOpenedId }
+                if (idx >= 0) try {
+                    galleryGridState.scrollToItem(idx)
+                    galleryListState.scrollToItem(idx)
+                } catch (x: Exception) { }
+            }
+        }
         if (entries.isEmpty()) {
             Spacer(Modifier.height(20.dp))
             Text("No hay ${typeLabel(typeFilter).lowercase()} que mostrar en este canal" +
@@ -717,13 +746,13 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
         }
         Box(Modifier.weight(1f).padding(top = 8.dp)) {
             when (view) {
-                "Lista" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                "Lista" -> LazyColumn(state = galleryListState, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(entries, key = { it.id }) { e -> EntryRow(e, selecting, e.id in selected,
                         onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
-                "Tarjeta" -> LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                "Tarjeta" -> LazyColumn(state = galleryListState, verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     items(entries, key = { it.id }) { e -> EntryCard(e, true, selecting, e.id in selected,
                         onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
-                "Carátula" -> LazyVerticalGrid(columns = GridCells.Fixed(if (tv) 4 else 2),
+                "Carátula" -> LazyVerticalGrid(state = galleryGridState, columns = GridCells.Fixed(if (tv) 4 else 2),
                     horizontalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp),
                     verticalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp)) {
                     items(entries, key = { it.id }) { e -> EntryCoverOnly(e, selecting, e.id in selected,
@@ -731,6 +760,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                 // Galería tipo Fossify: cuadraditos solo con la
                 // imagen, pegados, aprovechando todo el ancho.
                 else -> LazyVerticalGrid(
+                    state = galleryGridState,
                     columns = GridCells.Adaptive(minSize = if (tv) 190.dp else 112.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1215,7 +1245,7 @@ private fun ReorderCoverDialog(ctx: android.content.Context, channel: Channel,
         text = { Column(Modifier.heightIn(max = 560.dp)) {
             if (selected == null) {
                 Text("Elige el archivo que no está en su carátula. Después " +
-                    "verás cinco carátulas a la izquierda y cinco a la " +
+                    "verás diez carátulas a la izquierda y diez a la " +
                     "derecha para decir a cuál va.", color = Muted)
                 RoundedField(query, { query = it },
                     Modifier.fillMaxWidth().padding(vertical = 10.dp),
@@ -1245,12 +1275,12 @@ private fun ReorderCoverDialog(ctx: android.content.Context, channel: Channel,
                 }
             } else {
                 val (candidates, anchor) = coverCandidates(cat.entries, selected)
-                val start = maxOf(0, anchor - 5)
+                val start = maxOf(0, anchor - 10)
                 Text("Archivo: ${selected.title}", color = OnBg,
                     fontWeight = FontWeight.Bold, maxLines = 2,
                     overflow = TextOverflow.Ellipsis)
-                Text("Toca la carátula a la que va este archivo: cinco a " +
-                    "la izquierda y cinco a la derecha de la suya. Al " +
+                Text("Toca la carátula a la que va este archivo: diez a " +
+                    "la izquierda y diez a la derecha de la suya. Al " +
                     "elegirla se reconstruye toda la biblioteca en el wdcat.",
                     color = Muted, modifier = Modifier.padding(vertical = 8.dp))
                 if (candidates.isEmpty())

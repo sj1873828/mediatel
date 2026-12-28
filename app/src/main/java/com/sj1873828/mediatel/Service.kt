@@ -37,6 +37,7 @@ object Service {
         is TdApi.MessageVideo -> c.video?.fileName
         is TdApi.MessageAudio -> c.audio?.fileName
         is TdApi.MessageAnimation -> c.animation?.fileName
+        is TdApi.MessageSticker -> c.sticker?.sticker?.let { "sticker.webp" }
         else -> null
     }
     private fun caption(c: TdApi.MessageContent?): String = when (c) {
@@ -44,6 +45,7 @@ object Service {
         is TdApi.MessageVideo -> c.caption?.text ?: ""
         is TdApi.MessageAudio -> c.caption?.text ?: ""
         is TdApi.MessagePhoto -> c.caption?.text ?: ""
+        is TdApi.MessageAnimation -> c.caption?.text ?: ""
         else -> ""
     }
 
@@ -590,8 +592,15 @@ object Service {
                 is TdApi.MessageDocument -> c.document?.mimeType
                 is TdApi.MessageAudio -> c.audio?.mimeType
                 is TdApi.MessagePhoto -> "image/jpeg"
+                is TdApi.MessageAnimation -> c.animation?.mimeType
+                is TdApi.MessageSticker -> "image/webp"
                 else -> null }
+            // Todo lo que Telegram muestra como imagen puede ser
+            // portada: foto, documento de imagen (jpg/png/webp/
+            // gif/heic/avif…), sticker webp/png y animación GIF.
+            // La animación MP4 es vídeo, no portada.
             val isImage = m.content is TdApi.MessagePhoto ||
+                m.content is TdApi.MessageSticker ||
                 typeOf(name ?: "", contentMime) == "image"
             // Trozos cifrados huérfanos no se indexan: son archivos
             // muertos (se buscan desde ⋮), no fichas sin sentido.
@@ -603,9 +612,11 @@ object Service {
             // «other» y luego no reproducir desde el menú.
             val mime = contentMime ?: if (isImage) "image/jpeg" else null
             val type = when (m.content) {
-                is TdApi.MessageVideo, is TdApi.MessageAnimation -> "video"
+                is TdApi.MessageVideo -> "video"
+                is TdApi.MessageAnimation ->
+                    if (isImage) "image" else "video"
                 is TdApi.MessageAudio -> "audio"
-                is TdApi.MessagePhoto -> "image"
+                is TdApi.MessagePhoto, is TdApi.MessageSticker -> "image"
                 else -> if (isImage) "image" else typeOf(name ?: title, mime) }
             var small: String? = null; var normal: String? = null
             if (isImage) {
@@ -618,6 +629,8 @@ object Service {
                     is TdApi.MessageVideo -> c.video?.thumbnail?.file
                     is TdApi.MessageDocument -> c.document?.thumbnail?.file
                     is TdApi.MessageAudio -> c.audio?.albumCoverThumbnail?.file
+                    is TdApi.MessageAnimation -> c.animation?.thumbnail?.file
+                    is TdApi.MessageSticker -> c.sticker?.thumbnail?.file
                     else -> null }
                 if (thumb != null) { val f = Td.downloadWholeById(thumb.id); val bmp = BitmapFactory.decodeFile(f.absolutePath)
                     small = coverB64(bmp, 320); normal = coverB64(bmp, 720) }

@@ -4,7 +4,7 @@ plugins {
 }
 android {
     namespace = "com.sj1873828.mediatel"
-    compileSdk = 36
+    compileSdk = 37
     defaultConfig {
         applicationId = "com.sj1873828.mediatel"
         minSdk = 26

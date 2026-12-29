@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.47 — Autor: Ángel
+// mediatel 1.0.48 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -209,8 +209,21 @@ private fun Root() {
     var unlocked by remember { mutableStateOf(setOf<Long>()) }
     var device by remember { mutableStateOf(Store.get(ctx, "device_type")) }
     val tv = device == "tv" || device == "firetv"
-    LaunchedEffect(Unit) { if (Store.secret(ctx, "api_id").isNotEmpty()) withContext(Dispatchers.IO) {
-        Td.start(ctx); Td.pruneCache(ctx) } }
+    val firstStorageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()) { }
+    LaunchedEffect(Unit) {
+        // Al abrir por primera vez se pide permiso de
+        // almacenamiento interno, para guardar exportaciones y
+        // descargas sin problemas.
+        if (!Store.getBool(ctx, "storage_asked", false)) {
+            Store.putBool(ctx, "storage_asked", true)
+            try { firstStorageLauncher.launch(arrayOf(
+                android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                android.Manifest.permission.READ_EXTERNAL_STORAGE)) }
+            catch (e: Exception) { }
+        }
+        if (Store.secret(ctx, "api_id").isNotEmpty()) withContext(Dispatchers.IO) {
+            Td.start(ctx); Td.pruneCache(ctx) } }
     var crashText by remember { mutableStateOf(CrashLog.last(ctx)) }
     if (crashText != null) AlertDialog(
         onDismissRequest = { crashText = null },
@@ -2501,8 +2514,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                     // Al guardar se pide permiso de almacenamiento
                     // interno (Fire TV/Android 9): con OK/Permitir
                     // la copia se guarda sin problemas.
-                    if (android.os.Build.VERSION.SDK_INT <= 28 &&
-                        androidx.core.content.ContextCompat.checkSelfPermission(ctx,
+                    if (androidx.core.content.ContextCompat.checkSelfPermission(ctx,
                             android.Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
                             android.content.pm.PackageManager.PERMISSION_GRANTED)
                         storagePermissionLauncher.launch(

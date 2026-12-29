@@ -133,7 +133,7 @@ data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entri
 object Store {
     private fun prefs(c: Context) = c.getSharedPreferences("mediatel", Context.MODE_PRIVATE)
     fun get(c: Context, k: String, d: String = "") = prefs(c).getString(k, d) ?: d
-    fun put(c: Context, k: String, v: String) { prefs(c).edit().putString(k, v).apply() }
+    fun put(c: Context, k: String, v: String) { prefs(c).edit().putString(k, v).commit() }
     fun getBool(c: Context, k: String, d: Boolean) = prefs(c).getBoolean(k, d)
     fun putBool(c: Context, k: String, v: Boolean) { prefs(c).edit().putBoolean(k, v).apply() }
     fun getInt(c: Context, k: String, d: Int) = prefs(c).getInt(k, d)

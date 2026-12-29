@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.46 — Autor: Ángel
+// mediatel 1.0.47 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -1313,11 +1313,38 @@ private fun ReorderCoverDialog(ctx: android.content.Context, channel: Channel,
     val content = remember(cat.entries.size, selectedId) {
         seriesOrder(cat.entries).filter { !isCoverImage(it) } }
     val selected = content.find { it.id == selectedId }
+    var pendingHead by remember { mutableStateOf<Entry?>(null) }
+    var pendingAuto by remember { mutableStateOf(false) }
     fun apply(head: Entry?) {
         val e = selected ?: return
         run("Reconstruyendo la biblioteca en el wdcat…") {
-            e.manualCoverId = head?.id
-            e.manualCoverTitle = head?.title
+            if (head == null) {
+                e.manualCoverId = null; e.manualCoverTitle = null
+            } else {
+                // Se reescribe todo a partir de la carátula elegida:
+                // este archivo va a esa carátula y los siguientes se
+                // renumeran siguiendo las carátulas posteriores en
+                // orden, cruzando a la siguiente cada vez que en el
+                // canal aparece una imagen nueva.
+                val ordered = seriesOrder(cat.entries)
+                val covers = multimediaGroups(cat.entries)
+                    .filter { it.headIsCover }.map { it.head }
+                var coverIdx = covers.indexOfFirst { it.id == head.id }
+                if (coverIdx < 0) coverIdx = 0
+                val startIdx = ordered.indexOfFirst { it.id == e.id }
+                var first = true
+                for (i in startIdx until ordered.size) {
+                    val item = ordered[i]
+                    if (isCoverImage(item)) {
+                        if (!first) coverIdx++
+                        continue
+                    }
+                    first = false
+                    val target = covers.getOrNull(coverIdx) ?: break
+                    item.manualCoverId = target.id
+                    item.manualCoverTitle = target.title
+                }
+            }
             val result = rebuildMultimediaLibrary(cat.entries)
             Service.pushCatalog(ctx, channel.chatId, cat)
             val covers = result.groups.count { it.headIsCover }
@@ -1371,9 +1398,10 @@ private fun ReorderCoverDialog(ctx: android.content.Context, channel: Channel,
                 Text("Archivo: ${selected.title}", color = OnBg,
                     fontWeight = FontWeight.Bold, maxLines = 2,
                     overflow = TextOverflow.Ellipsis)
-                Text("Toca la carátula a la que va este archivo: diez a " +
-                    "la izquierda y diez a la derecha de la suya. Al " +
-                    "elegirla se reconstruye toda la biblioteca en el wdcat.",
+                Text("Carátulas anteriores y posteriores a este archivo: " +
+                    "diez a la izquierda y diez a la derecha. Toca la " +
+                    "carátula a la que va y confirma: se reescribirá " +
+                    "todo a partir de esa carátula.",
                     color = Muted, modifier = Modifier.padding(vertical = 8.dp))
                 if (candidates.isEmpty())
                     Text("Este canal aún no tiene carátulas (imágenes) " +
@@ -1386,17 +1414,36 @@ private fun ReorderCoverDialog(ctx: android.content.Context, channel: Channel,
                             global < anchor -> "← ${anchor - global}"
                             global > anchor -> "${global - anchor} →"
                             else -> "Su carátula ahora"
-                        }, global == anchor) { apply(group.head) }
+                        }, global == anchor) { pendingHead = group.head }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pill("Automática (orden del canal)") { apply(null) }
+                    Pill("Automática (orden del canal)") { pendingAuto = true }
                     Pill("Elegir otro archivo") { selectedId = null }
                 }
             }
         } },
         confirmButton = { TextButton(onClick = onClose) { Text("Cerrar") } })
+    if (pendingHead != null || pendingAuto) {
+        val head = pendingHead
+        AlertDialog(onDismissRequest = { pendingHead = null; pendingAuto = false },
+            title = { Text("Confirmar reordenación") },
+            text = { Text(
+                if (head == null)
+                    "«${selected?.title}» volverá a la carátula que le toca por orden del canal. ¿Seguro?"
+                else "«${selected?.title}» irá a la carátula " +
+                    "«${cleanEpisodeTitle(head.title).ifEmpty { head.title }}» y se " +
+                    "reescribirá todo a partir de esa carátula, renumerando los " +
+                    "archivos siguientes según las carátulas posteriores. ¿Seguro?",
+                color = Muted) },
+            confirmButton = { TextButton(onClick = {
+                pendingHead = null; pendingAuto = false; apply(head)
+            }) { Text("Sí, reordenar") } },
+            dismissButton = { TextButton(onClick = {
+                pendingHead = null; pendingAuto = false
+            }) { Text("Cancelar") } })
+    }
 }
 
 @Composable

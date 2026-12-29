@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.50 — Autor: Ángel
+// mediatel 1.0.51 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -847,6 +847,20 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             if (galleryGridState.firstVisibleItemIndex + 12 >= displayCount &&
                 displayCount < entries.size)
                 displayCount = minOf(entries.size, displayCount + 20)
+        }
+        LaunchedEffect(displayCount, entries.size, typeFilter) {
+            if (typeFilter == "telegram" && entries.isNotEmpty() &&
+                displayCount >= entries.size && !busy) {
+                busy = true
+                try {
+                    val added = withContext(Dispatchers.IO) {
+                        if (Td.ensure(ctx)) Service.loadOlderTelegram(ctx, channel.chatId, cat)
+                        else 0 }
+                    if (added > 0) { status = "Telegram: $added mensajes más antiguos cargados en tiempo real"
+                        refresh++ }
+                } catch (e: Exception) { }
+                busy = false
+            }
         }
         LaunchedEffect(galleryListState.firstVisibleItemIndex, entries.size) {
             if (galleryListState.firstVisibleItemIndex + 12 >= displayCount &&

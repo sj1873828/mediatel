@@ -493,6 +493,64 @@ object Service {
     // sobrescribiendo el wdcat al final de cada tanda hasta
     // completar el canal. Portadas y archivos, cifrado y sin
     // cifrar, agrupado Multimedia incluido.
+    // Modo Telegram en tiempo real, sin wdcat: carga la siguiente
+    // tanda de mensajes más antiguos del canal y los añade a la
+    // galería en memoria, como el scroll de Telegram hasta el
+    // principio. No publica ni modifica el wdcat.
+    fun loadOlderTelegram(ctx: Context, chatId: Long, cat: Catalog): Int {
+        val known = HashSet<Long>()
+        for (e in cat.entries) {
+            known.add(e.originalMessageId); known.add(e.previewMessageId)
+            for (part in e.parts) known.add(part.messageId) }
+        var from = known.filter { it != 0L }.minOrNull() ?: 0L
+        val limit = maxSync(ctx, chatId)
+        var scanned = 0; var added = 0
+        while (scanned < limit) {
+            val batch = Td.history(chatId, from, minOf(100, limit - scanned))
+            if (batch.isEmpty()) break
+            var fresh = 0
+            for (m in batch) {
+                if (m.id == from) continue
+                scanned++; fresh++; from = m.id
+                if (m.id in known) continue
+                val name = docName(m.content)
+                if (isWdcatName(name, caption(m.content))) continue
+                val file = Td.fileOf(m.content) ?: continue
+                if (isDeadName(name)) continue
+                val cap = caption(m.content).trim()
+                val mime = when (val c = m.content) {
+                    is TdApi.MessageVideo -> c.video?.mimeType
+                    is TdApi.MessageDocument -> c.document?.mimeType
+                    is TdApi.MessageAudio -> c.audio?.mimeType
+                    is TdApi.MessagePhoto -> "image/jpeg"
+                    is TdApi.MessageAnimation -> c.animation?.mimeType
+                    is TdApi.MessageSticker -> "image/webp"
+                    is TdApi.MessageVideoNote -> "video/mp4"
+                    else -> null }
+                val type = when (m.content) {
+                    is TdApi.MessageVideo, is TdApi.MessageVideoNote -> "video"
+                    is TdApi.MessageAnimation ->
+                        if (typeOf(name ?: "", mime) == "image") "image" else "video"
+                    is TdApi.MessageAudio -> "audio"
+                    is TdApi.MessagePhoto, is TdApi.MessageSticker -> "image"
+                    else -> typeOf(name ?: cap, mime) }
+                val size = if (file.size > 0) file.size else file.expectedSize
+                cat.entries.add(Entry(id = "tg-" + m.id,
+                    title = cap.ifEmpty { name ?: "Archivo ${m.id}" },
+                    type = type, size = size, uploadedAt = nowIso(),
+                    encrypted = false, chatId = chatId,
+                    streaming = type in listOf("video", "audio"),
+                    mimeType = mime, originalMessageId = m.id,
+                    parts = mutableListOf(Part(m.id, file.remote?.id,
+                        file.remote?.uniqueId, name, size, size, null))))
+                known.add(m.id); added++
+            }
+            if (fresh == 0 || batch.size < 100) break
+        }
+        val ordered = seriesOrder(cat.entries)
+        cat.entries.clear(); cat.entries.addAll(ordered)
+        return added
+    }
     fun syncAll(ctx: Context, chatId: Long, cat: Catalog, firstImageCover: Boolean,
                 progress: (String) -> Unit): Int {
         // Primero se busca el wdcat entre los últimos mensajes

@@ -240,11 +240,14 @@ object Service {
         // tg-*) es solo visualización, nunca se guarda en el wdcat.
         val tgEntries = cat.entries.filter { it.id.startsWith("tg-") }
         if (tgEntries.isNotEmpty()) cat.entries.removeAll(tgEntries)
-        val bytes = Crypto.wdcatEncode(cat.json(), password)
+        val tmp = File(ctx.cacheDir, "wdcat.bin")
+        tmp.outputStream().buffered().use { raw ->
+            raw.write("WDCAT".toByteArray()); raw.write(byteArrayOf(1, 0, 0))
+            Crypto.Encrypt1OutputStream(raw, password).use { enc ->
+                cat.writeJson(enc) } }
         if (tgEntries.isNotEmpty()) { cat.entries.addAll(tgEntries)
             val ordered = seriesOrder(cat.entries)
             cat.entries.clear(); cat.entries.addAll(ordered) }
-        val tmp = File(ctx.cacheDir, "wdcat.bin"); tmp.writeBytes(bytes)
         val oldIds = mutableListOf<Long>(); var from = 0L; var scanned = 0
         // Solo se buscan wdcat antiguos cerca de la cabeza (máx.
         // 300 mensajes y una tanda tras el primero): escanear 1000
@@ -265,7 +268,7 @@ object Service {
         try { Td.deleteMessages(chatId, oldIds.toLongArray()) } catch (e: Exception) { }
         lastCatalogMessageId = sent.messageId; lastCatalogScanned = 0
         Store.saveCatalog(ctx, chatId, cat)
-        webdavPut(ctx, chatId, bytes)
+        webdavPutFile(ctx, chatId, tmp)
     }
     private fun webdavName(ctx: Context, chatId: Long): String {
         val first = Store.channels(ctx).firstOrNull()?.chatId
@@ -279,9 +282,11 @@ object Service {
         if (user.isNotEmpty()) c.setRequestProperty("Authorization", "Basic " + Base64.encodeToString("$user:$pass".toByteArray(), Base64.NO_WRAP))
         c.connectTimeout = 15000; c.readTimeout = 60000; return c
     }
-    fun webdavPut(ctx: Context, chatId: Long, bytes: ByteArray) {
+    fun webdavPutFile(ctx: Context, chatId: Long, file: File) {
         try { val c = webdavConn(ctx, webdavName(ctx, chatId), "PUT") ?: return
-            c.doOutput = true; c.outputStream.use { it.write(bytes) }; c.responseCode; c.disconnect() } catch (e: Exception) { }
+            c.doOutput = true; c.setFixedLengthStreamingMode(file.length())
+            c.outputStream.use { out -> file.inputStream().use { it.copyTo(out) } }
+            c.responseCode; c.disconnect() } catch (e: Exception) { }
     }
     fun webdavRestore(ctx: Context, chatId: Long): Catalog? {
         val c = webdavConn(ctx, webdavName(ctx, chatId), "GET") ?: return null

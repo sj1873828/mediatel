@@ -123,6 +123,11 @@ object WdFotosBackup {
         }
         // Claves originales de wdFotos importadas antes, tal cual.
         for ((key, value) in rawPrefs(context).all) {
+            // Claves enormes heredadas (histórico/portadas en
+            // prefs) hacían que meta.json pidiera >100 MB y la
+            // exportación cerrara por OOM: no viajan, el histórico
+            // va en su archivo y la configuración abajo.
+            if (value is String && value.length > 200_000) continue
             if (value != null) putPref(key, value)
         }
         // Estado actual de mediatel, en claves de wdFotos.

@@ -7,6 +7,7 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.OutputStream
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -103,6 +104,26 @@ data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entri
     var syncCursor: Long = 0, var syncScanned: Long = 0, var syncComplete: Boolean = false,
     var syncGroupId: String? = null, var syncGroupTitle: String? = null,
     var syncGroupSmall: String? = null, var syncGroupNormal: String? = null) {
+    // JSON en streaming, ficha a ficha: con miles de fichas y
+    // portadas embebidas, el JSONObject entero + toString()
+    // pedía asignaciones de >100 MB y cerraba por OOM.
+    fun writeJson(out: OutputStream) {
+        fun w(t: String) { out.write(t.toByteArray(Charsets.UTF_8)) }
+        w("{\"format\":\"wdcat\",\"version\":1,\"revision\":" + revision +
+            ",\"updatedAt\":" + JSONObject.quote(updatedAt) + ",\"entries\":[")
+        entries.forEachIndexed { i, e -> if (i > 0) w(","); w(e.json().toString()) }
+        w("],\"playlists\":[")
+        playlists.forEachIndexed { i, p -> if (i > 0) w(",")
+            w(JSONObject().put("id", p.id).put("name", p.name)
+                .put("entryIds", JSONArray(p.entryIds)).toString()) }
+        w("],\"syncCursor\":" + syncCursor + ",\"syncScanned\":" + syncScanned +
+            ",\"syncComplete\":" + syncComplete +
+            ",\"syncGroupId\":" + (syncGroupId?.let { JSONObject.quote(it) } ?: "null") +
+            ",\"syncGroupTitle\":" + (syncGroupTitle?.let { JSONObject.quote(it) } ?: "null") +
+            ",\"syncGroupSmall\":" + (syncGroupSmall?.let { JSONObject.quote(it) } ?: "null") +
+            ",\"syncGroupNormal\":" + (syncGroupNormal?.let { JSONObject.quote(it) } ?: "null") + "}")
+        out.flush()
+    }
     fun json(): String {
         val o = JSONObject().put("format", "wdcat").put("version", 1).put("revision", revision).put("updatedAt", updatedAt)
         o.put("entries", JSONArray().apply { entries.forEach { put(it.json()) } })
@@ -209,5 +230,5 @@ object Store {
     fun loadCatalog(c: Context, chatId: Long): Catalog {
         val f = catalogFile(c, chatId); return try { if (f.exists()) Catalog.parse(f.readText()) else Catalog() } catch (e: Exception) { Catalog() }
     }
-    fun saveCatalog(c: Context, chatId: Long, cat: Catalog) { catalogFile(c, chatId).writeText(cat.json()) }
+    fun saveCatalog(c: Context, chatId: Long, cat: Catalog) { catalogFile(c, chatId).outputStream().buffered().use { cat.writeJson(it) } }
 }

@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.53 — Autor: Ángel
+// mediatel 1.0.54 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -2430,8 +2430,13 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
-            val selection = exportSelection.toSet()
-            val password = exportPassword
+            var selection = exportSelection.toSet()
+            if (selection.isEmpty()) selection = Store.get(ctx, "export_selection")
+                .split(",").mapNotNull { it.trim().toLongOrNull() }.toSet()
+            if (selection.isEmpty()) selection =
+                Store.channels(ctx).map { it.chatId }.toSet()
+            val password = exportPassword.ifEmpty {
+                Store.secret(ctx, "encryption_password") }
             if (password.isEmpty()) {
                 status = "La pantalla se recreó mientras elegías el archivo " +
                     "y se perdió la contraseña de la copia: pulsa otra vez " +
@@ -2563,6 +2568,8 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                 } else {
                     saveAll()
                     exportSelection = selected.toLongArray()
+                    Store.put(ctx, "export_selection",
+                        selected.joinToString(","))
                     exportPassword = pass.ifEmpty { encPass }
                     showExport = false
                     // Al guardar se pide permiso de almacenamiento

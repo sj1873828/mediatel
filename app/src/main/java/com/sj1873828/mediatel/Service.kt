@@ -623,18 +623,17 @@ object Service {
         } catch (e: Throwable) {
             progress("No se pudo leer el wdcat (${e.message}); sigo sincronizando la galería.")
         }
-        var total = 0; var batch = 0
-        while (true) {
-            batch++
-            progress("Tanda $batch: leyendo mensajes del canal (máximo ${maxSync(ctx, chatId)} por tanda)…")
-            val n = syncOpen(ctx, chatId, cat, firstImageCover, progress)
-            total += n
-            progress("Tanda $batch terminada: $n nuevos, ${cat.entries.size} fichas en la galería, wdcat actualizado al final del canal.")
-            if (cat.syncComplete || batch >= 200) break
-            progress("Pausa entre tandas… quedan mensajes más antiguos, sigo desde donde quedó.")
-            Thread.sleep(2000)
-        }
-        progress("Sincronización completa: $total archivos nuevos en $batch tanda(s), ${cat.entries.size} fichas en total.")
+        // Una sincronización = novedades de arriba + ampliar
+        // hacia el final hasta el número máximo de Ajustes:
+        // con 1000 quedan 1000 en la galería; si se amplía a
+        // 2000 y se sincroniza, se agregan los 1000 siguientes
+        // al wdcat. No se escanea todo el canal de una vez.
+        progress("Leyendo mensajes del canal (máximo ${maxSync(ctx, chatId)} en la galería)…")
+        val total = syncOpen(ctx, chatId, cat, firstImageCover, progress)
+        progress("Sincronización terminada: $total archivos nuevos, " +
+            "${cat.entries.size} fichas en la galería, wdcat actualizado al final del canal." +
+            if (cat.syncComplete) " Canal completo." else
+            " Amplía el número máximo y vuelve a sincronizar para seguir hacia el principio.")
         return total
     }
     fun syncOpen(ctx: Context, chatId: Long, cat: Catalog, firstImageCoverIn: Boolean, progress: (String) -> Unit): Int {
@@ -677,10 +676,13 @@ object Service {
         }
         // Tanda antigua: exactamente hasta el límite de mensajes
         // desde el cursor guardado, ni uno más ni uno menos.
-        if (cat.syncCursor != 0L) {
+        // Ampliar hacia el final solo hasta el máximo de
+        // Ajustes: lo que falte entre lo ya indexado y el límite.
+        val oldCap = maxOf(0, limit - cat.entries.size)
+        if (cat.syncCursor != 0L && oldCap > 0) {
             var from = cat.syncCursor
-            while (scannedOld < limit) {
-                val want = minOf(100, limit - scannedOld)
+            while (scannedOld < oldCap) {
+                val want = minOf(100, oldCap - scannedOld)
                 val batch = Td.history(chatId, from, minOf(100, want + 1))
                 if (batch.isEmpty()) { reachedEnd = true; break }
                 var freshInBatch = 0

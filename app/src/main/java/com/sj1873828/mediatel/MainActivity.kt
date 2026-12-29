@@ -720,6 +720,14 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                         SyncService.start(ctx, channel.chatId, channel.displayName)
                         status = "Sincronizando en segundo plano: puedes salir de esta " +
                             "pantalla o de la aplicación y seguirá; el progreso va en la notificación." }
+                    item("Sincronizar 1000 más") {
+                        val list = Store.channels(ctx)
+                        val ch = list.find { it.chatId == channel.chatId }
+                        if (ch != null) { ch.maxSync = (ch.maxSync + 1000).coerceAtMost(100000)
+                            Store.saveChannels(ctx, list) }
+                        SyncService.start(ctx, channel.chatId, channel.displayName)
+                        status = "Sincronizando 1000 más hacia atrás en segundo plano " +
+                            "(máximo ahora ${ch?.maxSync ?: 1000}): se agregarán al wdcat detrás de los actuales." }
                     item((if (firstCover) "✓ " else "") + "La primera imagen es la portada") {
                         firstCover = !firstCover; Store.putBool(ctx, "first_cover", firstCover) }
                     item("Saber el número de archivos") { run("Escaneando el canal…") {

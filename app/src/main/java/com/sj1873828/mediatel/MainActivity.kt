@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.44 — Autor: Ángel
+// mediatel 1.0.45 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -657,10 +657,10 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             Text(channel.displayName, fontSize = if (tv) 30.sp else 23.sp, fontWeight = FontWeight.Bold, color = OnBg,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
             if (typeFilter == "multimedia")
-                TopIcon("⟳", "Sincronizar") { run("Sincronizando canal…") {
-                    if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
-                    val n = Service.syncAll(ctx, channel.chatId, cat, true) { st -> scope.launch { status = st } }
-                    Service.lastSyncInfo.ifEmpty { "Sincronizado: $n archivos nuevos en wdcat" } } }
+                TopIcon("⟳", "Sincronizar") {
+                    SyncService.start(ctx, channel.chatId, channel.displayName)
+                    status = "Sincronizando en segundo plano: puedes salir de esta " +
+                        "pantalla o de la aplicación y seguirá; el progreso va en la notificación." }
             TopIcon("★", "Favoritos", favOnly) { favOnly = !favOnly }
             Box {
                 TopIcon("⇅", "Ordenar") { sortOpen = true }
@@ -695,10 +695,10 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                     listOf("Carátula", "Galería", "Lista", "Tarjeta").forEach { v ->
                         item((if (view == v) "✓ " else "") + "Vista: $v") { view = v
                             Store.put(ctx, if (typeFilter == "multimedia") "view_multimedia" else "view", v) } }
-                    item("Sincronizar") { run("Sincronizando canal…") {
-                        if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
-                        val n = Service.syncAll(ctx, channel.chatId, cat, firstCover) { s -> scope.launch { status = s } }
-                        Service.lastSyncInfo.ifEmpty { "Sincronizado: $n archivos nuevos en wdcat" } } }
+                    item("Sincronizar (segundo plano)") {
+                        SyncService.start(ctx, channel.chatId, channel.displayName)
+                        status = "Sincronizando en segundo plano: puedes salir de esta " +
+                            "pantalla o de la aplicación y seguirá; el progreso va en la notificación." }
                     item((if (firstCover) "✓ " else "") + "La primera imagen es la portada") {
                         firstCover = !firstCover; Store.putBool(ctx, "first_cover", firstCover) }
                     item("Saber el número de archivos") { run("Escaneando el canal…") {
@@ -2288,6 +2288,13 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         mutableStateOf(longArrayOf()) }
     var exportPassword by remember { mutableStateOf("") }
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
+    var exportAfterPermission by remember { mutableStateOf(false) }
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) exportAfterPermission = true
+        else status = "Sin permiso de almacenamiento no se puede guardar la copia: " +
+            "dale a Permitir cuando lo pida y repite la exportación."
+    }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
             val selection = exportSelection.toSet()
@@ -2342,13 +2349,27 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                                 ctx, it, password, selection) }
                     if (vChannels != nChannels || vEntries != nEntries)
                         throw Exception("La copia escrita no coincide con la verificada")
-                    "Copia .mediatel exportada y verificada donde elegiste: " +
+                    // Además queda una copia en Descargas del
+                    // almacenamiento interno, por si el selector
+                    // del sistema no la dejó donde se eligió.
+                    try {
+                        val dl = android.os.Environment.getExternalStoragePublicDirectory(
+                            android.os.Environment.DIRECTORY_DOWNLOADS)
+                        dl.mkdirs()
+                        tmp.copyTo(File(dl, "mediatel.mediatel"), overwrite = true)
+                    } catch (x: Exception) { }
+                    "Copia .mediatel exportada y verificada donde elegiste " +
+                        "(y en Descargas/mediatel.mediatel): " +
                         "$nChannels canal(es) marcado(s), $nEntries ficha(s), " +
                         "${tmp.length() / 1024} KB. Se puede importar en " +
                         "mediatel, ytdltel y wdFotos"
                 } finally { try { tmp.delete() } catch (x: Exception) { } }
             }
         } }
+    LaunchedEffect(exportAfterPermission) {
+        if (exportAfterPermission) {
+            exportAfterPermission = false
+            exportLauncher.launch("mediatel.mediatel") } }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) pendingImport = uri }
     val plainBackupLauncher = rememberLauncherForActivityResult(
@@ -2411,7 +2432,16 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                     exportSelection = selected.toLongArray()
                     exportPassword = pass.ifEmpty { encPass }
                     showExport = false
-                    exportLauncher.launch("mediatel.mediatel")
+                    // Al guardar se pide permiso de almacenamiento
+                    // interno (Fire TV/Android 9): con OK/Permitir
+                    // la copia se guarda sin problemas.
+                    if (android.os.Build.VERSION.SDK_INT <= 28 &&
+                        androidx.core.content.ContextCompat.checkSelfPermission(ctx,
+                            android.Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+                            android.content.pm.PackageManager.PERMISSION_GRANTED)
+                        storagePermissionLauncher.launch(
+                            android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    else exportLauncher.launch("mediatel.mediatel")
                 }
             }) { Text("Exportar") } },
             dismissButton = { TextButton(onClick = { showExport = false }) {

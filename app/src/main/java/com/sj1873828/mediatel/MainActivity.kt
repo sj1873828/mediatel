@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.52 — Autor: Ángel
+// mediatel 1.0.53 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -1260,11 +1260,12 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
         dismissButton = { TextButton(onClick = { tags = false }) { Text("Cancelar") } }); return }
     if (truncateConfirm) { val ordered = seriesOrder(cat.entries)
         val idx = ordered.indexOfFirst { it.id == e.id }
-        val count = if (idx >= 0) ordered.size - idx else 0
+        val count = if (idx >= 0) idx + 1 else 0
         AlertDialog(onDismissRequest = { truncateConfirm = false },
         title = { Text("Eliminar historial desde aquí") },
-        text = { Text("Se quitarán del wdcat este archivo y los ${count - 1} posteriores " +
-            "del timeline ($count en total), y el wdcat se republicará al final. " +
+        text = { Text("Se quitarán del wdcat este archivo y los ${count - 1} anteriores " +
+            "del timeline, hasta el principio ($count en total), y el wdcat se republicará. " +
+            "Al sincronizar se reescaneará desde aquí hacia atrás. " +
             "Los archivos de Telegram no se borran, solo salen del historial. ¿Seguro?", color = Muted) },
         confirmButton = { TextButton(onClick = { truncateConfirm = false
             run("Eliminando historial…") { val n = Service.truncateCatalogFrom(ctx, channel.chatId, cat, e.id)
@@ -1327,7 +1328,7 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
             if (groupKey != null) item("Descargar grupo") { run("Descargando grupo…") {
                 "Grupo en " + Service.downloadGroup(ctx, channel.chatId, cat, groupKey) { }.absolutePath }; onClose() }
             item("Etiquetas y texto") { tags = true }
-            item("Eliminar historial desde aquí hasta el final del wdcat") { truncateConfirm = true }
+            item("Eliminar historial desde aquí hasta el principio del wdcat") { truncateConfirm = true }
             item("Eliminar") { run("Eliminando…") { val (ok, fail) = Service.deleteEntries(ctx, channel.chatId, cat, setOf(e.id))
                 if (ok > 0) "Eliminado" else "No se pudo eliminar" }; onClose() }
         } },
@@ -2386,6 +2387,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     var chatFilter by remember { mutableStateOf("") }
     var chatAllLoaded by remember { mutableStateOf(false) }
     var confirmCreateWdcat by remember { mutableStateOf<Channel?>(null) }
+    var confirmDeleteWdcat by remember { mutableStateOf<Channel?>(null) }
     var confirmPlainBackup by remember { mutableStateOf(false) }
     var authTick by remember { mutableStateOf(0) }
 
@@ -2629,6 +2631,20 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                     Service.createWdcatIfMissing(ctx, ch.chatId) } }) { Text("Crear") } },
             dismissButton = { TextButton(onClick = { confirmCreateWdcat = null }) { Text("Cancelar") } })
     }
+    if (confirmDeleteWdcat != null) {
+        val ch = confirmDeleteWdcat!!
+        AlertDialog(onDismissRequest = { confirmDeleteWdcat = null },
+            title = { Text("Borrar wdcat") },
+            text = { Text("Se eliminará el wdcat.bin de «${ch.displayName}» y el catálogo guardado. " +
+                "Los archivos del canal no se borran. Al darle a sincronizar se escaneará " +
+                "desde cero, con la estructura imagen, archivos, imagen, archivos, y se " +
+                "creará un wdcat nuevo. ¿Seguro?", color = Muted) },
+            confirmButton = { TextButton(onClick = { confirmDeleteWdcat = null
+                run("Borrando wdcat…") {
+                    if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                    Service.deleteWdcat(ctx, ch.chatId) } }) { Text("Sí, borrar") } },
+            dismissButton = { TextButton(onClick = { confirmDeleteWdcat = null }) { Text("Cancelar") } })
+    }
     Column(Modifier.fillMaxSize().padding(if (tv) 34.dp else 16.dp).verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = Alignment.CenterVertically) { Pill("‹ Volver") { saveAll(); onBack() }
             Spacer(Modifier.width(12.dp)); Text("Ajustes", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = OnBg) }
@@ -2704,6 +2720,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                 }
                 Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Pill("Crear wdcat vacío") { saveAll(); confirmCreateWdcat = ch }
+                    Pill("Borrar wdcat") { saveAll(); confirmDeleteWdcat = ch }
                     if (i > 0) Pill("Hacer primero") { val l = channels.toMutableList(); l.removeAt(i); l.add(0, ch)
                         channels = l; Store.saveChannels(ctx, l) }
                     Pill("Quitar") { val l = channels.toMutableList(); l.removeAt(i); channels = l; Store.saveChannels(ctx, l) }

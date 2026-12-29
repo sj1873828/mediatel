@@ -52,11 +52,18 @@ internal val VIDEO_EXTS = setOf("mp4", "m4v", "mkv", "webm", "mov", "avi",
 internal val AUDIO_EXTS = setOf("mp3", "flac", "ogg", "opus", "m4a", "aac",
     "wav", "oga", "mka", "wma", "aif", "aiff", "amr", "awb", "m4b")
 internal fun nameExt(name: String?): String {
+    // Espacios en blanco y mayúsculas no rompen la extensión:
+    // «Portada . JPG », «foto.JPG» y «portada jpg» indexan igual.
     var n = (name ?: "").trim().lowercase()
-        .substringBefore('?').substringBefore('#')
-    n = n.replace(Regex("\\.part\\d+$"), "")
+        .substringBefore('?').substringBefore('#').trim()
+    n = n.replace(Regex("\\.part\\d+$"), "").trim()
     val i = n.lastIndexOf('.')
-    return if (i > 0) n.substring(i + 1).filter { it.isLetterOrDigit() } else ""
+    if (i > 0) return n.substring(i + 1).trim()
+        .filter { it.isLetterOrDigit() }
+    val last = n.substringAfterLast(' ').substringAfterLast('_')
+        .filter { it.isLetterOrDigit() }
+    return if (last in IMAGE_EXTS || last in VIDEO_EXTS ||
+        last in AUDIO_EXTS) last else ""
 }
 internal fun entryNames(e: Entry): List<String> =
     (listOf(e.title) + e.parts.mapNotNull { it.remoteName })
@@ -76,9 +83,13 @@ internal fun isCoverImage(e: Entry): Boolean {
     if (mime.startsWith("video/") || mime.startsWith("audio/")) return false
     if (entryNames(e).any { nameExt(it) in VIDEO_EXTS || nameExt(it) in AUDIO_EXTS })
         return false
-    if (e.durationSec > 0 || e.streaming) return false
+    // La extensión/tipo/MIME de imagen manda aunque la ficha
+    // heredada traiga duración o streaming (GIF, foto cifrada):
+    // eso rompía la portada y aglutinaba todo lo siguiente.
     if (t in setOf("image", "photo", "imagen", "picture")) return true
     if (mime.startsWith("image/")) return true
+    if (entryNames(e).any { nameExt(it) in IMAGE_EXTS }) return true
+    if (e.durationSec > 0 || e.streaming) return false
     // Título y trozos: el trozo cifrado es «….bin» y no dice
     // nada; el título «portada.jpg» sí. Antes mandaba el trozo y
     // la imagen heredada no abría grupo.

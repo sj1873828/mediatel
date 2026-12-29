@@ -420,15 +420,39 @@ object Service {
         return entry
     }
 
-    // Eliminar historial desde un archivo hasta el final del
-    // wdcat: quita del índice ese archivo y todos los posteriores
+    // Borrar wdcat: elimina el/los wdcat.bin del canal y el
+    // catálogo local; al sincronizar se escanea desde cero y se
+    // crea un wdcat nuevo con la estructura imagen/archivos.
+    fun deleteWdcat(ctx: Context, chatId: Long): String {
+        var from = 0L; var scanned = 0; val ids = mutableListOf<Long>()
+        val cap = minOf(maxSync(ctx, chatId) * 10, 20000)
+        while (scanned < cap) {
+            val msgs = Td.history(chatId, from, 100)
+            if (msgs.isEmpty()) break
+            for (m in msgs) { scanned++; from = m.id
+                if (isWdcatName(docName(m.content), caption(m.content))) ids.add(m.id) }
+            if (msgs.size < 100) break
+        }
+        if (ids.isNotEmpty()) Td.deleteMessages(chatId, ids.toLongArray())
+        lastCatalogMessageId = 0; lastCatalogScanned = 0
+        lastCatalogFound = false; lastCatalogBroken = false
+        Store.saveCatalog(ctx, chatId, Catalog())
+        return "Wdcat borrado (${ids.size} en el canal). Al sincronizar se escaneará desde cero y se creará uno nuevo"
+    }
+    // Eliminar historial desde un archivo hasta el principio
+    // del wdcat: quita del índice ese archivo y todos los anteriores
     // en el timeline, y republica el wdcat al final. Los archivos
     // de Telegram no se borran, solo salen del historial/índice.
     fun truncateCatalogFrom(ctx: Context, chatId: Long, cat: Catalog, entryId: String): Int {
         val ordered = seriesOrder(cat.entries)
         val idx = ordered.indexOfFirst { it.id == entryId }
         if (idx < 0) return 0
-        val removeIds = ordered.drop(idx).map { it.id }.toSet()
+        // Desde aquí hasta el principio: fuera este y todos los
+        // anteriores; se conservan los posteriores y el cursor
+        // queda aquí para reescanear hacia atrás al sincronizar.
+        val removeIds = ordered.take(idx + 1).map { it.id }.toSet()
+        cat.syncCursor = channelOrderKey(ordered[idx])
+        cat.syncComplete = false
         cat.entries.removeAll { it.id in removeIds }
         cat.playlists.forEach { it.entryIds.removeAll(removeIds) }
         rebuildMultimediaLibrary(cat.entries)

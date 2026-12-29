@@ -334,7 +334,7 @@ internal fun speedLabel(speed: Float): String =
 internal fun normalizeTypeFilter(t: String?): String {
     val v = (t ?: "").trim().lowercase()
     if (v in setOf("all", "todos", "todo")) return "todos"
-    return if (v in setOf("video", "image", "audio", "other", "multimedia"))
+    return if (v in setOf("video", "image", "audio", "other", "multimedia", "telegram"))
         v else "video"
 }
 internal data class GroupSections(val ordered: List<Entry>, val continuar: List<Entry>,

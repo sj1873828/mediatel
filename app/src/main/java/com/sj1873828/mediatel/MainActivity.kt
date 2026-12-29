@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.48 — Autor: Ángel
+// mediatel 1.0.49 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity() {
 private fun toast(ctx: android.content.Context, s: String) { Toast.makeText(ctx, s, Toast.LENGTH_LONG).show() }
 private fun fmtDur(sec: Long): String = if (sec <= 0) "" else "%d:%02d".format(sec / 60, sec % 60)
 private fun fmtSize(b: Long): String = when { b >= 1_000_000_000 -> "%.1f GB".format(b / 1e9); b >= 1_000_000 -> "%.1f MB".format(b / 1e6); b >= 1000 -> "%.0f KB".format(b / 1e3); else -> "$b B" }
-private fun typeLabel(t: String) = when (t) { "video" -> "Vídeos"; "image" -> "Imágenes"; "audio" -> "Audios"; "other" -> "Archivos"; "multimedia" -> "Multimedia"; else -> "Todo" }
+private fun typeLabel(t: String) = when (t) { "video" -> "Vídeos"; "image" -> "Imágenes"; "audio" -> "Audios"; "other" -> "Archivos"; "multimedia" -> "Multimedia"; "telegram" -> "Telegram"; else -> "Todo" }
 private fun typeIcon(t: String) = when (t) { "video" -> "▶"; "image" -> "🖼"; "audio" -> "♪"; else -> "🗎" }
 private fun effectiveType(e: Entry): String {
     // Tipo efectivo: una ficha heredada «other» con título
@@ -735,7 +735,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                             try { if (Service.fetchPreview(ctx, channel.chatId, e)) ok++ else fail++ } catch (x: Exception) { fail++ } }
                         if (ok > 0) Service.pushCatalog(ctx, channel.chatId, cat); "Portadas: $ok nuevas, $fail sin imagen" } }
                     item("Listas") { playlistId = if (playlistId == null) cat.playlists.firstOrNull()?.id ?: "" else null }
-                    listOf("video", "image", "audio", "other", "multimedia", "todos").forEach { t ->
+                    listOf("video", "image", "audio", "other", "multimedia", "telegram", "todos").forEach { t ->
                         item((if (typeFilter == t) "✓ " else "") + "Mostrar: " + typeLabel(t)) {
                             typeFilter = t; openGroup = null
                             // La elección queda guardada como tipo
@@ -1020,6 +1020,12 @@ private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: B
                     g.members.joinToString(" ") { it.title }).take(2000).trim())
         }
     }
+    else if (typeFilter == "telegram") {
+        // Como el timeline de Telegram: cada mensaje en su sitio
+        // por orden del canal, imagen, vídeo con previsualización
+        // y archivo suelto tal cual aparecen, sin agrupar.
+        list = seriesOrder(list)
+    }
     else if (playlistId == null && typeFilter != "todos")
         list = list.filter { effectiveType(it) == typeFilter }
     if (favOnly) list = list.filter { it.favorite }
@@ -1031,11 +1037,11 @@ private fun visibleEntries(cat: Catalog, query: String, sort: String, favOnly: B
         // comparación: con miles de archivos se notaba.
         "nombre", "título" -> list.map { it.title.lowercase() to it }
             .sortedBy { it.first }.map { it.second }
-        "antiguos" -> if (multimediaGallery) list
+        "antiguos" -> if (multimediaGallery || typeFilter == "telegram") list
             else list.sortedBy { it.uploadedAt }
         "duración" -> list.sortedByDescending { it.durationSec }
         "tamaño" -> list.sortedByDescending { it.size }
-        else -> if (multimediaGallery) list.reversed()
+        else -> if (multimediaGallery || typeFilter == "telegram") list.reversed()
             else list.sortedByDescending { it.uploadedAt }
     }
     return list
@@ -2603,7 +2609,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                 Row(Modifier.padding(top = 6.dp)
                         .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("video", "image", "audio", "other", "multimedia", "todos").forEach { t ->
+                    listOf("video", "image", "audio", "other", "multimedia", "telegram", "todos").forEach { t ->
                         Pill(typeLabel(t), ch.typeFilter == t) {
                             ch.typeFilter = t; Store.saveChannels(ctx, channels)
                             channels = Store.channels(ctx); status = "${ch.displayName}: se mostrarán ${typeLabel(t).lowercase()}" }

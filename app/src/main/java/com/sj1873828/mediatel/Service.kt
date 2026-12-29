@@ -435,7 +435,7 @@ object Service {
         }
         if (ids.isNotEmpty()) Td.deleteMessages(chatId, ids.toLongArray())
         lastCatalogMessageId = 0; lastCatalogScanned = 0
-        lastCatalogFound = false; lastCatalogBroken = false
+        lastCatalogFound = 0; lastCatalogBroken = false
         Store.saveCatalog(ctx, chatId, Catalog())
         return "Wdcat borrado (${ids.size} en el canal). Al sincronizar se escaneará desde cero y se creará uno nuevo"
     }

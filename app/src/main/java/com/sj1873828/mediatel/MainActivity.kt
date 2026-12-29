@@ -311,7 +311,7 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>
             }
         }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = if (tv) 36.dp else 16.dp, vertical = if (tv) 24.dp else 12.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = if (tv) 36.dp else 16.dp, vertical = if (tv) 24.dp else 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("mediatel", fontSize = if (tv) 36.sp else 28.sp, fontWeight = FontWeight.Bold, color = OnBg, modifier = Modifier.weight(1f))
             Box {
@@ -619,7 +619,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
         val focusReq = remember(openGroup) { FocusRequester() }
         LaunchedEffect(openGroup, sec.focus?.id) {
             try { focusReq.requestFocus() } catch (x: Exception) { } }
-        Column(Modifier.fillMaxSize().padding(horizontal = if (tv) 32.dp else 14.dp, vertical = if (tv) 20.dp else 10.dp)) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = if (tv) 32.dp else 14.dp, vertical = if (tv) 20.dp else 10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TopIcon("‹", "Volver a las portadas") { openGroup = null }
                 Text(group?.title ?: "Grupo", fontSize = if (tv) 30.sp else 23.sp,
@@ -672,7 +672,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                 effectiveType(e) != "image") ({ menuFor = null; reorderFor = e }) else null) }
         return
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = if (tv) 32.dp else 14.dp, vertical = if (tv) 20.dp else 10.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = if (tv) 32.dp else 14.dp, vertical = if (tv) 20.dp else 10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TopIcon("‹", "Canales") { onBack() }
             Text(channel.displayName, fontSize = if (tv) 30.sp else 23.sp, fontWeight = FontWeight.Bold, color = OnBg,
@@ -2575,20 +2575,26 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                         "primero la contraseña de cifrado general en Ajustes."
                 } else {
                     saveAll()
-                    exportSelection = selected.toLongArray()
-                    Store.put(ctx, "export_selection",
-                        selected.joinToString(","))
-                    exportPassword = pass.ifEmpty { encPass }
+                    val sel = selected.ifEmpty {
+                        channels.map { it.chatId }.toSet() }
+                    val pwd = pass.ifEmpty { encPass }
                     showExport = false
-                    // Al guardar se pide permiso de almacenamiento
-                    // interno (Fire TV/Android 9): con OK/Permitir
-                    // la copia se guarda sin problemas.
-                    if (androidx.core.content.ContextCompat.checkSelfPermission(ctx,
-                            android.Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-                            android.content.pm.PackageManager.PERMISSION_GRANTED)
-                        storagePermissionLauncher.launch(
-                            android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                    else exportLauncher.launch("mediatel.mediatel")
+                    // Directo al almacenamiento interno
+                    // (Descargas/mediatel.mediatel), sin selector
+                    // del sistema: en el teléfono no aparecía y
+                    // la copia no se guardaba.
+                    run("Exportando copia cifrada…") {
+                        val dl = android.os.Environment
+                            .getExternalStoragePublicDirectory(
+                                android.os.Environment.DIRECTORY_DOWNLOADS)
+                        dl.mkdirs()
+                        val dest = File(dl, "mediatel.mediatel")
+                        val (nChannels, nEntries) =
+                            WdFotosBackup.exportToFile(ctx, pwd, sel, dest)
+                        "Copia .mediatel exportada y verificada en el " +
+                            "almacenamiento interno: Descargas/mediatel.mediatel " +
+                            "($nChannels canal(es), $nEntries ficha(s), " +
+                            "${dest.length() / 1024} KB)" }
                 }
             }) { Text("Exportar") } },
             dismissButton = { TextButton(onClick = { showExport = false }) {
@@ -2660,7 +2666,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                     Service.deleteWdcat(ctx, ch.chatId) } }) { Text("Sí, borrar") } },
             dismissButton = { TextButton(onClick = { confirmDeleteWdcat = null }) { Text("Cancelar") } })
     }
-    Column(Modifier.fillMaxSize().padding(if (tv) 34.dp else 16.dp).verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().padding(if (tv) 34.dp else 16.dp).verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = Alignment.CenterVertically) { Pill("‹ Volver") { saveAll(); onBack() }
             Spacer(Modifier.width(12.dp)); Text("Ajustes", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = OnBg) }
         if (status.isNotEmpty()) Text(status, color = Muted, modifier = Modifier.padding(vertical = 8.dp))

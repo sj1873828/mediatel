@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.45 — Autor: Ángel
+// mediatel 1.0.46 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -446,6 +446,10 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     val galleryGridState = rememberLazyGridState()
     val galleryListState = rememberLazyListState()
     var lastOpenedId by remember(channel.chatId) { mutableStateOf<String?>(null) }
+    // Galería por tandas de unas 20 portadas: al bajar y llegar
+    // cerca de la última visible se precargan las siguientes,
+    // para no sobrecargar la RAM con canales enormes.
+    var displayCount by remember(channel.chatId) { mutableStateOf(20) }
     var openGroup by remember(channel.chatId) { mutableStateOf<String?>(null) }
     var viewing by remember(channel.chatId) { mutableStateOf<Entry?>(null) }
     BackHandler {
@@ -796,6 +800,8 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                 catch (x: ConcurrentModificationException) { cat.entries.toList() }
             entries = withContext(Dispatchers.Default) {
                 visibleEntries(cat, query, sort, favOnly, playlistId, typeFilter) }
+            if (playing == null && viewing == null && lastOpenedId == null)
+                displayCount = 20
             multimediaErrors = if (typeFilter == "multimedia")
                 withContext(Dispatchers.Default) { multimediaResult(snapshot).errors }
                 else emptyList()
@@ -805,10 +811,12 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
         LaunchedEffect(playing, viewing, entries) {
             if (playing == null && viewing == null && lastOpenedId != null) {
                 val idx = entries.indexOfFirst { it.id == lastOpenedId }
-                if (idx >= 0) try {
+                if (idx >= 0) {
+                    if (displayCount <= idx) displayCount = idx + 20
+                    try {
                     galleryGridState.scrollToItem(idx)
                     galleryListState.scrollToItem(idx)
-                } catch (x: Exception) { }
+                    } catch (x: Exception) { } }
             }
         }
         if (entries.isEmpty()) {
@@ -817,18 +825,29 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                 if (favOnly) " en favoritos." else ". Cambia el filtro en ⋮ → Mostrar, o sincroniza desde ⋮.",
                 color = OnBg, fontSize = 17.sp)
         }
+        val shownEntries = entries.take(displayCount)
+        LaunchedEffect(galleryGridState.firstVisibleItemIndex, entries.size) {
+            if (galleryGridState.firstVisibleItemIndex + 12 >= displayCount &&
+                displayCount < entries.size)
+                displayCount = minOf(entries.size, displayCount + 20)
+        }
+        LaunchedEffect(galleryListState.firstVisibleItemIndex, entries.size) {
+            if (galleryListState.firstVisibleItemIndex + 12 >= displayCount &&
+                displayCount < entries.size)
+                displayCount = minOf(entries.size, displayCount + 20)
+        }
         Box(Modifier.weight(1f).padding(top = 8.dp)) {
             when (view) {
                 "Lista" -> LazyColumn(state = galleryListState, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(entries, key = { it.id }) { e -> EntryRow(e, selecting, e.id in selected,
+                    items(shownEntries, key = { it.id }) { e -> EntryRow(e, selecting, e.id in selected,
                         onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
                 "Tarjeta" -> LazyColumn(state = galleryListState, verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                    items(entries, key = { it.id }) { e -> EntryCard(e, true, selecting, e.id in selected,
+                    items(shownEntries, key = { it.id }) { e -> EntryCard(e, true, selecting, e.id in selected,
                         onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
                 "Carátula" -> LazyVerticalGrid(state = galleryGridState, columns = GridCells.Fixed(if (tv) 4 else 2),
                     horizontalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp),
                     verticalArrangement = Arrangement.spacedBy(if (tv) 20.dp else 14.dp)) {
-                    items(entries, key = { it.id }) { e -> EntryCoverOnly(e, selecting, e.id in selected,
+                    items(shownEntries, key = { it.id }) { e -> EntryCoverOnly(e, selecting, e.id in selected,
                         onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
                 // Galería tipo Fossify: cuadraditos solo con la
                 // imagen, pegados, aprovechando todo el ancho.
@@ -837,7 +856,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                     columns = GridCells.Adaptive(minSize = if (tv) 190.dp else 112.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(entries, key = { it.id }) { e -> EntrySquare(e, selecting, e.id in selected,
+                    items(shownEntries, key = { it.id }) { e -> EntrySquare(e, selecting, e.id in selected,
                         onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
             }
         }

@@ -38,10 +38,10 @@ class SyncService : Service() {
                 if (!Td.ensure(applicationContext, 60_000))
                     throw Exception("Sin sesión de Telegram")
                 val cat = Store.loadCatalog(applicationContext, chatId)
-                val n = Service.syncAll(applicationContext, chatId, cat, true) { s ->
+                val n = com.sj1873828.mediatel.Service.syncAll(applicationContext, chatId, cat, true) { s ->
                     state = s; notify(s) }
                 Store.saveCatalog(applicationContext, chatId, cat)
-                state = Service.lastSyncInfo.ifEmpty {
+                state = com.sj1873828.mediatel.Service.lastSyncInfo.ifEmpty {
                     "Sincronización de $title terminada: $n archivos nuevos" }
             } catch (e: Throwable) {
                 state = "Sincronización de $title detenida: ${e.message}. " +

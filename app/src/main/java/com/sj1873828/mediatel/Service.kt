@@ -552,7 +552,7 @@ object Service {
         var newOldest = 0L; var oldOldest = 0L
         // Fase de novedades: desde el mensaje más reciente hasta
         // llegar a uno ya conocido (frontera) o agotar el cupo.
-        val newCap = if (cat.syncCursor == 0L) limit else minOf(100, limit)
+        val newCap = limit
         run {
             var from = 0L
             while (scannedNew < newCap) {

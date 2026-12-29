@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.42 — Autor: Ángel
+// mediatel 1.0.43 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -248,11 +248,29 @@ private fun DevicePicker(onPick: (String) -> Unit) {
 
 // Inicio estilo wdmedia: barra superior limpia y rejilla de
 // carteles grandes; cada cartel es un canal guardado en Ajustes.
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>, onUnlock: (Long) -> Unit, onChannel: (Channel) -> Unit, onSettings: () -> Unit) {
     val ctx = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     var lockedChannel by remember { mutableStateOf<Channel?>(null) }
+    var coverChannel by remember { mutableStateOf<Channel?>(null) }
+    var coverRefresh by remember { mutableStateOf(0) }
+    val channelCoverLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()) { uri ->
+        val ch = coverChannel
+        if (uri != null && ch != null) {
+            try {
+                val bmp = ctx.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it) }
+                if (bmp != null) {
+                    Store.put(ctx, "channel_cover_" + ch.chatId,
+                        Service.coverB64(bmp, 720) ?: "")
+                    coverRefresh++ }
+            } catch (e: Exception) { }
+            coverChannel = null
+        }
+    }
     // Al abrir la aplicación: resúmenes locales al instante y,
     // en segundo plano y de uno en uno para no saturar, lectura
     // del wdcat de cada canal por si hay archivos nuevos desde
@@ -302,7 +320,9 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>
                     Column(Modifier.clip(RoundedCornerShape(16.dp)).background(Card)
                         .border(if (focused) 4.dp else 0.dp, Accent, RoundedCornerShape(16.dp))
                         .onFocusChanged { focused = it.isFocused }.focusable()
-                        .clickable { if (protected) lockedChannel = ch else onChannel(ch) }) {
+                        .combinedClickable(
+                            onClick = { if (protected) lockedChannel = ch else onChannel(ch) },
+                            onLongClick = { if (!protected) coverChannel = ch })) {
                         if (protected) {
                             // Canal protegido: tarjeta neutra con
                             // candado, sin mostrar su imagen.
@@ -314,7 +334,15 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>
                                         fontWeight = FontWeight.Bold)
                                 }
                             }
-                        } else Cover(coverEntry, ch.displayName, Modifier.fillMaxWidth().aspectRatio(2f / 3f), preferNormal = true)
+                        } else {
+                            val chosen = remember(ch.chatId, coverRefresh) {
+                                Store.get(ctx, "channel_cover_" + ch.chatId) }
+                            if (chosen.isNotEmpty())
+                                CoverB64(chosen, ch.displayName, "image",
+                                    Modifier.fillMaxWidth().aspectRatio(2f / 3f))
+                            else Cover(coverEntry, ch.displayName,
+                                Modifier.fillMaxWidth().aspectRatio(2f / 3f), preferNormal = true)
+                        }
                         Column(Modifier.padding(12.dp)) {
                             Text(ch.displayName, color = OnBg, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                                 maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -325,6 +353,40 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>
                 }
             }
         }
+    }
+    coverChannel?.let { ch ->
+        val covers = remember(ch.chatId) {
+            Store.loadCatalog(ctx, ch.chatId).entries
+                .filter { it.coverNormal != null || it.coverSmall != null }
+                .distinctBy { it.coverNormal ?: it.coverSmall } }
+        AlertDialog(onDismissRequest = { coverChannel = null },
+            title = { Text("Carátula de ${ch.displayName}") },
+            text = { Column {
+                Text("Elige una de las carátulas del canal o sube una imagen como fondo.",
+                    color = Muted)
+                Spacer(Modifier.height(10.dp))
+                if (covers.isEmpty())
+                    Text("Este canal aún no tiene carátulas.", color = Muted)
+                else LazyVerticalGrid(columns = GridCells.Fixed(3),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.heightIn(max = 420.dp)) {
+                    items(covers, key = { it.id }) { e ->
+                        Box(Modifier.clip(RoundedCornerShape(10.dp)).focusable()
+                            .clickable {
+                                Store.put(ctx, "channel_cover_" + ch.chatId,
+                                    e.coverNormal ?: e.coverSmall ?: "")
+                                coverRefresh++; coverChannel = null }) {
+                            Cover(e, e.title, Modifier.fillMaxWidth().aspectRatio(2f / 3f),
+                                preferNormal = true)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Pill("🖼 Subir una imagen…") {
+                    channelCoverLauncher.launch(arrayOf("image/*")) }
+            } },
+            confirmButton = { TextButton(onClick = { coverChannel = null }) { Text("Cerrar") } })
     }
     lockedChannel?.let { ch ->
         var pass by remember(ch.chatId) { mutableStateOf("") }
@@ -358,7 +420,11 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     var cat by remember(channel.chatId) { mutableStateOf(Catalog()) }
     var query by remember(channel.chatId) { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
-    var view by remember { mutableStateOf(Store.get(ctx, "view", "Galería")) }
+    // En Multimedia las portadas van por defecto en modo Carátula.
+    var view by remember { mutableStateOf(
+        if (normalizeTypeFilter(channel.typeFilter) == "multimedia")
+            Store.get(ctx, "view_multimedia", "Carátula")
+        else Store.get(ctx, "view", "Galería")) }
     var sort by remember { mutableStateOf(Store.get(ctx, "sort", "recientes")) }
     var favOnly by remember(channel.chatId) { mutableStateOf(false) }
     var typeFilter by remember(channel.chatId) { mutableStateOf(normalizeTypeFilter(channel.typeFilter)) }
@@ -590,6 +656,11 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             TopIcon("‹", "Canales") { onBack() }
             Text(channel.displayName, fontSize = if (tv) 30.sp else 23.sp, fontWeight = FontWeight.Bold, color = OnBg,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+            if (typeFilter == "multimedia")
+                TopIcon("⟳", "Sincronizar") { run("Sincronizando canal…") {
+                    if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                    val n = Service.syncAll(ctx, channel.chatId, cat, true) { st -> scope.launch { status = st } }
+                    Service.lastSyncInfo.ifEmpty { "Sincronizado: $n archivos nuevos en wdcat" } } }
             TopIcon("★", "Favoritos", favOnly) { favOnly = !favOnly }
             Box {
                 TopIcon("⇅", "Ordenar") { sortOpen = true }
@@ -622,7 +693,8 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                         status = if (externalPlayer) "Al tocar un vídeo o audio se abrirá el reproductor del sistema"
                                  else "Reproductor interno de mediatel" }
                     listOf("Carátula", "Galería", "Lista", "Tarjeta").forEach { v ->
-                        item((if (view == v) "✓ " else "") + "Vista: $v") { view = v; Store.put(ctx, "view", v) } }
+                        item((if (view == v) "✓ " else "") + "Vista: $v") { view = v
+                            Store.put(ctx, if (typeFilter == "multimedia") "view_multimedia" else "view", v) } }
                     item("Sincronizar") { run("Sincronizando canal…") {
                         if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
                         val n = Service.syncAll(ctx, channel.chatId, cat, firstCover) { s -> scope.launch { status = s } }

@@ -495,6 +495,30 @@ object Service {
     // cifrar, agrupado Multimedia incluido.
     fun syncAll(ctx: Context, chatId: Long, cat: Catalog, firstImageCover: Boolean,
                 progress: (String) -> Unit): Int {
+        // Primero se busca el wdcat entre los últimos mensajes
+        // (500/1000 según Ajustes): si existe, la galería parte
+        // de él y se completa desde ese mensaje hasta el último
+        // y hacia el inicio por tandas; si no existe, se
+        // reconstruye sincronizando y el wdcat queda publicado
+        // como último archivo del canal al final de cada tanda.
+        progress("Buscando wdcat.bin entre los últimos ${maxSync(ctx, chatId)} mensajes…")
+        try {
+            val remote = fetchCatalog(ctx, chatId)
+            if (remote != null) {
+                val merged = mergeCatalogs(cat, remote)
+                cat.entries.clear(); cat.entries.addAll(merged.entries)
+                cat.playlists.clear(); cat.playlists.addAll(merged.playlists)
+                cat.revision = merged.revision
+                if (cat.syncCursor == 0L && remote.syncCursor != 0L) {
+                    cat.syncCursor = remote.syncCursor
+                    cat.syncComplete = remote.syncComplete }
+                progress("wdcat.bin encontrado: ${cat.entries.size} fichas. " +
+                    "Completando la galería desde ahí hasta el último mensaje y hacia el inicio…")
+            } else progress("Sin wdcat.bin en los últimos mensajes: " +
+                "sincronizando y reconstruyendo la galería; el wdcat quedará como último archivo.")
+        } catch (e: Throwable) {
+            progress("No se pudo leer el wdcat (${e.message}); sigo sincronizando la galería.")
+        }
         var total = 0; var batch = 0
         while (true) {
             batch++

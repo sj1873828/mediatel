@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.49 — Autor: Ángel
+// mediatel 1.0.50 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -109,6 +109,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// Archivo guardado en caché para escuchar/ver sin conexión.
+private fun offlineFile(ctx: android.content.Context, e: Entry): File =
+    File(File(ctx.cacheDir, "offline").apply { mkdirs() },
+        e.id + "_" + e.title.replace(Regex("[/\\\\]"), "_"))
 private fun toast(ctx: android.content.Context, s: String) { Toast.makeText(ctx, s, Toast.LENGTH_LONG).show() }
 private fun fmtDur(sec: Long): String = if (sec <= 0) "" else "%d:%02d".format(sec / 60, sec % 60)
 private fun fmtSize(b: Long): String = when { b >= 1_000_000_000 -> "%.1f GB".format(b / 1e9); b >= 1_000_000 -> "%.1f MB".format(b / 1e6); b >= 1000 -> "%.0f KB".format(b / 1e3); else -> "$b B" }
@@ -1262,6 +1266,16 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
                 item("Reproducir en reproductor externo") { onExternal() }
             item("Descargar") { run("Descargando…") { val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
                 "Descargado en " + Service.downloadEntry(ctx, channel.chatId, e, dir) { }.absolutePath }; onClose() }
+            val cached = offlineFile(ctx, e)
+            if (cached.isFile && cached.length() > 0)
+                item("✓ En caché (offline) · Borrar de caché") {
+                    cached.delete(); run("Caché…") { "Borrado de la caché offline" }; onClose() }
+            else item("Guardar en caché (offline)") {
+                run("Guardando en caché para offline…") {
+                    val f = Service.downloadEntry(ctx, channel.chatId, e,
+                        File(ctx.cacheDir, "offline-tmp")) { }
+                    f.copyTo(cached, overwrite = true); f.delete()
+                    "Guardado en caché: se puede reproducir sin conexión" }; onClose() }
             item("Compartir") { run("Preparando…") { val dir = File(ctx.cacheDir, "share")
                 val f = Service.downloadEntry(ctx, channel.chatId, e, dir) { }
                 val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
@@ -1640,7 +1654,10 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
     }
     LaunchedEffect(entry.id, ready, engine) {
         if (engine != "exo" && ready && vlcUrl == null) {
-            val (uri, problem) = withContext(Dispatchers.IO) {
+            val cached = offlineFile(ctx, entry)
+            val (uri, problem) = if (cached.isFile && cached.length() > 0)
+                Uri.fromFile(cached) to null
+            else withContext(Dispatchers.IO) {
                 ExternalPlayer.serveUrl(ctx, channel, entry) }
             if (uri != null) vlcUrl = uri.toString()
             else { error = problem ?: "No se pudo preparar el reproductor interno."

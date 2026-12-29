@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.51 — Autor: Ángel
+// mediatel 1.0.52 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -1191,6 +1191,7 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
     var rename by remember { mutableStateOf(false) }; var newTitle by remember { mutableStateOf(e.title) }
     var tags by remember { mutableStateOf(false) }; var tagText by remember { mutableStateOf(e.tags.joinToString(", ")) }
     var coverDialog by remember { mutableStateOf(false) }
+    var truncateConfirm by remember { mutableStateOf(false) }
     fun applyCoverBytes(bytes: ByteArray) {
         if (bytes.size > 30 * 1024 * 1024) throw Exception("La imagen es demasiado grande (máximo 30 MB)")
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1257,6 +1258,19 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
             e.tags = tagText.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
             run("Guardando etiquetas…") { Service.pushCatalog(ctx, channel.chatId, cat); "Etiquetas guardadas" }; onClose() }) { Text("Guardar") } },
         dismissButton = { TextButton(onClick = { tags = false }) { Text("Cancelar") } }); return }
+    if (truncateConfirm) { val ordered = seriesOrder(cat.entries)
+        val idx = ordered.indexOfFirst { it.id == e.id }
+        val count = if (idx >= 0) ordered.size - idx else 0
+        AlertDialog(onDismissRequest = { truncateConfirm = false },
+        title = { Text("Eliminar historial desde aquí") },
+        text = { Text("Se quitarán del wdcat este archivo y los ${count - 1} posteriores " +
+            "del timeline ($count en total), y el wdcat se republicará al final. " +
+            "Los archivos de Telegram no se borran, solo salen del historial. ¿Seguro?", color = Muted) },
+        confirmButton = { TextButton(onClick = { truncateConfirm = false
+            run("Eliminando historial…") { val n = Service.truncateCatalogFrom(ctx, channel.chatId, cat, e.id)
+                "Historial eliminado desde aquí: $n archivos fuera del wdcat" }
+            onChanged(); onClose() }) { Text("Sí, eliminar") } },
+        dismissButton = { TextButton(onClick = { truncateConfirm = false }) { Text("Cancelar") } }); return }
     AlertDialog(onDismissRequest = onClose, title = { Text(e.title, maxLines = 2) },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
             val firstFocus = remember { FocusRequester() }
@@ -1313,6 +1327,7 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
             if (groupKey != null) item("Descargar grupo") { run("Descargando grupo…") {
                 "Grupo en " + Service.downloadGroup(ctx, channel.chatId, cat, groupKey) { }.absolutePath }; onClose() }
             item("Etiquetas y texto") { tags = true }
+            item("Eliminar historial desde aquí hasta el final del wdcat") { truncateConfirm = true }
             item("Eliminar") { run("Eliminando…") { val (ok, fail) = Service.deleteEntries(ctx, channel.chatId, cat, setOf(e.id))
                 if (ok > 0) "Eliminado" else "No se pudo eliminar" }; onClose() }
         } },

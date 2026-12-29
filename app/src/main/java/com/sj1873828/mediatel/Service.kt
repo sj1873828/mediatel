@@ -236,7 +236,14 @@ object Service {
             } } catch (e: Exception) { }
         cat.revision += 1; cat.updatedAt = nowIso()
         val password = Store.effectivePassword(ctx, chatId)
+        // Modo Telegram en tiempo real: lo cargado por scroll (id
+        // tg-*) es solo visualización, nunca se guarda en el wdcat.
+        val tgEntries = cat.entries.filter { it.id.startsWith("tg-") }
+        if (tgEntries.isNotEmpty()) cat.entries.removeAll(tgEntries)
         val bytes = Crypto.wdcatEncode(cat.json(), password)
+        if (tgEntries.isNotEmpty()) { cat.entries.addAll(tgEntries)
+            val ordered = seriesOrder(cat.entries)
+            cat.entries.clear(); cat.entries.addAll(ordered) }
         val tmp = File(ctx.cacheDir, "wdcat.bin"); tmp.writeBytes(bytes)
         val oldIds = mutableListOf<Long>(); var from = 0L; var scanned = 0
         // Solo se buscan wdcat antiguos cerca de la cabeza (máx.
@@ -413,6 +420,21 @@ object Service {
         return entry
     }
 
+    // Eliminar historial desde un archivo hasta el final del
+    // wdcat: quita del índice ese archivo y todos los posteriores
+    // en el timeline, y republica el wdcat al final. Los archivos
+    // de Telegram no se borran, solo salen del historial/índice.
+    fun truncateCatalogFrom(ctx: Context, chatId: Long, cat: Catalog, entryId: String): Int {
+        val ordered = seriesOrder(cat.entries)
+        val idx = ordered.indexOfFirst { it.id == entryId }
+        if (idx < 0) return 0
+        val removeIds = ordered.drop(idx).map { it.id }.toSet()
+        cat.entries.removeAll { it.id in removeIds }
+        cat.playlists.forEach { it.entryIds.removeAll(removeIds) }
+        rebuildMultimediaLibrary(cat.entries)
+        pushCatalog(ctx, chatId, cat)
+        return removeIds.size
+    }
     fun deleteEntries(ctx: Context, chatId: Long, cat: Catalog, ids: Set<String>): Pair<Int, Int> {
         var ok = 0; var fail = 0
         for (e in cat.entries.filter { it.id in ids }) {

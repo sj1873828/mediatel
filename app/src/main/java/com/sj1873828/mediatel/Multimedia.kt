@@ -120,6 +120,14 @@ internal fun isStoredHead(e: Entry, groupCounts: Map<String, Int>): Boolean {
 // heredadas de Linux (id de servidor) no se entrelacen con las
 // de Android/ytdltel (id << 20).
 internal fun channelOrderKey(e: Entry): Long {
+    // Sin cifrar: el número de publicación de Telegram delante
+    // del nombre (14960_photo.jpeg, 14961_...mp4) diferencia
+    // archivos con el mismo título y manda en el orden de
+    // portadas. Cifrado: se omite, mandan los grupos como antes.
+    if (!e.encrypted) {
+        val pub = episodeNumber(e.title.trim())
+        if (pub >= 1000) return pub.toLong() shl 20
+    }
     val ids = (listOf(e.originalMessageId) + e.parts.map { it.messageId })
         .map { MsgId.td(it) }.filter { it != 0L }
     return ids.minOrNull() ?: Long.MAX_VALUE

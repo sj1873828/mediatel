@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.43 — Autor: Ángel
+// mediatel 1.0.44 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -2252,6 +2252,8 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     var webdavPass by remember { mutableStateOf(Store.secret(ctx, "webdav_password")) }
     var channels by remember { mutableStateOf(Store.channels(ctx)) }
     var chatChoices by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var chatFilter by remember { mutableStateOf("") }
+    var chatAllLoaded by remember { mutableStateOf(false) }
     var confirmCreateWdcat by remember { mutableStateOf<Channel?>(null) }
     var confirmPlainBackup by remember { mutableStateOf(false) }
     var authTick by remember { mutableStateOf(0) }
@@ -2554,7 +2556,16 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             Pill("Ver todos los chats") { saveAll(); run("Cargando chats…") { if (!Td.ensure(ctx)) throw Exception("Inicia sesión primero")
                 val list = Td.listChats(500); scope.launch { chatChoices = list }; "${list.size} chats" } }
         }
-        chatChoices.filter { c -> channels.none { it.chatId == c.chatId } }.forEach { ch ->
+        if (chatChoices.isNotEmpty()) {
+            // Filtrar escribiendo entre canales, grupos y contactos.
+            RoundedField(chatFilter, { chatFilter = it },
+                Modifier.fillMaxWidth().padding(top = 10.dp),
+                label = { Text("🔍 Filtrar canales, grupos y contactos") },
+                placeholder = { Text("Escribe para buscar…") })
+        }
+        chatChoices.filter { c -> channels.none { it.chatId == c.chatId } &&
+            (chatFilter.isBlank() ||
+             c.title.lowercase().contains(chatFilter.lowercase())) }.forEach { ch ->
             Text("＋ ${ch.title}", color = Accent, fontSize = 17.sp,
                 modifier = Modifier.fillMaxWidth().clickable {
                     channels = (channels + Channel(ch.chatId, ch.title)).toMutableList()
@@ -2565,6 +2576,17 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                             if (Service.lastCatalogCreated) "Era nuevo: wdcat.bin creado vacío; al sincronizar o subir se irá llenando."
                             else "Ponle nombre y tipo arriba." }
                 }.padding(vertical = 8.dp))
+        }
+        if (chatChoices.isNotEmpty() && !chatAllLoaded) {
+            Text("＋ Más canales, contactos y grupos…", color = Accent,
+                fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.fillMaxWidth().clickable {
+                    run("Cargando todos los canales, contactos y grupos…") {
+                        if (!Td.ensure(ctx)) throw Exception("Inicia sesión primero")
+                        val list = Td.listChats(2000)
+                        scope.launch { chatChoices = list; chatAllLoaded = true }
+                        "${list.size} canales, contactos y grupos: filtra arriba escribiendo" }
+                }.padding(vertical = 10.dp))
         }
 
         Spacer(Modifier.height(18.dp))

@@ -40,7 +40,7 @@ object MsgId {
 data class Channel(val chatId: Long, val title: String, var customName: String = "", var typeFilter: String = "video", var maxSync: Int = 1000) {
     val displayName get() = customName.trim().ifEmpty { title }
 }
-data class Part(val messageId: Long, val fileId: String?, val uniqueId: String?, val remoteName: String?, val size: Long, val remoteSize: Long, val format: String?) {
+data class Part(val messageId: Long, val fileId: String?, val uniqueId: String?, var remoteName: String?, val size: Long, val remoteSize: Long, val format: String?) {
     fun json() = JSONObject().put("messageId", messageId).put("fileId", fileId ?: JSONObject.NULL)
         .put("fileUniqueId", uniqueId ?: JSONObject.NULL).put("remoteName", remoteName ?: JSONObject.NULL)
         .put("size", size).put("remoteSize", remoteSize).put("format", format ?: JSONObject.NULL)

@@ -2,7 +2,18 @@ package com.sj1873828.mediatel
 
 // Autor: Ángel
 // Agrupado Multimedia (misma regla en Android y Linux, probada
-// con tests): orden ascendente del canal por message_id (mensaje
+// con tests), como wdmedia (index.html de Ángel) en su modo
+// «media» sin cifrar: NO se ordena por el número inicial del
+// nombre; manda el orden en que se escanea la fuente (en
+// Telegram, message_id ascendente), cada imagen abre su grupo
+// y los archivos siguientes van dentro hasta la próxima
+// imagen, y la galería enseña solo las imágenes (invertidas
+// para recientes). En wdmedia el escaneo solo indexa imágenes
+// o nombres con prefijo numérico y el agrupado sigue el orden
+// del índice tal cual; aquí el índice es el canal. Lo cifrado
+// conserva la numeración de publicación como posición, porque
+// al reescribir el cifrado los trozos se resuben al final.
+// Orden ascendente del canal por message_id (mensaje
 // original o primer trozo, normalizando ids heredados de Linux
 // a id TDLib), cada imagen abre grupo y es su portada, y todos
 // los archivos no-imagen siguientes quedan dentro hasta la
@@ -132,11 +143,40 @@ internal fun publicationNumber(e: Entry): Int =
     entryNames(e).map { episodeNumber(it.trim()) }
         .filter { it >= 1000 }.minOrNull() ?: 0
 internal fun channelOrderKey(e: Entry): Long {
-    val pub = publicationNumber(e)
-    if (pub >= 1000) return pub.toLong() shl 20
     val ids = (listOf(e.originalMessageId) + e.parts.map { it.messageId })
         .map { MsgId.td(it) }.filter { it != 0L }
+    val pub = publicationNumber(e)
+    // Sin cifrar, como wdmedia en «media»: manda el orden de
+    // escaneo del canal (message_id), nunca el número inicial
+    // del nombre, que puede reiniciar o no seguir al canal y
+    // entrelazaba portadas con archivos de otra. El número solo
+    // es posición si no hay mensaje, y en lo cifrado, cuyos
+    // trozos resubidos ya no están en su sitio original.
+    if (!e.encrypted && ids.isNotEmpty()) return ids.min()
+    if (pub >= 1000) return pub.toLong() shl 20
     return ids.minOrNull() ?: Long.MAX_VALUE
+}
+// Nombre de archivo real de una ficha sin cifrar, como el que
+// wdmedia lee del índice: el del trozo/mensaje, no la
+// descripción (caption), que puede no llevar extensión ni
+// número y rompía tipo y agrupado.
+internal fun plainFileName(e: Entry): String? =
+    e.parts.mapNotNull { it.remoteName }.firstOrNull {
+        it.isNotBlank() && !it.lowercase().endsWith(".bin") &&
+            !Regex(".*\\.part\\d+$").matches(it.lowercase())
+    } ?: e.title.takeIf { it.isNotBlank() }
+// En el agrupado wdmedia solo cuentan imagen (portada) y
+// vídeo/audio (contenido); el resto del índice (txt, json,
+// subtítulos, nfo…) no abre grupo ni entra en ninguno. Aquí se
+// conserva además cualquier archivo legible dentro de la
+// portada (ebook, pdf…), como pidió Ángel antes.
+internal val WDMEDIA_IGNORE_EXTS = setOf("txt", "json", "bin", "srt",
+    "ass", "ssa", "vtt", "nfo", "xml", "html", "htm", "md", "log",
+    "ini", "cfg", "tmp", "part")
+internal fun isWdmediaIgnored(e: Entry): Boolean {
+    if (e.encrypted || isCoverImage(e)) return false
+    val exts = entryNames(e).map { nameExt(it) }.filter { it.isNotEmpty() }
+    return exts.isNotEmpty() && exts.all { it in WDMEDIA_IGNORE_EXTS }
 }
 private fun entryScore(e: Entry): Int =
     (if (e.coverSmall != null) 2 else 0) +
@@ -170,18 +210,26 @@ internal fun absorbEntry(dst: Entry, src: Entry): Entry {
 // imagen/vídeo. Manda la ficha más completa y se le conservan
 // portadas, favorito y posición de la otra.
 internal fun dedupeEntries(entries: List<Entry>): List<Entry> {
+    // Una ficha por mensaje: se deduplica por mensajes que se
+    // solapan (original o trozos, normalizados) o por id de
+    // ficha, nunca por el número inicial del nombre: dos
+    // archivos distintos con el mismo prefijo numérico son dos
+    // fichas, y colapsarlos borraba portadas o vídeos.
     val out = mutableListOf<Entry>()
-    val byKey = HashMap<Long, Int>(); val byId = HashMap<String, Int>()
+    val byMsg = HashMap<Long, Int>(); val byId = HashMap<String, Int>()
+    fun msgIds(e: Entry) = (listOf(e.originalMessageId) +
+        e.parts.map { it.messageId }).map { MsgId.td(it) }
+        .filter { it != 0L }.distinct()
     for (e in entries) {
-        val key = channelOrderKey(e)
-        var index = if (key != Long.MAX_VALUE) byKey[key] else null
+        var index = msgIds(e).firstNotNullOfOrNull { byMsg[it] }
         if (index == null && e.id.isNotEmpty()) index = byId[e.id]
         if (index == null) {
             index = out.size; out.add(e)
         } else if (entryScore(e) > entryScore(out[index])) {
             absorbEntry(e, out[index]); out[index] = e
         } else absorbEntry(out[index], e)
-        if (key != Long.MAX_VALUE) byKey[key] = index
+        for (id in msgIds(out[index])) byMsg[id] = index
+        if (out[index].id.isNotEmpty()) byId[out[index].id] = index
         if (e.id.isNotEmpty()) byId[e.id] = index
     }
     return out
@@ -270,6 +318,9 @@ internal fun multimediaResult(entries: List<Entry>): MultimediaResult {
     }
     for (e in list) {
         when {
+            // Como wdmedia: lo que no es imagen ni contenido no
+            // entra en ningún grupo ni desplaza la secuencia.
+            isWdmediaIgnored(e) -> { }
             // Cada imagen abre SU grupo, siempre, aunque comparta
             // el groupId guardado con la anterior (colapso antiguo).
             isCoverImage(e) || isStoredHead(e, groupCounts) -> {
@@ -296,17 +347,20 @@ internal fun multimediaResult(entries: List<Entry>): MultimediaResult {
                 currentIsCover = false
                 groups[current!!]!!.add(e) }
             current != null -> groups[current!!]!!.add(e)
-            // Antes de la primera imagen: suelto, sin perderlo y
-            // sin colapsar lo que venga después.
+            // Antes de la primera imagen, sin cifrar como
+            // wdmedia: no se muestra suelto en la galería (queda
+            // en el catálogo); al llegar su portada en una tanda
+            // anterior y reagrupar, entra en su grupo. Lo cifrado
+            // suelto se conserva visible, sin colapsar el resto.
+            !e.encrypted -> { }
             else -> groups[groupFor("solo-" + e.id, e, false)]!!.add(e)
         }
     }
-    // Orden de la galería: por la carátula en el canal, aunque un
-    // archivo movido a mano haya creado su grupo antes de llegar
-    // a ella en la secuencia.
-    val orderedGroups = groups.entries.sortedWith(compareBy(
-        { channelOrderKey(heads[it.key] ?: it.value.first()) },
-        { it.value.firstOrNull()?.uploadedAt ?: "" }))
+    // Orden de la galería: el de aparición al escanear, como
+    // wdmedia (sus imágenes salen en orden del índice y la
+    // galería las invierte para recientes). Reordenar aquí por
+    // número o fecha volvía a entrelazar las portadas.
+    val orderedGroups = groups.entries.toList()
     val groupsList = orderedGroups.map { (key, members) ->
         val head = heads[key] ?: members.first()
         val isCover = headCover[key] ?: false
@@ -318,8 +372,12 @@ internal fun multimediaResult(entries: List<Entry>): MultimediaResult {
         MultimediaGroup(key, head,
             cleanEpisodeTitle(rawTitle).ifEmpty { rawTitle },
             members,
-            sortEpisodes(members.filter {
-                !(it === head && isCover) && !isCoverImage(it) }),
+            // Contenido en orden de escaneo, como wdmedia; el
+            // número de episodio solo ordena lo cifrado, donde
+            // los trozos resubidos pierden su sitio.
+            members.filter {
+                !(it === head && isCover) && !isCoverImage(it) }
+                .let { if (it.all { m -> m.encrypted }) sortEpisodes(it) else it },
             isCover)
     }
     return MultimediaResult(groupsList, errors)
@@ -350,6 +408,10 @@ internal fun coverCandidates(entries: List<Entry>, entry: Entry,
 // igual en todos los dispositivos.
 internal fun rebuildMultimediaLibrary(entries: List<Entry>): MultimediaResult {
     val result = multimediaResult(entries)
+    // Lo que no entra en ningún grupo (antes de la primera
+    // portada, txt y demás) no conserva un grupo viejo erróneo
+    // en el wdcat reescrito.
+    for (e in entries) { e.groupId = null; e.groupTitle = null }
     for (g in result.groups) for (e in g.members) {
         e.groupId = g.key; e.groupTitle = g.title
         if (g.headIsCover && e !== g.head) {

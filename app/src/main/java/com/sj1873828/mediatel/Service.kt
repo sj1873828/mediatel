@@ -714,27 +714,29 @@ object Service {
 
     // «Sincronizar todo y reescribir wdcat», sin cifrar: para
     // canales cuyo contenido no está cifrado (o mezclado) y la
-    // estructura ya se muestra pero mal ordenada. Fuerza el
-    // escaneo del canal por tandas siguiendo la numeración de
-    // cada mensaje (número de publicación delante del nombre y,
-    // si no lo hay, el message_id), reagrupa Multimedia como
-    // portada + archivos siguientes hasta la próxima portada y
-    // reescribe el índice wdcat con todas las portadas y vídeos
-    // en ese orden. No cifra nada, no resube archivos y no borra
-    // mensajes: solo se reescribe el wdcat al final de cada
-    // tanda y otra vez al terminar con la biblioteca reconstruida.
+    // estructura ya se muestra pero mal ordenada. Como wdmedia
+    // en «media»: fuerza el escaneo del canal por tandas en
+    // orden de mensaje (sin ordenar por el número inicial del
+    // nombre), reagrupa Multimedia como portada + archivos
+    // siguientes hasta la próxima portada y reescribe el índice
+    // wdcat con todas las portadas y vídeos en ese orden. No
+    // cifra nada, no resube archivos y no borra mensajes: solo
+    // se reescribe el wdcat al final de cada tanda y otra vez
+    // al terminar con la biblioteca reconstruida.
     fun resyncRewriteWdcat(ctx: Context, chatId: Long, cat: Catalog,
                            progress: (String) -> Unit): String {
         progress("Sincronizando todo y reescribiendo wdcat sin cifrar: " +
-            "escaneando el canal por numeración de mensajes…")
-        // La numeración de publicación queda en el título de cada
-        // ficha para que el wdcat reescrito la conserve en todos
-        // los dispositivos, aunque el nombre del trozo la llevara
-        // y el título fuera la descripción.
-        for (e in cat.entries) {
-            val pub = publicationNumber(e)
-            if (pub >= 1000 && episodeNumber(e.title.trim()) < 1000)
-                e.title = "${pub}_" + e.title
+            "escaneando el canal en orden de mensaje, como wdmedia…")
+        // Sin cifrar manda el nombre de archivo real, como en el
+        // índice de wdmedia, no la descripción: si el título era
+        // el caption sin extensión, se restaura el nombre y la
+        // descripción queda en el texto del usuario.
+        for (e in cat.entries) if (!e.encrypted) {
+            val fn = plainFileName(e)
+            if (fn != null && fn != e.title) {
+                if (e.userText.isBlank()) e.userText = e.title
+                e.title = fn
+            }
         }
         cat.syncCursor = 0; cat.syncComplete = false; cat.syncScanned = 0
         val batch = maxSync(ctx, chatId)
@@ -748,12 +750,13 @@ object Service {
                 else ", quedan mensajes más antiguos: sigo escaneando…")
             if (!cat.syncComplete) try { Thread.sleep(2000) } catch (x: Exception) { }
         }
-        // Reagrupado final por secuencia: se quitan los grupos
-        // guardados (pueden venir del orden erróneo) y manda la
-        // numeración de cada mensaje, portada y archivos detrás.
-        // La carátula elegida a mano se conserva.
+        // Reagrupado final por secuencia de escaneo, como
+        // wdmedia: se quitan los grupos guardados (pueden venir
+        // del orden erróneo), se deduplica por mensaje y manda
+        // el orden del canal, portada y archivos detrás. La
+        // carátula elegida a mano se conserva.
         for (e in cat.entries) { e.groupId = null; e.groupTitle = null }
-        val ordered = seriesOrder(cat.entries)
+        val ordered = seriesOrder(dedupeEntries(cat.entries))
         cat.entries.clear(); cat.entries.addAll(ordered)
         val result = rebuildMultimediaLibrary(cat.entries)
         val covers = result.groups.count { it.headIsCover }
@@ -979,8 +982,24 @@ object Service {
         var groupId: String? = cat.syncGroupId; var groupTitle: String? = cat.syncGroupTitle
         var groupSmall: String? = cat.syncGroupSmall; var groupNormal: String? = cat.syncGroupNormal
         for (m in msgs) {
+            val name = docName(m.content)
+            val cap = caption(m.content).trim()
             if (m.id in known) {
                 val ke = knownByMsg[m.id]
+                // Ficha ya indexada sin cifrar: se corrige con el
+                // mensaje real (nombre de archivo como título,
+                // como el índice de wdmedia), porque una ficha
+                // vieja con la descripción como título rompía el
+                // tipo y el agrupado aunque se resincronizara.
+                if (firstImageCover && ke != null && !ke.encrypted &&
+                    name != null && name != ke.title) {
+                    if (ke.userText.isBlank() && cap.isNotEmpty() &&
+                        cap != name) ke.userText = cap
+                    else if (ke.userText.isBlank()) ke.userText = ke.title
+                    ke.title = name
+                    ke.parts.firstOrNull { it.messageId == m.id }
+                        ?.let { it.remoteName = name }
+                }
                 if (firstImageCover && ke != null && isCoverImage(ke)) {
                     groupId = ke.groupId ?: ("g-" + ke.id)
                     groupTitle = ke.groupTitle ?: cleanEpisodeTitle(ke.title)
@@ -991,9 +1010,8 @@ object Service {
                 }
                 continue
             }
-            val name = docName(m.content); if (isWdcatName(name, caption(m.content))) continue
+            if (isWdcatName(name, cap)) continue
             val file = Td.fileOf(m.content) ?: continue
-            val cap = caption(m.content).trim()
             val contentMime = when (val c = m.content) {
                 is TdApi.MessageVideo -> c.video?.mimeType
                 is TdApi.MessageDocument -> c.document?.mimeType
@@ -1017,7 +1035,17 @@ object Service {
             // Trozos cifrados huérfanos no se indexan: son archivos
             // muertos (se buscan desde ⋮), no fichas sin sentido.
             if (isDeadName(name)) continue
-            val title = cap.ifEmpty { name ?: "Archivo ${m.id}" }
+            // Escaneo Multimedia sin cifrar como wdmedia: solo
+            // se indexa imagen, vídeo/audio o nombre con prefijo
+            // numérico; txt, subtítulos y demás no entran en el
+            // índice ni desplazan la secuencia portada/archivos.
+            if (firstImageCover && !isImage &&
+                typeOf(name ?: "", contentMime) == "other" &&
+                !Regex("^\\d+_").containsMatchIn(name ?: "")) continue
+            // Título = nombre de archivo, como wdmedia; la
+            // descripción queda en el texto del usuario.
+            val title = if (firstImageCover && name != null) name
+                else cap.ifEmpty { name ?: "Archivo ${m.id}" }
             // Tipo y MIME por el contenido real del mensaje, no
             // solo por la extensión: un vídeo sin nombre de archivo
             // o con descripción sin extensión no debe quedar como
@@ -1063,39 +1091,25 @@ object Service {
                 size = size, uploadedAt = nowIso(), encrypted = false, chatId = chatId, streaming = type in listOf("video", "audio"),
                 mimeType = mime, originalMessageId = m.id, parts = mutableListOf(Part(m.id, file.remote?.id, file.remote?.uniqueId, name, size, size, null)),
                 coverSmall = small, coverNormal = normal,
+                userText = if (cap.isNotEmpty() && cap != title) cap else "",
                 groupId = if (firstImageCover) groupId else null,
                 groupTitle = if (firstImageCover) groupTitle else null))
             known.add(m.id); added++
             if (added % 25 == 0) { Store.saveCatalog(ctx, chatId, cat)
                 progress("Sincronizando: $added añadidos (${msgs.size} mensajes en esta tanda)") }
         }
-        // Orden cronológico del catálogo y reagrupado Multimedia
-        // por secuencia (imagen abre grupo, resto dentro), igual
-        // para cifrados sin grupo y sin cifrar; los cifrados que ya
-        // traen grupo de la subida se respetan.
-        val ordered = seriesOrder(cat.entries)
+        // Orden de escaneo del catálogo y reagrupado Multimedia
+        // por secuencia, como wdmedia: imagen abre grupo y los
+        // archivos siguientes van dentro hasta la próxima
+        // imagen, sin ordenar por el número inicial del nombre.
+        val ordered = seriesOrder(dedupeEntries(cat.entries))
         cat.entries.clear(); cat.entries.addAll(ordered)
         if (firstImageCover) {
-            var curId: String? = null; var curTitle: String? = null
-            var curSmall: String? = null; var curNormal: String? = null
-            for (e in cat.entries) {
-                val isImg = isCoverImage(e)
-                if (isImg && (!e.encrypted || e.groupId == null)) {
-                    curId = "g-" + e.id; curTitle = e.title.substringBeforeLast('.')
-                    curSmall = e.coverSmall; curNormal = e.coverNormal
-                    e.groupId = curId; e.groupTitle = curTitle
-                } else if (!e.encrypted || e.groupId == null) {
-                    if (curId != null) {
-                        e.groupId = curId; e.groupTitle = curTitle
-                        if (curSmall != null) e.coverSmall = curSmall
-                        if (curNormal != null) e.coverNormal = curNormal
-                    }
-                } else if (e.groupId != null) {
-                    curId = e.groupId; curTitle = e.groupTitle
-                    curSmall = e.coverSmall; curNormal = e.coverNormal
-                }
-            }
-            groupId = curId; groupTitle = curTitle; groupSmall = curSmall; groupNormal = curNormal
+            rebuildMultimediaLibrary(cat.entries)
+            val last = multimediaGroups(cat.entries).lastOrNull()
+            groupId = last?.key; groupTitle = last?.title
+            groupSmall = last?.head?.coverSmall
+            groupNormal = last?.head?.coverNormal
         }
         val scanned = scannedNew + scannedOld
         cat.syncScanned += scanned

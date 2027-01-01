@@ -1210,7 +1210,7 @@ object Service {
                 "republicado al final del canal. No hizo falta reconstruirlo."
         }
         val password = Store.effectivePassword(ctx, chatId)
-        val limit = limitOverride ?: maxSync(ctx, chatId)
+        val limit = maxSync(ctx, chatId)
         val known = HashSet<Long>()
         for (e in cat.entries) {
             known.add(e.originalMessageId); known.add(e.previewMessageId)

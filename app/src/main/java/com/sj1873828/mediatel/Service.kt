@@ -741,7 +741,7 @@ object Service {
         var addedTotal = 0; var rounds = 0
         while (!cat.syncComplete && rounds < 200) {
             val limit = maxOf(batch, cat.entries.size + batch)
-            addedTotal += syncAll(ctx, chatId, cat, true, progress, limit)
+            addedTotal += syncAll(ctx, chatId, cat, true, limit, progress)
             rounds++
             progress("Tanda $rounds: ${cat.entries.size} fichas en el wdcat" +
                 if (cat.syncComplete) ", canal completo."
@@ -871,8 +871,10 @@ object Service {
         cat.entries.clear(); cat.entries.addAll(ordered)
         return added
     }
+    // limitOverride va antes de progress: si fuera después, la
+    // lambda final de los llamadores de siempre se enlazaría a él.
     fun syncAll(ctx: Context, chatId: Long, cat: Catalog, firstImageCover: Boolean,
-                progress: (String) -> Unit, limitOverride: Int? = null): Int {
+                limitOverride: Int? = null, progress: (String) -> Unit): Int {
         // Primero se busca el wdcat entre los últimos mensajes
         // (500/1000 según Ajustes): si existe, la galería parte
         // de él y se completa desde ese mensaje hasta el último
@@ -903,15 +905,15 @@ object Service {
         // 2000 y se sincroniza, se agregan los 1000 siguientes
         // al wdcat. No se escanea todo el canal de una vez.
         progress("Leyendo mensajes del canal (máximo ${maxSync(ctx, chatId)} en la galería)…")
-        val total = syncOpen(ctx, chatId, cat, firstImageCover, progress, limitOverride)
+        val total = syncOpen(ctx, chatId, cat, firstImageCover, limitOverride, progress)
         progress("Sincronización terminada: $total archivos nuevos, " +
             "${cat.entries.size} fichas en la galería, wdcat actualizado al final del canal." +
             if (cat.syncComplete) " Canal completo." else
             " Amplía el número máximo y vuelve a sincronizar para seguir hacia el principio.")
         return total
     }
-    fun syncOpen(ctx: Context, chatId: Long, cat: Catalog, firstImageCoverIn: Boolean, progress: (String) -> Unit,
-                 limitOverride: Int? = null): Int {
+    fun syncOpen(ctx: Context, chatId: Long, cat: Catalog, firstImageCoverIn: Boolean,
+                 limitOverride: Int? = null, progress: (String) -> Unit): Int {
         val firstImageCover = firstImageCoverIn ||
             normalizeTypeFilter(Store.channels(ctx)
                 .find { it.chatId == chatId }?.typeFilter) == "multimedia"
@@ -1365,7 +1367,7 @@ object Service {
         // además publica el wdcat nuevo al final. El antiguo
         // roto solo se retira tras esa publicación.
         cat.syncCursor = 0; cat.syncScanned = 0; cat.syncComplete = false
-        val plainAdded = syncAll(ctx, chatId, cat, firstCover, progress)
+        val plainAdded = syncAll(ctx, chatId, cat, firstCover, null, progress)
         // Segunda pasada: portadas que falten, descargando la
         // imagen de cada archivo (preview/miniatura; captura si
         // es razonable), ya con el wdcat reconstruido publicado.

@@ -234,7 +234,16 @@ private fun Root() {
         onDismissRequest = { crashText = null },
         title = { Text("La app se cerró la última vez") },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text(crashText!!.take(4000), fontSize = 13.sp, color = Muted) } },
+            Text(crashText!!.take(4000), fontSize = 13.sp, color = Muted)
+            Spacer(Modifier.height(14.dp))
+            // Copiar el error completo para pegárselo a Clara.
+            Pill("📋 Copiar en el portapapeles") {
+                val cm = ctx.getSystemService(
+                    android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText(
+                    "Error de mediatel", crashText!!))
+                toast(ctx, "Error copiado: pégaselo a Clara")
+            } } },
         confirmButton = { TextButton(onClick = {
             CrashLog.clear(ctx); crashText = null }) { Text("Borrar y seguir") } },
         dismissButton = { TextButton(onClick = { crashText = null }) {

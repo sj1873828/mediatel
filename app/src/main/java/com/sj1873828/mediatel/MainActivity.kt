@@ -599,15 +599,45 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
         if (refresh > 0) cat = withContext(Dispatchers.IO) {
             Store.loadCatalog(ctx, channel.chatId) }
     }
+    // Subida en segundo plano (1.0.64): servicio en primer plano
+    // con notificación de progreso por trozos. Se puede salir de
+    // esta pantalla o de la aplicación y la subida sigue; antes
+    // Android la paraba al dejar de verse la pantalla.
     val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        run("Subiendo…") {
-            if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
-            var n = 0
-            for (uri in uris) { val p = Service.picked(ctx, uri)
-                val local = Service.copyToCache(ctx, p)
-                Service.upload(ctx, channel.chatId, cat, local, p.name, p.mime) { s -> scope.launch { status = s } }; n++ }
-            "$n archivo(s) subidos a ${channel.displayName}"
+        UploadService.start(ctx, channel.chatId, channel.displayName, uris)
+        status = "Subiendo ${uris.size} archivo(s) en segundo plano a " +
+            "${channel.displayName}: el progreso va en la barra de " +
+            "notificaciones y puedes salir de esta pantalla o de la aplicación."
+    }
+    // Permiso de notificaciones (Android 13+): se pide al pulsar
+    // Subir, para que la barra de progreso se vea arriba. Si se
+    // deniega, la subida sigue en segundo plano igual, solo que
+    // sin notificación visible.
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()) {
+        uploadLauncher.launch(arrayOf("*/*")) }
+    fun startUpload() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED)
+            notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        else uploadLauncher.launch(arrayOf("*/*"))
+    }
+    // Al terminar una subida en segundo plano estando en la
+    // galería, se recarga el catálogo y se enseña el resultado.
+    LaunchedEffect(channel.chatId) {
+        var seen = UploadService.finishedTick
+        while (true) {
+            delay(2000)
+            if (UploadService.finishedTick != seen) {
+                seen = UploadService.finishedTick
+                cat = withContext(Dispatchers.IO) {
+                    Store.loadCatalog(ctx, channel.chatId) }
+                if (UploadService.state.isNotEmpty())
+                    status = UploadService.state
+                coverTick++
+            }
         }
     }
     if (playing != null) {
@@ -738,7 +768,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                     item("Reconstruir wdcat parcialmente") { partialRebuild = true }
                     if (typeFilter == "multimedia")
                         item("Reordenar carátulas") { showReorder = true }
-                    item("Subir") { uploadLauncher.launch(arrayOf("*/*")) }
+                    item("Subir (segundo plano)") { startUpload() }
                     item("Seleccionar") { selecting = true }
                     item((if (externalPlayer) "✓ " else "") + "Reproductor externo") {
                         externalPlayer = !externalPlayer
@@ -1269,11 +1299,27 @@ private fun EntryCard(e: Entry, wide: Boolean, selecting: Boolean, selected: Boo
 private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catalog, e: Entry,
                       onClose: () -> Unit, onPlay: () -> Unit, onExternal: () -> Unit,
                       onChanged: () -> Unit, run: (String, () -> String) -> Unit,
-                      onReorder: (() -> Unit)? = null) {
+                      onReorder: (() -> Unit)? = null,
+                      // Segundo actual del reproductor, si el menú se
+                      // abre desde su ⋮: permite usar ese fotograma
+                      // como portada sin salir de la reproducción.
+                      coverSecond: Long? = null) {
     var rename by remember { mutableStateOf(false) }; var newTitle by remember { mutableStateOf(e.title) }
     var tags by remember { mutableStateOf(false) }; var tagText by remember { mutableStateOf(e.tags.joinToString(", ")) }
     var coverDialog by remember { mutableStateOf(false) }
+    var coverSecondText by remember {
+        mutableStateOf(Store.getInt(ctx, "capture_sec", 30).toString()) }
     var truncateConfirm by remember { mutableStateOf(false) }
+    fun applyCoverBitmap(bmp: android.graphics.Bitmap) {
+        val small = Service.coverB64(bmp, 320)
+        val normal = Service.coverB64(bmp, 720)
+        // Si es de un grupo (Multimedia), la portada es de todos.
+        val targets = multimediaGroups(cat.entries)
+            .firstOrNull { g -> g.members.any { it.id == e.id } }?.members
+            ?: if (e.groupId != null) cat.entries.filter { it.groupId == e.groupId } else listOf(e)
+        for (t in targets.ifEmpty { listOf(e) }) { t.coverSmall = small; t.coverNormal = normal }
+        Service.pushCatalog(ctx, channel.chatId, cat)
+    }
     fun applyCoverBytes(bytes: ByteArray) {
         if (bytes.size > 30 * 1024 * 1024) throw Exception("La imagen es demasiado grande (máximo 30 MB)")
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1284,14 +1330,14 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
             BitmapFactory.Options().apply { inSampleSize = sample })
             ?: throw Exception("No se pudo leer la imagen")
-        val small = Service.coverB64(bmp, 320)
-        val normal = Service.coverB64(bmp, 720)
-        // Si es de un grupo (Multimedia), la portada es de todos.
-        val targets = multimediaGroups(cat.entries)
-            .firstOrNull { g -> g.members.any { it.id == e.id } }?.members
-            ?: if (e.groupId != null) cat.entries.filter { it.groupId == e.groupId } else listOf(e)
-        for (t in targets.ifEmpty { listOf(e) }) { t.coverSmall = small; t.coverNormal = normal }
-        Service.pushCatalog(ctx, channel.chatId, cat)
+        applyCoverBitmap(bmp)
+    }
+    // Portada desde un fotograma del propio vídeo en el segundo
+    // elegido (defecto el de Ajustes, 30): se captura por rangos
+    // de Telegram sin descargar el archivo entero.
+    fun applyCoverAtSecond(second: Long) {
+        val bmp = Service.coverAtSecond(ctx, channel.chatId, e, second)
+        applyCoverBitmap(bmp)
     }
     fun applyCoverUri(uri: Uri) {
         val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -1327,6 +1373,38 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
                 onChanged(); onClose() }
             Spacer(Modifier.height(10.dp))
             Pill("🖼 Elegir imagen…") { coverLauncher.launch(arrayOf("image/*")) }
+            if (effectiveType(e) == "video") {
+                Spacer(Modifier.height(16.dp))
+                Text("O captura un fotograma del propio vídeo en el segundo " +
+                    "que elijas (al subir se usa el segundo de Ajustes, " +
+                    "30 por defecto):", color = Muted)
+                Spacer(Modifier.height(10.dp))
+                RoundedField(coverSecondText,
+                    { coverSecondText = it.filter { c -> c.isDigit() } },
+                    placeholder = { Text("Segundo del fotograma") })
+                Spacer(Modifier.height(10.dp))
+                Pill("🎬 Usar fotograma de ese segundo") {
+                    val second = coverSecondText.toLongOrNull()
+                    coverDialog = false
+                    if (second == null)
+                        run("Portada…") { throw Exception(
+                            "Escribe el segundo del fotograma, por ejemplo 30") }
+                    else run("Capturando fotograma del segundo $second…") {
+                        applyCoverAtSecond(second)
+                        "Portada cambiada al fotograma del segundo $second " +
+                            "y guardada en wdcat" }
+                    onChanged(); onClose() }
+                if (coverSecond != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Pill("🎬 Usar fotograma actual (${fmtDur(coverSecond)})") {
+                        coverDialog = false
+                        run("Capturando fotograma actual…") {
+                            applyCoverAtSecond(coverSecond)
+                            "Portada cambiada al fotograma actual " +
+                                "(${fmtDur(coverSecond)}) y guardada en wdcat" }
+                        onChanged(); onClose() }
+                }
+            }
         } },
         confirmButton = { TextButton(onClick = { coverDialog = false }) { Text("Cancelar") } }); return }
     if (rename) { AlertDialog(onDismissRequest = { rename = false }, title = { Text("Cambiar título") },
@@ -1395,6 +1473,13 @@ private fun EntryMenu(ctx: android.content.Context, channel: Channel, cat: Catal
                 ctx.startActivity(Intent.createChooser(intent, "Compartir")); "Compartiendo" }; onClose() }
             if (onReorder != null) item("Reordenar carátulas") { onReorder() }
             item("Cambiar título") { rename = true }
+            if (coverSecond != null && effectiveType(e) == "video")
+                item("🎬 Usar fotograma actual como portada (${fmtDur(coverSecond)})") {
+                    run("Capturando fotograma actual…") {
+                        applyCoverAtSecond(coverSecond)
+                        "Portada cambiada al fotograma actual " +
+                            "(${fmtDur(coverSecond)}) y guardada en wdcat" }
+                    onChanged(); onClose() }
             item("🖼 Cambiar portada") { coverDialog = true }
             item("Descargar previsualización") { run("Buscando previsualización…") {
                 if (Service.fetchPreview(ctx, channel.chatId, e)) { Service.pushCatalog(ctx, channel.chatId, cat); "Previsualización guardada" }
@@ -2444,7 +2529,12 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
             titleTick++ } },
         onReorder = if (normalizeTypeFilter(channel.typeFilter) == "multimedia" &&
             effectiveType(entry) != "image")
-            ({ fileMenu = false; reorder = true }) else null)
+            ({ fileMenu = false; reorder = true }) else null,
+        // Fotograma actual como portada desde el ⋮ del
+        // reproductor: segundo en curso de ExoPlayer o de VLC.
+        coverSecond = if (effectiveType(entry) == "video")
+            (currentPlayer ?: player)?.currentPosition?.div(1000)
+                ?.takeIf { it >= 0 } ?: progressPos else null)
 }
 
 @Composable

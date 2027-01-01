@@ -3,6 +3,7 @@ package com.sj1873828.mediatel
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaDataSource
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -522,16 +523,67 @@ object Service {
                 if (ni >= 0) name = cur.getString(ni) ?: name; if (si >= 0) size = cur.getLong(si) } }
         return Picked(uri, name, size, ctx.contentResolver.getType(uri))
     }
-    fun copyToCache(ctx: Context, p: Picked): File {
+    fun copyToCache(ctx: Context, p: Picked,
+                    progress: ((Long, Long) -> Unit)? = null): File {
         val f = File(ctx.cacheDir, "up-${System.currentTimeMillis()}-${p.name.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
-        ctx.contentResolver.openInputStream(p.uri)?.use { input -> f.outputStream().use { input.copyTo(it) } }
+        ctx.contentResolver.openInputStream(p.uri)?.use { input ->
+            f.outputStream().use { out ->
+                val buf = ByteArray(1024 * 1024); var done = 0L
+                while (true) { val n = input.read(buf); if (n < 0) break
+                    out.write(buf, 0, n); done += n
+                    progress?.invoke(done, p.size) } } }
             ?: throw Exception("No se pudo leer ${p.name}")
         return f
     }
 
+    // Fotograma de un vídeo ya subido en el segundo pedido, sin
+    // descargar el archivo entero: MediaMetadataRetriever lee por
+    // rangos del EntryReader (troceado/cifrado de Telegram), igual
+    // que el reproductor. Sirve para «Cambiar portada» eligiendo
+    // el segundo y para usar el fotograma actual del reproductor.
+    fun coverAtSecond(ctx: Context, chatId: Long, e: Entry, second: Long): Bitmap {
+        require(second >= 0) { "El segundo no puede ser negativo" }
+        if (!Td.ensure(ctx, 30_000))
+            throw Exception("Inicia sesión en Telegram en Ajustes para capturar el fotograma")
+        val reader = EntryReader(chatId, e, Store.effectivePassword(ctx, chatId),
+            Store.effectivePassword2(ctx, chatId))
+        if (reader.plainSize <= 0)
+            throw Exception("No se conoce el tamaño del archivo en el wdcat: sincroniza el canal")
+        val source = object : MediaDataSource() {
+            override fun getSize(): Long = reader.plainSize
+            override fun readAt(position: Long, buffer: ByteArray,
+                                offset: Int, size: Int): Int {
+                if (position >= reader.plainSize) return -1
+                val bytes = reader.readAt(position, size)
+                if (bytes.isEmpty()) return -1
+                bytes.copyInto(buffer, offset, 0, bytes.size)
+                return bytes.size
+            }
+            override fun close() { }
+        }
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(source)
+            val durMs = r.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+            var atMs = second * 1000L
+            if (durMs > 0 && atMs >= durMs) atMs = maxOf(0, durMs - 1000)
+            return r.getFrameAtTime(atMs * 1000,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: r.getFrameAtTime(atMs * 1000,
+                    MediaMetadataRetriever.OPTION_CLOSEST)
+                ?: throw Exception("No se pudo capturar el fotograma del segundo $second")
+        } finally {
+            try { r.release() } catch (x: Exception) { }
+            try { source.close() } catch (x: Exception) { }
+        }
+    }
+
     // Sube un archivo local troceado/cifrado según ajustes y actualiza wdcat.
     fun upload(ctx: Context, chatId: Long, cat: Catalog, local: File, displayName: String, mime: String?,
-               forceEncrypt: Boolean = false, progress: (String) -> Unit): Entry {
+               forceEncrypt: Boolean = false,
+               detail: ((Long, Long, Int, Int) -> Unit)? = null,
+               progress: (String) -> Unit): Entry {
         val type = typeOf(displayName, mime)
         val encrypt = forceEncrypt || Store.getBool(ctx, "encrypt", true)
         val password = Store.effectivePassword(ctx, chatId)
@@ -587,6 +639,7 @@ object Service {
                     // el límite de Telegram es por trozo, no del original.
                     val pct = if (total > 0) (idx.toLong() * chunkBytes * 100 / total) else 100
                     progress("Subiendo $displayName: trozo ${idx + 1} de $partsCount · $pct %")
+                    detail?.invoke(idx.toLong() * chunkBytes, total, idx, partsCount)
                     val len = minOf(chunkBytes, total - idx * chunkBytes)
                     val plain = File(ctx.cacheDir, "part-plain"); plain.outputStream().use { out ->
                         val buf = ByteArray(1024 * 1024); var left = len; raf.seek(idx * chunkBytes)
@@ -605,7 +658,16 @@ object Service {
                         remoteName = if (partsCount > 1) "$displayName.part%03d".format(idx + 1) else displayName
                         toSend = File(ctx.cacheDir, remoteName.replace(Regex("[^A-Za-z0-9._-]"), "_")); plain.copyTo(toSend, overwrite = true)
                     }
-                    val sent = Td.sendDocument(toSend, chatId); sentIds.add(sent.messageId)
+                    val sent = Td.sendDocument(toSend, chatId) { up, upTotal ->
+                        // Bytes en claro equivalentes: el trozo
+                        // cifrado pesa casi lo mismo que su parte.
+                        val frac = if (upTotal > 0)
+                            up.toDouble() / upTotal else 0.0
+                        detail?.invoke(idx.toLong() * chunkBytes +
+                            (len * frac).toLong(), total, idx, partsCount)
+                    }; sentIds.add(sent.messageId)
+                    detail?.invoke(minOf(total, (idx + 1).toLong() * chunkBytes),
+                        total, idx, partsCount)
                     entry.parts.add(Part(sent.messageId, sent.fileId, sent.uniqueId, remoteName, len, toSend.length(), fmt, idx, chatId))
                     if (idx == 0) entry.originalMessageId = sent.messageId
                 }

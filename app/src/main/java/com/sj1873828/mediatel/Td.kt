@@ -109,13 +109,18 @@ object Td {
         return out
     }
     data class Sent(val messageId: Long, val chatId: Long, val fileId: String?, val uniqueId: String?)
-    fun sendDocument(file: File, chatId: Long): Sent {
+    fun sendDocument(file: File, chatId: Long,
+                     progress: ((Long, Long) -> Unit)? = null): Sent {
         require(file.length() <= 2_000_000_000L) { "Archivo mayor de 2 GB" }
         val content = TdApi.InputMessageDocument(
             TdApi.InputDocument(TdApi.InputFileLocal(file.absolutePath), null, true),
             TdApi.FormattedText("", emptyArray()))
         val sent = request(TdApi.SendMessage(chatId, null, null, null, null, content)) as TdApi.Message
         val temp = sent.id
+        // Progreso real de TDLib (uploadedSize del archivo local)
+        // para la notificación de subida en segundo plano: sin
+        // esto solo se sabía al terminar cada trozo de 75 MB.
+        val fileId = fileOf(sent.content)?.id ?: 0
         val msg: TdApi.Message = when {
             early.containsKey(temp) -> early.remove(temp)!!
             earlyErr.containsKey(temp) -> throw Exception("Telegram: ${earlyErr.remove(temp)}")
@@ -123,7 +128,29 @@ object Td {
                 val e = early.remove(temp); val err = earlyErr.remove(temp)
                 when { e != null -> { waiters.remove(temp); e }
                     err != null -> { waiters.remove(temp); throw Exception("Telegram: $err") }
-                    else -> try { w.get(90, TimeUnit.MINUTES) } catch (ex: Exception) { waiters.remove(temp); throw Exception("Subida sin confirmar: ${ex.message}") } } }
+                    else -> try {
+                        val deadline = System.currentTimeMillis() + 90L * 60 * 1000
+                        var result: TdApi.Message? = null
+                        while (result == null) {
+                            result = try { w.get(700, TimeUnit.MILLISECONDS) }
+                                catch (ex: java.util.concurrent.TimeoutException) { null }
+                            if (result == null) {
+                                if (System.currentTimeMillis() > deadline)
+                                    throw Exception("Subida sin confirmar en 90 minutos")
+                                if (progress != null && fileId != 0) try {
+                                    val f = request(TdApi.GetFile(fileId)) as TdApi.File
+                                    val total = if (f.expectedSize > 0) f.expectedSize
+                                        else if (f.size > 0) f.size else file.length()
+                                    progress(f.remote?.uploadedSize ?: 0L, total)
+                                } catch (x: Exception) { }
+                            }
+                        }
+                        progress?.invoke(file.length(), file.length())
+                        result
+                    } catch (ex: Exception) { waiters.remove(temp)
+                        if (ex is java.util.concurrent.ExecutionException)
+                            throw Exception("Telegram: ${ex.cause?.message ?: ex.message}")
+                        throw ex } } }
         }
         val doc = (msg.content as? TdApi.MessageDocument)?.document?.document
         return Sent(msg.id, if (msg.chatId != 0L) msg.chatId else chatId, doc?.remote?.id, doc?.remote?.uniqueId)

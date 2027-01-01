@@ -70,6 +70,45 @@ object Service {
     fun maxSync(ctx: Context, chatId: Long): Int =
         (Store.channels(ctx).find { it.chatId == chatId }?.maxSync ?: 1000).coerceIn(10, 100000)
     data class DeadFile(val messageId: Long, val name: String, val size: Long, val date: String)
+    // Pares (primera, segunda) para descifrar: actuales primero y
+    // después las anteriores guardadas al cambiarlas en Ajustes,
+    // como cloudtel, para que lo cifrado con la contraseña vieja
+    // se siga abriendo hasta reescribirlo con la nueva.
+    fun passwordCandidates(ctx: Context, chatId: Long): List<Pair<String, String>> {
+        val cur = Store.effectivePassword(ctx, chatId)
+        val cur2 = Store.effectivePassword2(ctx, chatId)
+        val prev = Store.secret(ctx, "channel_password_prev_$chatId")
+            .ifEmpty { Store.secret(ctx, "encryption_password_prev") }
+            .ifEmpty { cur }
+        val prev2 = Store.secret(ctx, "channel_password_2_prev_$chatId")
+            .ifEmpty { Store.secret(ctx, "encryption_password_2_prev") }
+            .ifEmpty { cur2 }
+        return listOf(cur to cur2, cur to prev2, prev to cur2, prev to prev2)
+            .distinct().filter { it.first.isNotEmpty() || it.second.isNotEmpty() }
+    }
+    private fun passwordsHash(ctx: Context, chatId: Long): String {
+        val raw = Store.effectivePassword(ctx, chatId) + "\u0000" +
+            Store.effectivePassword2(ctx, chatId)
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+    // ¿Cambió alguna contraseña desde la última reescritura
+    // completa de este canal? La huella guardada evita reescribir
+    // todo en cada sincronización y que la contraseña anterior
+    // general, compartida por otros canales, bloquee el aviso.
+    fun passwordsChanged(ctx: Context, chatId: Long): Boolean {
+        val cur = Store.effectivePassword(ctx, chatId)
+        val cur2 = Store.effectivePassword2(ctx, chatId)
+        val prev = Store.secret(ctx, "channel_password_prev_$chatId")
+            .ifEmpty { Store.secret(ctx, "encryption_password_prev") }
+        val prev2 = Store.secret(ctx, "channel_password_2_prev_$chatId")
+            .ifEmpty { Store.secret(ctx, "encryption_password_2_prev") }
+        val changed = (prev.isNotEmpty() && prev != cur) ||
+            (prev2.isNotEmpty() && prev2 != cur2)
+        return changed &&
+            Store.get(ctx, "resync_done_$chatId") != passwordsHash(ctx, chatId)
+    }
     // Busca wdcat.bin en el historial (de nuevo a viejo) y
     // devuelve el válido más reciente. El wdcat no tiene por
     // qué estar al final: si otros vídeos se subieron después,
@@ -85,6 +124,7 @@ object Service {
     fun fetchCatalog(ctx: Context, chatId: Long): Catalog? {
         Td.openChat(chatId)
         val password = Store.effectivePassword(ctx, chatId)
+        val candidates = passwordCandidates(ctx, chatId)
         var best: Catalog? = null; var bestMsg = 0L; var from = 0L
         var scanned = 0; var found = 0; var tried = 0
         var firstFoundAt = -1
@@ -101,7 +141,17 @@ object Service {
                     found++; if (firstFoundAt < 0) firstFoundAt = scanned
                     if (tried < 10) { tried++; try {
                         val f = Td.downloadWhole(chatId, m.id)
-                        val cat = Catalog.parse(Crypto.wdcatDecodeFile(f, password))
+                        // También con las contraseñas anteriores:
+                        // tras cambiar una, el wdcat viejo sigue
+                        // leyéndose y se republica con las nuevas.
+                        var cat: Catalog? = null; var lastError: Throwable? = null
+                        for ((p1, p2) in candidates) {
+                            try { cat = Catalog.parse(
+                                Crypto.wdcatDecodeFile(f, p1, p2)); break }
+                            catch (e: Throwable) { lastError = e }
+                        }
+                        if (cat == null) throw lastError
+                            ?: Exception("No se pudo descifrar wdcat.bin")
                         if (best == null || cat.revision > best!!.revision ||
                             (cat.revision == best!!.revision && cat.updatedAt > best!!.updatedAt)) {
                             best = cat; bestMsg = m.id }
@@ -154,7 +204,13 @@ object Service {
             }
             return local
         }
-        val merged = mergeCatalogs(local, remote)
+        // Como cloudtel: al abrir, el wdcat del canal es la
+        // fuente de verdad y sobrescribe el catálogo local, para
+        // que la estructura sea la correcta aunque otro
+        // dispositivo haya subido, modificado o borrado archivos.
+        // Solo se absorben datos de uso locales (favoritos,
+        // posición, carátula manual) de las fichas que siguen.
+        val merged = syncFromRemote(local, remote)
         Store.saveCatalog(ctx, chatId, merged)
         // Si el wdcat válido estaba lejos de la cabeza (vídeos
         // subidos después en paralelo), se republica fusionado
@@ -167,6 +223,18 @@ object Service {
                 "y republicado al final del canal."
         } catch (e: Exception) { }
         return merged
+    }
+    // Sincronizar catálogo: el wdcat remoto manda tal cual y
+    // sobrescribe el local (las fichas solo locales no resucitan,
+    // un borrado en otro dispositivo se propaga); de la ficha
+    // local con el mismo id solo se absorben favorito, posición,
+    // carátula manual y portadas que el remoto no traiga.
+    fun syncFromRemote(local: Catalog, remote: Catalog): Catalog {
+        val localById = local.entries.associateBy { it.id }
+        for (e in remote.entries) localById[e.id]?.let { absorbEntry(e, it) }
+        val deduped = dedupeEntries(remote.entries)
+        remote.entries.clear(); remote.entries.addAll(deduped)
+        return remote
     }
     // Fusión wdcat: manda el remoto; se conservan fichas solo
     // locales, portadas, favoritos y posición de ambos lados.
@@ -191,10 +259,10 @@ object Service {
             src.syncCursor, src.syncScanned, src.syncComplete,
             src.syncGroupId, src.syncGroupTitle, src.syncGroupSmall, src.syncGroupNormal)
     }
-    // «Actualizar»: relee wdcat.bin remoto ignorando la caché local
-    // (p. ej. tras subir desde otro dispositivo), fusiona sin perder
-    // favoritos/posición y repinta. Si no hay wdcat o no descifra,
-    // error claro y el catálogo local queda intacto (no se crea nada).
+    // «Sincronizar catálogo (wdcat)»: relee el wdcat.bin más
+    // reciente del canal y sobrescribe el catálogo local con su
+    // estructura, como el icono redondo de cloudtel. Si no hay
+    // wdcat o no descifra, error claro y el local queda intacto.
     fun refreshChannel(ctx: Context, chatId: Long): String {
         val local = Store.loadCatalog(ctx, chatId)
         val before = local.entries.map { it.id }.toSet()
@@ -204,10 +272,24 @@ object Service {
             if (lastCatalogFound == 0) "Este canal aún no tiene wdcat.bin: sube un archivo o sincroniza para crearlo. Se mantiene la galería local."
             else (lastCatalogError.ifEmpty { "No se pudo descifrar wdcat.bin: revisa la contraseña de este canal en Ajustes" }) +
                 ". Se mantiene la galería local.")
-        val merged = mergeCatalogs(local, remote)
+        val merged = syncFromRemote(local, remote)
         Store.saveCatalog(ctx, chatId, merged)
         val nuevas = remote.entries.count { it.id !in before }
-        return "Actualizado desde wdcat.bin: ${merged.entries.size} fichas en total, $nuevas nueva(s)."
+        return "Catálogo sincronizado desde wdcat.bin: ${merged.entries.size} fichas en total, $nuevas nueva(s)."
+    }
+    // Icono redondo ⟳ y opción de Ajustes: sincroniza el
+    // catálogo y, si el canal aún no tiene wdcat, lo crea con el
+    // catálogo local para que la primera vez también funcione.
+    fun syncCatalog(ctx: Context, chatId: Long): String {
+        return try { refreshChannel(ctx, chatId) }
+        catch (e: Exception) {
+            if (lastCatalogFound == 0) {
+                val local = Store.loadCatalog(ctx, chatId)
+                pushCatalog(ctx, chatId, local); lastCatalogCreated = true
+                "wdcat.bin creado en el canal con ${local.entries.size} fichas. " +
+                    "Sincroniza o sube archivos y se irá llenando."
+            } else throw e
+        }
     }
     // Botón de Ajustes «Crear wdcat vacío»: solo si no existe;
     // si ya hay uno, no lo pisa y lo dice.
@@ -241,10 +323,21 @@ object Service {
         val tgEntries = cat.entries.filter { it.id.startsWith("tg-") }
         if (tgEntries.isNotEmpty()) cat.entries.removeAll(tgEntries)
         val tmp = File(ctx.cacheDir, "wdcat.bin")
+        val password2 = Store.effectivePassword2(ctx, chatId)
         tmp.outputStream().buffered().use { raw ->
-            raw.write("WDCAT".toByteArray()); raw.write(byteArrayOf(1, 0, 0))
-            Crypto.Encrypt1OutputStream(raw, password).use { enc ->
-                cat.writeJson(enc) } }
+            // Con segunda contraseña, WDCAT versión 2: exterior
+            // con la segunda envolviendo el interior con la
+            // primera, en streaming como la versión 1.
+            raw.write("WDCAT".toByteArray())
+            raw.write(byteArrayOf(if (password2.isEmpty()) 1 else 2, 0, 0))
+            if (password2.isEmpty())
+                Crypto.Encrypt1OutputStream(raw, password).use { enc ->
+                    cat.writeJson(enc) }
+            else {
+                val outer = Crypto.Encrypt1OutputStream(raw, password2)
+                val inner = Crypto.Encrypt1OutputStream(outer, password)
+                cat.writeJson(inner); inner.finish(); outer.finish()
+            } }
         if (tgEntries.isNotEmpty()) { cat.entries.addAll(tgEntries)
             val ordered = seriesOrder(cat.entries)
             cat.entries.clear(); cat.entries.addAll(ordered) }
@@ -292,7 +385,12 @@ object Service {
         val c = webdavConn(ctx, webdavName(ctx, chatId), "GET") ?: return null
         if (c.responseCode !in 200..299) return null
         val bytes = c.inputStream.readBytes(); c.disconnect()
-        val cat = Catalog.parse(Crypto.wdcatDecode(bytes, Store.effectivePassword(ctx, chatId)))
+        var cat: Catalog? = null; var lastError: Exception? = null
+        for ((p1, p2) in passwordCandidates(ctx, chatId)) {
+            try { cat = Catalog.parse(Crypto.wdcatDecode(bytes, p1, p2)); break }
+            catch (e: Exception) { lastError = e }
+        }
+        if (cat == null) throw lastError ?: Exception("No se pudo descifrar la copia wdcat de WebDAV")
         Store.saveCatalog(ctx, chatId, cat); return cat
     }
 
@@ -341,10 +439,11 @@ object Service {
 
     // Sube un archivo local troceado/cifrado según ajustes y actualiza wdcat.
     fun upload(ctx: Context, chatId: Long, cat: Catalog, local: File, displayName: String, mime: String?,
-               progress: (String) -> Unit): Entry {
+               progress: (String) -> Unit, forceEncrypt: Boolean = false): Entry {
         val type = typeOf(displayName, mime)
-        val encrypt = Store.getBool(ctx, "encrypt", true)
+        val encrypt = forceEncrypt || Store.getBool(ctx, "encrypt", true)
         val password = Store.effectivePassword(ctx, chatId)
+        val password2 = Store.effectivePassword2(ctx, chatId)
         require(!encrypt || password.isNotEmpty()) { "Falta la contraseña de cifrado de este canal (propia o general) en Ajustes" }
         val chunkMb = Store.getInt(ctx, "chunk_mb", 1).coerceIn(1, 1900)
         val chunkBytes = chunkMb.toLong() * 1024 * 1024
@@ -358,13 +457,19 @@ object Service {
         if (bmp != null) {
             try { val pf = File(ctx.cacheDir, if (encrypt) "preview.bin" else "preview.jpg")
                 val out = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                if (encrypt) pf.writeBytes(Crypto.encrypt1(out.toByteArray(), password)) else pf.writeBytes(out.toByteArray())
+                if (encrypt) pf.outputStream().use { o ->
+                    Crypto.EncryptOutputStream(o, password, password2)
+                        .use { it.write(out.toByteArray()) } }
+                else pf.writeBytes(out.toByteArray())
                 entry.previewMessageId = Td.sendDocument(pf, chatId).messageId } catch (e: Exception) { }
         }
         val sentIds = mutableListOf<Long>()
         try {
             val total = local.length(); val partsCount = if (total <= chunkBytes) 1 else ((total + chunkBytes - 1) / chunkBytes).toInt()
-            entry.format = if (partsCount > 1) "PARTS" else if (encrypt && entry.streaming) "WDF2" else if (encrypt) "WDF1" else null
+            entry.format = if (partsCount > 1) "PARTS"
+                else if (encrypt && password2.isNotEmpty()) "WDFD"
+                else if (encrypt && entry.streaming) "WDF2"
+                else if (encrypt) "WDF1" else null
             java.io.RandomAccessFile(local, "r").use { raf ->
                 for (idx in 0 until partsCount) {
                     // Porcentaje con Long: el total puede superar 2 GiB,
@@ -379,7 +484,15 @@ object Service {
                     if (encrypt) {
                         remoteName = UUID.randomUUID().toString().replace("-", "") + ".bin"
                         toSend = File(ctx.cacheDir, remoteName)
-                        if (entry.streaming) { fmt = "WDF2"; plain.inputStream().use { i -> toSend.outputStream().use { o -> Crypto.encrypt2(i, o, len, password) } } }
+                        if (password2.isNotEmpty()) { fmt = "WDFD"
+                            if (entry.streaming) plain.inputStream().use { i ->
+                                toSend.outputStream().use { o ->
+                                    Crypto.encrypt2Double(i, o, len, password, password2) } }
+                            else plain.inputStream().use { i ->
+                                toSend.outputStream().use { o ->
+                                    Crypto.EncryptOutputStream(o, password, password2)
+                                        .use { enc -> i.copyTo(enc) } } }
+                        } else if (entry.streaming) { fmt = "WDF2"; plain.inputStream().use { i -> toSend.outputStream().use { o -> Crypto.encrypt2(i, o, len, password) } } }
                         else { fmt = "WDF1"; Crypto.encryptFile1(plain, toSend, password) }
                     } else {
                         fmt = null
@@ -479,27 +592,115 @@ object Service {
     // Reconstruye el archivo completo en destino.
     fun downloadEntry(ctx: Context, chatId: Long, e: Entry, destDir: File, progress: (String) -> Unit): File {
         destDir.mkdirs(); val dest = File(destDir, e.title.replace(Regex("[/\\\\]"), "_"))
-        val password = Store.effectivePassword(ctx, chatId)
         dest.outputStream().use { out ->
             if (e.parts.isEmpty()) {
                 val f = Td.downloadWhole(chatId, e.originalMessageId) { a, b -> progress("Descargando ${e.title}: $a/$b") }
-                writeDecoded(f, e.format, password, out)
+                writeDecoded(ctx, chatId, f, out)
             } else for ((i, p) in e.parts.withIndex()) {
                 progress("Descargando ${e.title}: trozo ${i + 1} de ${e.parts.size}")
                 val f = Td.downloadWhole(chatId, p.messageId)
-                writeDecoded(f, p.format ?: e.format, password, out)
+                writeDecoded(ctx, chatId, f, out)
             }
         }
         if (e.size > 0 && dest.length() != e.size) progress("Aviso: tamaño descargado ${dest.length()} ≠ ${e.size}")
         return dest
     }
-    private fun writeDecoded(f: File, format: String?, password: String, out: java.io.OutputStream) {
+    // Descifra un trozo probando las contraseñas actuales y las
+    // anteriores (claro, WDF1, WDF2 y WDFD de doble cifrado); el
+    // resultado solo se vuelca a destino si el tag GCM verifica.
+    private fun writeDecoded(ctx: Context, chatId: Long, f: File,
+                             out: java.io.OutputStream) {
         val head = ByteArray(4); f.inputStream().use { it.read(head) }
-        when {
-            Crypto.isWdf2(head) -> { val tmp = File.createTempFile("dec", ".bin"); Crypto.decrypt2File(f, tmp, password); tmp.inputStream().use { it.copyTo(out) }; tmp.delete() }
-            Crypto.isWdf1(head) -> out.write(Crypto.decrypt1(f.readBytes(), password))
-            else -> f.inputStream().use { it.copyTo(out) }
+        if (!Crypto.isWdf1(head) && !Crypto.isWdf2(head) && !Crypto.isWdfd(head)) {
+            f.inputStream().use { it.copyTo(out) }; return
         }
+        var lastError: Exception? = null
+        for ((p1, p2) in passwordCandidates(ctx, chatId)) {
+            val tmp = File.createTempFile("dec", ".bin")
+            try {
+                f.inputStream().use { i -> tmp.outputStream().use { o ->
+                    Crypto.decodeTo(i, o, p1, p2) } }
+                tmp.inputStream().use { it.copyTo(out) }
+                tmp.delete(); return
+            } catch (e: Exception) { lastError = e; tmp.delete() }
+        }
+        throw lastError ?: Exception("No se pudo descifrar el trozo: revisa las contraseñas de este canal en Ajustes")
+    }
+    // «Sincronizar todo y reescribir cifrado», como cloudtel:
+    // resincroniza todo el contenido del canal; lo que no esté
+    // cifrado se cifra, lo de una sola contraseña pasa a doble
+    // si pusiste la segunda (y al revés si la quitaste), y si
+    // cambiaste alguna contraseña se reescribe todo con las
+    // nuevas. Cada archivo reescrito se guarda en el wdcat al
+    // momento (subida troceada + pushCatalog) y solo después se
+    // borran sus trozos antiguos; al final el wdcat se republica
+    // con las contraseñas actuales aunque no hubiera nada que
+    // reescribir. Los errores se listan y no paran el resto.
+    fun resyncRewrite(ctx: Context, chatId: Long, cat: Catalog,
+                      progress: (String) -> Unit): String {
+        val password = Store.effectivePassword(ctx, chatId)
+        require(password.isNotEmpty()) {
+            "Falta la contraseña de cifrado de este canal (propia o general) en Ajustes" }
+        val password2 = Store.effectivePassword2(ctx, chatId)
+        val changed = passwordsChanged(ctx, chatId)
+        fun partNeeds(format: String?): Boolean =
+            if (password2.isNotEmpty()) format != "WDFD"
+            else format == "WDFD" || format == null
+        var rewritten = 0; var already = 0
+        val errors = mutableListOf<String>()
+        for (e in cat.entries.toList()) {
+            val needs = changed || !e.encrypted ||
+                e.parts.any { partNeeds(it.format) } ||
+                (e.parts.isEmpty() && partNeeds(e.format))
+            if (!needs) { already++; continue }
+            val tmpDir = File(ctx.cacheDir, "resync").apply { mkdirs() }
+            try {
+                progress("Reescribiendo ${e.title} con el cifrado actual…")
+                val plain = downloadEntry(ctx, chatId, e, tmpDir) { progress(it) }
+                if (e.size > 0 && plain.length() != e.size)
+                    throw Exception("descargado ${plain.length()} bytes y la ficha dice ${e.size}")
+                val oldParts = e.parts.map { it.messageId }
+                val oldPreview = e.previewMessageId
+                val fresh = upload(ctx, chatId, cat, plain, e.title,
+                    e.mimeType, progress, forceEncrypt = true)
+                // La ficha nueva conserva la identidad y los datos
+                // de uso de la antigua; solo cambian trozos,
+                // preview y formato de cifrado.
+                fresh.id = e.id; fresh.artist = e.artist; fresh.type = e.type
+                fresh.uploadedAt = e.uploadedAt; fresh.tags = e.tags
+                fresh.userText = e.userText; fresh.favorite = e.favorite
+                fresh.positionSec = e.positionSec; fresh.playlists = e.playlists
+                fresh.groupId = e.groupId; fresh.groupTitle = e.groupTitle
+                fresh.manualCoverId = e.manualCoverId
+                fresh.manualCoverTitle = e.manualCoverTitle
+                fresh.lastPlayedAt = e.lastPlayedAt
+                if (e.coverSmall != null) fresh.coverSmall = e.coverSmall
+                if (e.coverNormal != null) fresh.coverNormal = e.coverNormal
+                if (e.durationSec > 0) fresh.durationSec = e.durationSec
+                cat.entries.remove(e)
+                pushCatalog(ctx, chatId, cat)
+                try { Td.deleteMessages(chatId,
+                    (oldParts + listOf(oldPreview)).filter { it != 0L }
+                        .distinct().toLongArray()) } catch (x: Exception) { }
+                plain.delete(); rewritten++
+                progress("Reescrito ${e.title}: wdcat actualizado " +
+                    "($rewritten reescrito(s), $already ya correcto(s))")
+            } catch (x: Exception) {
+                errors.add("${e.title}: ${x.message}")
+                progress("Error reescribiendo ${e.title}: ${x.message}")
+            }
+        }
+        pushCatalog(ctx, chatId, cat)
+        if (errors.isEmpty()) {
+            Store.put(ctx, "resync_done_$chatId", passwordsHash(ctx, chatId))
+            Store.putSecret(ctx, "channel_password_prev_$chatId", "")
+            Store.putSecret(ctx, "channel_password_2_prev_$chatId", "")
+        }
+        val fmt = if (password2.isNotEmpty()) "doble cifrado WDFD" else "cifrado simple"
+        return "Sincronizado todo: $rewritten archivo(s) reescrito(s) con $fmt, " +
+            "$already ya correcto(s), wdcat guardado en el canal" +
+            if (errors.isEmpty()) "."
+            else ". Errores (${errors.size}): " + errors.take(5).joinToString(" · ")
     }
     fun downloadGroup(ctx: Context, chatId: Long, cat: Catalog, groupId: String, progress: (String) -> Unit): File {
         // Misma regla que la galería Multimedia (orden de canal,
@@ -861,6 +1062,59 @@ object Service {
         return if (configured > 1) configured else 75
     }
 
+    // Primer bloque en claro de un trozo cifrado (WDF1, WDF2 o
+    // WDFD de doble cifrado, con contraseñas actuales o
+    // anteriores), para detectar el tipo al reconstruir.
+    private fun plainHeadOf(ctx: Context, chatId: Long, messageId: Long): ByteArray {
+        val (fileId, remoteSize) = Td.fileRef(chatId, messageId)
+        val head = Td.downloadRange(fileId, 0, minOf(80L, remoteSize).toInt())
+        var lastError: Exception? = null
+        for ((p1, p2) in passwordCandidates(ctx, chatId)) {
+            try {
+                return when {
+                    Crypto.isWdfd(head) -> {
+                        require(p2.isNotEmpty()) { "Falta la segunda contraseña" }
+                        val outer = Crypto.GcmCtr(p2, head.copyOfRange(4, 20),
+                            head.copyOfRange(20, 36))
+                        val innerHead = outer.decrypt(0,
+                            head.copyOfRange(36, minOf(head.size, 80)))
+                        when {
+                            Crypto.isWdf2(innerHead) -> {
+                                val h = Crypto.parse2(innerHead, remoteSize - 52)
+                                val cipher = Td.downloadRange(fileId,
+                                    36 + h.cipherOff(0), h.plainLen(0) + 16)
+                                Crypto.Dec2(h, p1).chunk(0,
+                                    outer.decrypt(h.cipherOff(0), cipher))
+                            }
+                            Crypto.isWdf1(innerHead) -> {
+                                val out = java.io.ByteArrayOutputStream()
+                                Td.downloadWhole(chatId, messageId)
+                                    .inputStream().use { i ->
+                                        Crypto.decodeTo(i, out, p1, p2) }
+                                out.toByteArray()
+                            }
+                            else -> innerHead
+                        }
+                    }
+                    Crypto.isWdf2(head) -> {
+                        val h = Crypto.parse2(head, remoteSize)
+                        Crypto.Dec2(h, p1).chunk(0,
+                            Td.downloadRange(fileId, h.cipherOff(0),
+                                h.plainLen(0) + 16))
+                    }
+                    Crypto.isWdf1(head) -> {
+                        val out = java.io.ByteArrayOutputStream()
+                        Td.downloadWhole(chatId, messageId)
+                            .inputStream().use { i ->
+                                Crypto.decodeTo(i, out, p1, p2) }
+                        out.toByteArray()
+                    }
+                    else -> head
+                }
+            } catch (e: Exception) { lastError = e }
+        }
+        throw lastError ?: Exception("No se pudo descifrar el primer trozo")
+    }
     // «Reconstruir wdcat»: si el wdcat del canal no descifra o
     // está roto, se lista el canal por tandas (máximo de
     // sincronizados mensajes) y se reconstruye el catálogo:
@@ -948,22 +1202,7 @@ object Service {
             // en la segunda pasada, ya con el catálogo publicado.
             // Tipo real descifrando el primer bloque del primer trozo.
             if (password.isNotEmpty()) try {
-                val first = curParts.first()
-                val (fileId, remoteSize) = Td.fileRef(chatId, first.messageId)
-                val head = Td.downloadRange(fileId, 0, minOf(44L, remoteSize).toInt())
-                val plainHead: ByteArray = when {
-                    Crypto.isWdf2(head) -> {
-                        val h = Crypto.parse2(head, remoteSize)
-                        val cipherLen = h.plainLen(0) + 16
-                        val cipher = Td.downloadRange(fileId, h.cipherOff(0), cipherLen)
-                        Crypto.Dec2(h, password).chunk(0, cipher)
-                    }
-                    Crypto.isWdf1(head) -> {
-                        val f = Td.downloadWhole(chatId, first.messageId)
-                        Crypto.decrypt1(f.readBytes(), password)
-                    }
-                    else -> head
-                }
+                val plainHead = plainHeadOf(ctx, chatId, curParts.first().messageId)
                 val (t, x) = sniff(plainHead); type = t; ext = x
             } catch (e: Exception) { }
             val cleanTitle = curTitle.trim()
@@ -1014,8 +1253,26 @@ object Service {
                     val remoteSize = if (file.size > 0) file.size else file.expectedSize
                     var format: String? = null; var plainSize = remoteSize
                     try {
-                        val head = Td.downloadRange(file.id, 0, minOf(44L, remoteSize).toInt())
+                        val head = Td.downloadRange(file.id, 0, minOf(80L, remoteSize).toInt())
                         when {
+                            Crypto.isWdfd(head) -> { format = "WDFD"
+                                plainSize = maxOf(0, remoteSize - 100)
+                                // Tamaño en claro exacto del WDF2
+                                // interior, para el patrón de troceo.
+                                for ((p1, p2) in passwordCandidates(ctx, chatId)) {
+                                    if (p2.isEmpty()) continue
+                                    try {
+                                        val outer = Crypto.GcmCtr(p2,
+                                            head.copyOfRange(4, 20),
+                                            head.copyOfRange(20, 36))
+                                        val innerHead = outer.decrypt(0,
+                                            head.copyOfRange(36, minOf(head.size, 80)))
+                                        if (Crypto.isWdf2(innerHead))
+                                            plainSize = Crypto.parse2(innerHead,
+                                                remoteSize - 52).plainSize
+                                        break
+                                    } catch (e: Exception) { }
+                                } }
                             Crypto.isWdf2(head) -> { format = "WDF2"
                                 plainSize = Crypto.parse2(head, remoteSize).plainSize }
                             Crypto.isWdf1(head) -> { format = "WDF1"
@@ -1093,16 +1350,7 @@ object Service {
             if (curParts.isEmpty()) return false
             var type = "other"; var ext = "bin"
             if (password.isNotEmpty()) try {
-                val first = curParts.first()
-                val (fileId, remoteSize) = Td.fileRef(chatId, first.messageId)
-                val head = Td.downloadRange(fileId, 0, minOf(44L, remoteSize).toInt())
-                val plainHead = when {
-                    Crypto.isWdf2(head) -> { val h = Crypto.parse2(head, remoteSize)
-                        Crypto.Dec2(h, password).chunk(0,
-                            Td.downloadRange(fileId, h.cipherOff(0), h.plainLen(0) + 16)) }
-                    Crypto.isWdf1(head) -> Crypto.decrypt1(
-                        Td.downloadWhole(chatId, first.messageId).readBytes(), password)
-                    else -> head }
+                val plainHead = plainHeadOf(ctx, chatId, curParts.first().messageId)
                 val txt = String(plainHead, Charsets.ISO_8859_1)
                 when {
                     txt.length > 12 && txt.substring(8, 12) in
@@ -1167,8 +1415,26 @@ object Service {
                     val remoteSize = if (file.size > 0) file.size else file.expectedSize
                     var format: String? = null; var plainSize = remoteSize
                     try {
-                        val head = Td.downloadRange(file.id, 0, minOf(44L, remoteSize).toInt())
+                        val head = Td.downloadRange(file.id, 0, minOf(80L, remoteSize).toInt())
                         when {
+                            Crypto.isWdfd(head) -> { format = "WDFD"
+                                plainSize = maxOf(0, remoteSize - 100)
+                                // Tamaño en claro exacto del WDF2
+                                // interior, para el patrón de troceo.
+                                for ((p1, p2) in passwordCandidates(ctx, chatId)) {
+                                    if (p2.isEmpty()) continue
+                                    try {
+                                        val outer = Crypto.GcmCtr(p2,
+                                            head.copyOfRange(4, 20),
+                                            head.copyOfRange(20, 36))
+                                        val innerHead = outer.decrypt(0,
+                                            head.copyOfRange(36, minOf(head.size, 80)))
+                                        if (Crypto.isWdf2(innerHead))
+                                            plainSize = Crypto.parse2(innerHead,
+                                                remoteSize - 52).plainSize
+                                        break
+                                    } catch (e: Exception) { }
+                                } }
                             Crypto.isWdf2(head) -> { format = "WDF2"
                                 plainSize = Crypto.parse2(head, remoteSize).plainSize }
                             Crypto.isWdf1(head) -> { format = "WDF1"
@@ -1358,8 +1624,17 @@ object Service {
         try {
             if (e.previewMessageId != 0L) { val f = Td.downloadWhole(chatId, e.previewMessageId)
                 val head = ByteArray(4); f.inputStream().use { it.read(head) }
-                val bytes = if (Crypto.isWdf1(head)) Crypto.decrypt1(f.readBytes(), password) else f.readBytes()
-                if (applyBmp(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))) return true }
+                var bytes: ByteArray? = null
+                if (!Crypto.isWdf1(head) && !Crypto.isWdfd(head)) bytes = f.readBytes()
+                else for ((p1, p2) in passwordCandidates(ctx, chatId)) {
+                    try { val out = java.io.ByteArrayOutputStream()
+                        f.inputStream().use { i -> Crypto.decodeTo(i, out, p1, p2) }
+                        bytes = out.toByteArray(); break
+                    } catch (x: Exception) { }
+                }
+                if (bytes != null &&
+                    applyBmp(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)))
+                    return true }
         } catch (x: Exception) { }
         val msgIds = (listOf(e.originalMessageId) + e.parts.map { it.messageId }).filter { it != 0L }.distinct()
         for (mid in msgIds) {

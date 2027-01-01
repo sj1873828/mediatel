@@ -199,6 +199,23 @@ object Store {
     fun hasChannelPassword(c: Context, chatId: Long) = channelPassword(c, chatId).isNotEmpty()
     fun effectivePassword(c: Context, chatId: Long): String =
         channelPassword(c, chatId).ifEmpty { secret(c, "encryption_password") }
+    // Segunda contraseña (doble cifrado WDFD/WDCAT v2, como
+    // cloudtel): opcional, general o propia del canal. Vacía =
+    // cifrado simple de siempre.
+    fun channelPassword2(c: Context, chatId: Long) =
+        secret(c, "channel_password_2_$chatId")
+    fun effectivePassword2(c: Context, chatId: Long): String =
+        channelPassword2(c, chatId).ifEmpty { secret(c, "encryption_password_2") }
+    // Contraseñas anteriores: al cambiar una en Ajustes se guarda
+    // la antigua aquí para que «Sincronizar todo y reescribir
+    // cifrado» pueda abrir lo cifrado con ella y reescribirlo con
+    // la nueva; se borra cuando la reescritura termina sin errores.
+    fun putSecretCapturingPrev(c: Context, key: String, prevKey: String,
+                               value: String) {
+        val old = secret(c, key)
+        if (old.isNotEmpty() && old != value) putSecret(c, prevKey, old)
+        putSecret(c, key, value)
+    }
     // Contraseña de acceso al canal (1.0.5): independiente de la
     // de cifrado. Nunca se guarda en claro: solo un verificador
     // PBKDF2-HMAC-SHA256 con sal, cifrado además con el Keystore.

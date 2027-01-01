@@ -68,7 +68,8 @@ private class RangeDownloader(private val fileId: Int, private val fileSize: Lon
 // Lector de un trozo: detecta WDF2/WDF1/claro una sola vez y sirve
 // bloques en claro de 1 MiB con caché.
 private class PartReader(
-    private val chatId: Long, private val part: Part, private val password: String
+    private val chatId: Long, private val part: Part, private val password: String,
+    private val password2: String = ""
 ) {
     private val lock = Any()
     private val cache = ChunkCache()
@@ -78,11 +79,17 @@ private class PartReader(
     private var header: Crypto.H2? = null
     private var decryptor: Crypto.Dec2? = null
     private var wdf1Plain: ByteArray? = null
+    // Doble cifrado WDFD: capa exterior WDF1 (segunda contraseña)
+    // atravesada por rangos CTR hasta el interior WDF2/WDF1.
+    private var outerCtr: Crypto.GcmCtr? = null
+    private var innerCtr: Crypto.GcmCtr? = null
+    private var doublePlainSize = -1L
     private var plain = false
     private var opened = false
 
     val plainSize: Long get() = when {
         header != null -> header!!.plainSize
+        doublePlainSize >= 0 -> doublePlainSize
         wdf1Plain != null -> wdf1Plain!!.size.toLong()
         part.size > 0 -> part.size
         else -> 0
@@ -93,9 +100,34 @@ private class PartReader(
         val (fid, remoteSize) = Td.fileRef(chatId, part.messageId)
         fileId = fid
         val dl = RangeDownloader(fid, remoteSize); downloader = dl
-        val headLen = if (remoteSize in 1..43) remoteSize.toInt() else 44
+        val headLen = if (remoteSize in 1..79) remoteSize.toInt() else 80
         val head = dl.downloadRange(0, headLen)
         when {
+            Crypto.isWdfd(head) -> {
+                require(password2.isNotEmpty()) {
+                    "Este archivo lleva doble cifrado: pon la segunda " +
+                    "contraseña en Ajustes" }
+                val outer = Crypto.GcmCtr(password2, head.copyOfRange(4, 20),
+                    head.copyOfRange(20, 36))
+                outerCtr = outer
+                val innerHead = outer.decrypt(0,
+                    head.copyOfRange(36, minOf(head.size, 80)))
+                when {
+                    Crypto.isWdf2(innerHead) -> {
+                        val h = Crypto.parse2(innerHead, remoteSize - 52)
+                        header = h; decryptor = Crypto.Dec2(h, password)
+                    }
+                    Crypto.isWdf1(innerHead) -> {
+                        innerCtr = Crypto.GcmCtr(password,
+                            innerHead.copyOfRange(4, 20),
+                            innerHead.copyOfRange(20, 32))
+                        doublePlainSize = if (part.size > 0) part.size
+                            else maxOf(0, remoteSize - 100)
+                    }
+                    else -> doublePlainSize = if (part.size > 0) part.size
+                        else maxOf(0, remoteSize - 52)
+                }
+            }
             Crypto.isWdf2(head) -> {
                 val h = Crypto.parse2(head, remoteSize)
                 header = h; decryptor = Crypto.Dec2(h, password)
@@ -115,10 +147,30 @@ private class PartReader(
             cache.get(index)?.let { return it }
             open()
             val out: ByteArray = when {
+                header != null && outerCtr != null -> {
+                    // WDFD con WDF2 interior: rango exterior ->
+                    // bloque interior -> claro verificado por su tag.
+                    val h = header!!
+                    val innerOff = h.cipherOff(index)
+                    val len = h.plainLen(index) + 16
+                    val outerCipher = downloader!!.downloadRange(36 + innerOff, len)
+                    decryptor!!.chunk(index, outerCtr!!.decrypt(innerOff, outerCipher))
+                }
                 header != null -> {
                     val h = header!!
                     val cipher = downloader!!.downloadRange(h.cipherOff(index), h.plainLen(index) + 16)
                     decryptor!!.chunk(index, cipher)
+                }
+                outerCtr != null -> {
+                    // WDFD con WDF1 interior (o claro): dos capas
+                    // CTR por rangos, sin descargar el trozo entero.
+                    val offset = index * Crypto.BLOCK
+                    val len = minOf(Crypto.BLOCK.toLong(),
+                        plainSize - offset).toInt()
+                    val innerOff = if (innerCtr != null) 32 + offset else offset
+                    val outerCipher = downloader!!.downloadRange(36 + innerOff, len)
+                    val innerCipher = outerCtr!!.decrypt(innerOff, outerCipher)
+                    innerCtr?.decrypt(offset, innerCipher) ?: innerCipher
                 }
                 wdf1Plain != null -> {
                     val all = wdf1Plain!!
@@ -161,7 +213,8 @@ private class PartReader(
 }
 
 // Archivo completo (uno o varios trozos) como un solo flujo en claro.
-class EntryReader(private val chatId: Long, private val entry: Entry, private val password: String) {
+class EntryReader(private val chatId: Long, private val entry: Entry,
+                  private val password: String, private val password2: String = "") {
     private val parts: List<Part> = entry.parts.ifEmpty {
         listOf(Part(entry.originalMessageId, null, null, null, entry.size, 0, entry.format))
     }
@@ -175,7 +228,7 @@ class EntryReader(private val chatId: Long, private val entry: Entry, private va
     val chunkSize: Int = Crypto.BLOCK
 
     private fun readerFor(i: Int): PartReader =
-        readers[i] ?: PartReader(chatId, parts[i], password).also { readers[i] = it }
+        readers[i] ?: PartReader(chatId, parts[i], password, password2).also { readers[i] = it }
     // Al avanzar a un trozo nuevo, el anterior ya reproducido se
     // borra de la caché de TDLib en segundo plano: streaming real,
     // sin acumular la película entera en el almacenamiento.

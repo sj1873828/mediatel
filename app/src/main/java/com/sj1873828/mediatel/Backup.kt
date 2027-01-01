@@ -36,7 +36,10 @@ object WdFotosBackup {
         "telegram_api_id" to "api_id",
         "telegram_api_hash" to "api_hash",
         "telegram_phone" to "phone",
-        "encryption_password_secure" to "encryption_password"
+        "encryption_password_secure" to "encryption_password",
+        // Segunda contraseña del doble cifrado: viaja dentro de la
+        // copia cifrada, como en cloudtel.
+        "encryption_password_2_secure" to "encryption_password_2"
     )
 
     private fun rawPrefs(context: Context) =
@@ -164,7 +167,11 @@ object WdFotosBackup {
         for (key in Store.rawSecretKeys(context)) {
             // Las contraseñas por canal se exportan desde el estado
             // actual (abajo), no desde una copia anterior.
-            if (key.startsWith("mediatel_channel_password_") || key.startsWith("mediatel_channel_access_")) continue
+            if (key.startsWith("mediatel_channel_password_") ||
+                key.startsWith("mediatel_channel_password2_") ||
+                key.startsWith("mediatel_channel_access_") ||
+                key.startsWith("mediatel_password_prev") ||
+                key.startsWith("mediatel_password2_prev")) continue
             val value = Store.secret(context, "raw_$key")
             if (value.isNotEmpty()) secure.put(key, value)
         }
@@ -173,6 +180,8 @@ object WdFotosBackup {
         for (channel in channels) {
             val value = Store.channelPassword(context, channel.chatId)
             if (value.isNotEmpty()) secure.put("mediatel_channel_password_${channel.chatId}", value)
+            val value2 = Store.channelPassword2(context, channel.chatId)
+            if (value2.isNotEmpty()) secure.put("mediatel_channel_password2_${channel.chatId}", value2)
             // Contraseña de acceso: viaja solo su verificador
             // PBKDF2 (nunca la contraseña), como clave extra
             // dentro de la copia cifrada.
@@ -183,6 +192,12 @@ object WdFotosBackup {
             val value = Store.secret(context, storeKey)
             if (value.isNotEmpty()) secure.put(phoKey, value)
         }
+        // Contraseñas anteriores, para poder reescribir el cifrado
+        // en el otro dispositivo tras importar.
+        val prev = Store.secret(context, "encryption_password_prev")
+        if (prev.isNotEmpty()) secure.put("mediatel_password_prev", prev)
+        val prev2 = Store.secret(context, "encryption_password_2_prev")
+        if (prev2.isNotEmpty()) secure.put("mediatel_password2_prev", prev2)
         val webdavPass = Store.secret(context, "webdav_password")
         if (webdavPass.isNotEmpty()) secure.put("mediatel_webdav_password", webdavPass)
         val botChat = Store.get(context, "bot_chat_id")
@@ -192,7 +207,7 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.29")
+            .put("appVersion", "mediatel-1.0.56")
             .put("prefs", prefMap)
             .put("secure", secure)
     }
@@ -519,16 +534,38 @@ object WdFotosBackup {
                     key == "telegram_chat_id" -> Store.put(context, "bot_chat_id", value)
                     key == "mediatel_webdav_password" ->
                         Store.putSecret(context, "webdav_password", value)
+                    key.startsWith("mediatel_channel_password2_") ->
+                        key.removePrefix("mediatel_channel_password2_").toLongOrNull()?.let {
+                            Store.putSecretCapturingPrev(context,
+                                "channel_password_2_$it",
+                                "channel_password_2_prev_$it", value) }
                     key.startsWith("mediatel_channel_password_") ->
                         key.removePrefix("mediatel_channel_password_").toLongOrNull()?.let {
-                            Store.putSecret(context, "channel_password_$it", value) }
+                            Store.putSecretCapturingPrev(context,
+                                "channel_password_$it",
+                                "channel_password_prev_$it", value) }
+                    key == "mediatel_password_prev" ->
+                        Store.putSecret(context, "encryption_password_prev", value)
+                    key == "mediatel_password2_prev" ->
+                        Store.putSecret(context, "encryption_password_2_prev", value)
                     key.startsWith("mediatel_channel_access_") ->
                         key.removePrefix("mediatel_channel_access_").toLongOrNull()?.let {
                             Store.putAccessVerifier(context, it, value) }
-                    secureMap.containsKey(key) ->
-                        Store.putSecret(context, secureMap[key]!!, value)
+                    secureMap.containsKey(key) -> {
+                        val target = secureMap[key]!!
+                        if (target.startsWith("encryption_password"))
+                            Store.putSecretCapturingPrev(context, target,
+                                target + "_prev", value)
+                        else Store.putSecret(context, target, value)
+                    }
                     key == "encryption_password" ->
-                        Store.putSecret(context, "encryption_password", value)
+                        Store.putSecretCapturingPrev(context,
+                            "encryption_password",
+                            "encryption_password_prev", value)
+                    key == "encryption_password_2" ->
+                        Store.putSecretCapturingPrev(context,
+                            "encryption_password_2",
+                            "encryption_password_2_prev", value)
                 }
             }
             Store.saveRawSecretKeys(context, rawKeys)

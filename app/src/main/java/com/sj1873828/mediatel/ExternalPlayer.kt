@@ -150,7 +150,8 @@ object ExternalPlayer {
     fun serveUrl(ctx: Context, channel: Channel, entry: Entry): Pair<Uri?, String?> {
         if (entry.type == "image" || entry.type == "other")
             return null to "El reproductor es para vídeo y audio; este archivo es de otro tipo."
-        reader = EntryReader(channel.chatId, entry, Store.effectivePassword(ctx, channel.chatId))
+        reader = EntryReader(channel.chatId, entry, Store.effectivePassword(ctx, channel.chatId),
+            Store.effectivePassword2(ctx, channel.chatId))
         if (reader!!.plainSize <= 0)
             return null to "No se conoce el tamaño del archivo en el catálogo: sincroniza el canal o usa Descargar."
         token = UUID.randomUUID().toString()

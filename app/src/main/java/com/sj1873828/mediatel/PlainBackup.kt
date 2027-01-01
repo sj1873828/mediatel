@@ -40,7 +40,7 @@ object PlainBackup {
             .append("contraseñas tal como están guardadas en este dispositivo. Guárdalo en un sitio ")
             .append("seguro, no lo compartas y no lo subas a Telegram ni a ningún servidor.\n\n")
         line(out, "Generado", stamp)
-        line(out, "Aplicación", "mediatel 1.0.20")
+        line(out, "Aplicación", "mediatel 1.0.56")
         line(out, "Tipo de dispositivo", Store.get(context, "device_type", "movil"))
         out.append("\n## Cuenta y credenciales de Telegram\n\n")
         secret(out, "api_id", Store.secret(context, "api_id"))
@@ -59,6 +59,7 @@ object PlainBackup {
         out.append("\n## Cifrado, subida y WebDAV\n\n")
         line(out, "Cifrar al subir", if (Store.getBool(context, "encrypt", true)) "sí" else "no")
         secret(out, "Contraseña de cifrado general", Store.secret(context, "encryption_password"))
+        secret(out, "Segunda contraseña general (doble cifrado)", Store.secret(context, "encryption_password_2"))
         line(out, "Tamaño de troceo (MB)", Store.getInt(context, "chunk_mb", 1))
         line(out, "Segundo de captura de preview", Store.getInt(context, "capture_sec", 30))
         line(out, "URL WebDAV", Store.get(context, "webdav_url"))
@@ -78,6 +79,9 @@ object PlainBackup {
             val own = Store.channelPassword(context, ch.chatId)
             if (own.isEmpty()) out.append("- Contraseña de cifrado propia: (sin guardar; usa la general)\n\n")
             else secret(out, "Contraseña de cifrado propia", own)
+            val own2 = Store.channelPassword2(context, ch.chatId)
+            if (own2.isEmpty()) out.append("- Segunda contraseña propia: (sin guardar; usa la segunda general si la hay)\n\n")
+            else secret(out, "Segunda contraseña propia (doble cifrado)", own2)
             val access = Store.accessVerifier(context, ch.chatId)
             if (access.isEmpty()) out.append("- Contraseña de acceso: no está protegido\n\n")
             else {
@@ -91,6 +95,7 @@ object PlainBackup {
             "telegram_phone", "encryption_password_secure", "mediatel_webdav_password", "telegram_chat_id")
         val extra = Store.rawSecretKeys(context).filter {
             it !in known && !it.startsWith("mediatel_channel_password_") &&
+                !it.startsWith("mediatel_channel_password2_") &&
                 !it.startsWith("mediatel_channel_access_")
         }.map { it to Store.secret(context, "raw_$it") }.filter { it.second.isNotEmpty() }
         if (extra.isNotEmpty()) {

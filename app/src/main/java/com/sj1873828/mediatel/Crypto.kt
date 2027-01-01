@@ -28,6 +28,14 @@ object Crypto {
     }
     fun isWdf1(b: ByteArray) = b.size >= 4 && String(b, 0, 4) == "WDF1"
     fun isWdf2(b: ByteArray) = b.size >= 4 && String(b, 0, 4) == "WDF2"
+    // WDFD: doble cifrado opcional, mismo formato que cloudtel
+    // (Ángel, 2027-01-01). Marca WDFD + WDF1 exterior con la
+    // segunda contraseña envolviendo el interior con la primera:
+    // WDF1 si no es streaming y WDF2 si es vídeo/audio, para que
+    // el reproductor siga buscando por bloques sin descargar el
+    // trozo entero. Sin segunda contraseña se sigue escribiendo
+    // WDF1/WDF2 normal, compatible con ytdltel/wdFotos.
+    fun isWdfd(b: ByteArray) = b.size >= 4 && String(b, 0, 4) == "WDFD"
 
     fun encrypt1(plain: ByteArray, password: String): ByteArray {
         val salt = ByteArray(16).also(rnd::nextBytes); val nonce = ByteArray(12).also(rnd::nextBytes)
@@ -110,6 +118,104 @@ object Crypto {
         }
         override fun close() { input.close() }
     }
+
+    // Cifra en WDF1 o, con segunda contraseña, en WDFD (exterior
+    // con la segunda envolviendo un WDF1 interior con la primera),
+    // en streaming y con el formato exacto de cloudtel.
+    class EncryptOutputStream(out: OutputStream, password: String,
+                              password2: String) : OutputStream() {
+        private val outer: Encrypt1OutputStream?
+        private val inner: Encrypt1OutputStream
+        init {
+            if (password2.isEmpty()) {
+                outer = null; inner = Encrypt1OutputStream(out, password)
+            } else {
+                out.write("WDFD".toByteArray())
+                outer = Encrypt1OutputStream(out, password2)
+                inner = Encrypt1OutputStream(outer, password)
+            }
+        }
+        override fun write(b: Int) { inner.write(b) }
+        override fun write(b: ByteArray, off: Int, len: Int) { inner.write(b, off, len) }
+        override fun flush() { inner.flush() }
+        override fun close() { inner.finish(); outer?.finish(); inner.close() }
+    }
+    // WDF2 con doble cifrado: interior WDF2 (bloques de 1 MiB con
+    // su tag, acceso aleatorio) envuelto en el WDF1 exterior de la
+    // segunda contraseña, con marca WDFD delante.
+    fun encrypt2Double(input: InputStream, output: OutputStream,
+                       plainSize: Long, password: String, password2: String) {
+        output.write("WDFD".toByteArray())
+        val outer = Encrypt1OutputStream(output, password2)
+        encrypt2(input, outer, plainSize, password)
+        outer.finish(); output.flush()
+    }
+    // Descifra WDF2 en streaming bloque a bloque.
+    fun decrypt2To(input: InputStream, out: OutputStream, password: String) {
+        val head = ByteArray(44); var read = 0
+        while (read < 44) { val n = input.read(head, read, 44 - read)
+            require(n > 0) { "No es un archivo cifrado WDF2" }; read += n }
+        val h = parse2(head); val d = Dec2(h, password)
+        for (i in 0 until h.chunks) {
+            val buf = ByteArray(h.plainLen(i) + 16); var r = 0
+            while (r < buf.size) { val n = input.read(buf, r, buf.size - r)
+                require(n > 0) { "Archivo WDF2 truncado" }; r += n }
+            out.write(d.chunk(i, buf))
+        }
+        out.flush()
+    }
+    // Descifra un trozo entero a out sea cual sea su formato:
+    // claro, WDF1, WDF2 o WDFD (interior WDF1 o WDF2). Los WDF1/
+    // WDF2 antiguos se leen solo con la primera contraseña aunque
+    // haya segunda puesta; WDFD exige la segunda.
+    fun decodeTo(input: InputStream, out: OutputStream,
+                 password: String, password2: String) {
+        val buffered = java.io.BufferedInputStream(input)
+        val head = ByteArray(4); buffered.mark(8); var read = 0
+        while (read < 4) { val n = buffered.read(head, read, 4 - read)
+            if (n < 0) break; read += n }
+        when {
+            isWdfd(head) -> {
+                require(password2.isNotEmpty()) {
+                    "Este archivo lleva doble cifrado: pon la segunda " +
+                    "contraseña en Ajustes" }
+                decodeTo(Decrypt1InputStream(buffered, password2), out,
+                    password, "")
+            }
+            isWdf1(head) -> { buffered.reset()
+                Decrypt1InputStream(buffered, password).use { it.copyTo(out) } }
+            isWdf2(head) -> { buffered.reset(); decrypt2To(buffered, out, password) }
+            else -> { buffered.reset(); buffered.copyTo(out) }
+        }
+        out.flush()
+    }
+    // AES-GCM es CTR por dentro: con la clave derivada se puede
+    // descifrar un rango suelto sin leer desde el principio
+    // (contador = nonce + 2 + bloque). Sirve para atravesar la
+    // capa exterior WDF1 del WDFD y llegar al bloque WDF2
+    // interior, cuyo tag sí verifica el contenido al reproducir.
+    class GcmCtr(password: String, salt: ByteArray, private val nonce: ByteArray) {
+        private val k = key(password, salt)
+        fun decrypt(offset: Long, cipher: ByteArray): ByteArray {
+            val out = ByteArray(cipher.size)
+            val ecb = Cipher.getInstance("AES/ECB/NoPadding")
+            ecb.init(Cipher.ENCRYPT_MODE, k)
+            var done = 0
+            while (done < cipher.size) {
+                val pos = offset + done
+                val counter = ByteArray(16); nonce.copyInto(counter)
+                p32(counter, 12, 2 + pos / 16)
+                val stream = ecb.doFinal(counter)
+                val within = (pos % 16).toInt()
+                val n = minOf(16 - within, cipher.size - done)
+                for (j in 0 until n)
+                    out[done + j] = (cipher[done + j].toInt() xor
+                        stream[within + j].toInt()).toByte()
+                done += n
+            }
+            return out
+        }
+    }
     fun encryptFile1(input: File, output: File, password: String) { output.writeBytes(encrypt1(input.readBytes(), password)) }
     fun decryptFile1(input: File, output: File, password: String) { output.writeBytes(decrypt1(input.readBytes(), password)) }
 
@@ -157,19 +263,49 @@ object Crypto {
         java.io.RandomAccessFile(input, "r").use { raf -> output.outputStream().use { out ->
             for (i in 0 until h.chunks) { val buf = ByteArray(h.plainLen(i) + 16); raf.seek(h.cipherOff(i)); raf.readFully(buf); out.write(d.chunk(i, buf)) } } }
     }
-    // wdcat.bin: "WDCAT" + versión 1 + 2 reserva + JSON cifrado WDF1
-    fun wdcatEncode(json: String, password: String): ByteArray =
-        "WDCAT".toByteArray() + byteArrayOf(1, 0, 0) + encrypt1(json.toByteArray(Charsets.UTF_8), password)
-    fun wdcatDecode(data: ByteArray, password: String): String {
+    // wdcat.bin: "WDCAT" + versión + 2 reserva + JSON cifrado.
+    // Versión 1 = WDF1 con la primera contraseña; versión 2 =
+    // doble cifrado como cloudtel: WDF1 exterior con la segunda
+    // envolviendo un WDF1 interior con la primera (sin marca
+    // WDFD dentro, lo indica el byte de versión).
+    fun wdcatEncode(json: String, password: String,
+                    password2: String = ""): ByteArray =
+        if (password2.isEmpty())
+            "WDCAT".toByteArray() + byteArrayOf(1, 0, 0) +
+                encrypt1(json.toByteArray(Charsets.UTF_8), password)
+        else
+            "WDCAT".toByteArray() + byteArrayOf(2, 0, 0) +
+                encrypt1(encrypt1(json.toByteArray(Charsets.UTF_8), password),
+                    password2)
+    fun wdcatDecode(data: ByteArray, password: String,
+                    password2: String = ""): String {
         require(data.size > 8 && String(data, 0, 5) == "WDCAT") { "No es wdcat.bin" }
-        return String(decrypt1(data.copyOfRange(8, data.size), password), Charsets.UTF_8)
+        val payload = data.copyOfRange(8, data.size)
+        val plain = when {
+            data[5].toInt() >= 2 -> {
+                require(password2.isNotEmpty()) {
+                    "Este wdcat lleva doble cifrado: pon la segunda " +
+                    "contraseña en Ajustes" }
+                decrypt1(decrypt1(payload, password2), password)
+            }
+            isWdfd(payload) -> {
+                require(password2.isNotEmpty()) {
+                    "Este wdcat lleva doble cifrado: pon la segunda " +
+                    "contraseña en Ajustes" }
+                decrypt1(decrypt1(payload.copyOfRange(4, payload.size),
+                    password2), password)
+            }
+            else -> decrypt1(payload, password)
+        }
+        return String(plain, Charsets.UTF_8)
     }
     // wdcat en streaming desde archivo (1.0.34): el catálogo de
     // Marc pesa ~36 MB cifrado; descifrarlo entero en memoria
     // hacía varias copias de 36 MB y el Fire TV normal (heap
     // 128 MB) cerraba la app con OutOfMemoryError al cargar la
     // configuración. Así solo vive el texto JSON resultante.
-    fun wdcatDecodeFile(file: File, password: String): String {
+    fun wdcatDecodeFile(file: File, password: String,
+                        password2: String = ""): String {
         file.inputStream().buffered().use { input ->
             val head = ByteArray(8); var read = 0
             while (read < 8) {
@@ -177,7 +313,15 @@ object Crypto {
                 require(n > 0) { "No es wdcat.bin" }; read += n
             }
             require(String(head, 0, 5) == "WDCAT") { "No es wdcat.bin" }
-            val plain = Decrypt1InputStream(input, password)
+            // Versión 2 = doble cifrado: exterior con la segunda
+            // contraseña envolviendo el interior con la primera.
+            val plain: InputStream = if (head[5].toInt() >= 2) {
+                require(password2.isNotEmpty()) {
+                    "Este wdcat lleva doble cifrado: pon la segunda " +
+                    "contraseña en Ajustes" }
+                Decrypt1InputStream(Decrypt1InputStream(input, password2),
+                    password)
+            } else Decrypt1InputStream(input, password)
             val out = StringBuilder()
             val buf = ByteArray(64 * 1024)
             while (true) {

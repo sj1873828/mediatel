@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.55 — Autor: Ángel
+// mediatel 1.0.56 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -482,6 +482,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     var deadList by remember { mutableStateOf<List<Service.DeadFile>?>(null) }
     var countResult by remember { mutableStateOf<Service.EncryptedCount?>(null) }
     var confirmRebuild by remember { mutableStateOf(false) }
+    var confirmResync by remember { mutableStateOf(false) }
     var showReorder by remember { mutableStateOf(false) }
     var reorderFor by remember { mutableStateOf<Entry?>(null) }
     var partialRebuild by remember { mutableStateOf(false) }
@@ -677,11 +678,6 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
             TopIcon("‹", "Canales") { onBack() }
             Text(channel.displayName, fontSize = if (tv) 30.sp else 23.sp, fontWeight = FontWeight.Bold, color = OnBg,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
-            if (typeFilter == "multimedia")
-                TopIcon("⟳", "Sincronizar") {
-                    SyncService.start(ctx, channel.chatId, channel.displayName)
-                    status = "Sincronizando en segundo plano: puedes salir de esta " +
-                        "pantalla o de la aplicación y seguirá; el progreso va en la notificación." }
             TopIcon("★", "Favoritos", favOnly) { favOnly = !favOnly }
             Box {
                 TopIcon("⇅", "Ordenar") { sortOpen = true }
@@ -693,15 +689,22 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                     }
                 }
             }
+            // Icono redondo de sincronizar wdcat, como cloudtel:
+            // relee el wdcat del canal y muestra su estructura.
+            TopIcon("⟳", "Sincronizar catálogo (wdcat)", busy) {
+                if (!busy) run("Sincronizando catálogo (wdcat)…") {
+                    if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes para sincronizar")
+                    Service.syncCatalog(ctx, channel.chatId) } }
             TopIcon("🔍", "Buscar", searchOpen) { searchOpen = !searchOpen; if (!searchOpen) query = "" }
             Box {
                 TopIcon("⋮", "Opciones") { menuOpen = true }
                 DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
                     @Composable fun item(label: String, action: () -> Unit) {
                         DropdownMenuItem(text = { Text(label) }, onClick = { menuOpen = false; action() }) }
-                    item("Actualizar") { run("Leyendo wdcat.bin del canal…") {
-                        if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes para actualizar")
-                        Service.refreshChannel(ctx, channel.chatId) } }
+                    item("Sincronizar catálogo (wdcat)") { run("Sincronizando catálogo (wdcat)…") {
+                        if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes para sincronizar")
+                        Service.syncCatalog(ctx, channel.chatId) } }
+                    item("Sincronizar todo y reescribir cifrado") { confirmResync = true }
                     item("Reconstruir wdcat") { confirmRebuild = true }
                     item("Reconstruir wdcat parcialmente") { partialRebuild = true }
                     if (typeFilter == "multimedia")
@@ -940,6 +943,28 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                 Service.rebuildCatalog(ctx, channel.chatId, cat, firstCover) {
                     st -> scope.launch { status = st; coverTick++ } } } }) { Text("Reconstruir") } },
         dismissButton = { TextButton(onClick = { confirmRebuild = false }) { Text("Cancelar") } })
+    if (confirmResync) AlertDialog(onDismissRequest = { confirmResync = false },
+        title = { Text("Sincronizar todo y reescribir cifrado") },
+        text = { Text("Resincroniza todo el contenido de este canal: lo que no esté " +
+            "cifrado se cifra, y si pusiste una segunda contraseña nueva o cambiaste " +
+            "alguna, se reescribe todo con las nuevas contraseñas y se guarda en el " +
+            "wdcat. Cada archivo se descarga, se vuelve a subir troceado y cifrado, " +
+            "el wdcat se actualiza al momento y solo después se borran sus trozos " +
+            "antiguos. Puede tardar según el tamaño del canal.", color = Muted) },
+        confirmButton = { TextButton(onClick = { confirmResync = false
+            run("Sincronizando todo y reescribiendo cifrado…") {
+                if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                // Primero el wdcat manda: estructura correcta y
+                // después la reescritura sobre ese catálogo.
+                try { Service.syncCatalog(ctx, channel.chatId) }
+                catch (e: Exception) { if (Service.lastCatalogFound > 0) throw e }
+                val fresh = Store.loadCatalog(ctx, channel.chatId)
+                cat.entries.clear(); cat.entries.addAll(fresh.entries)
+                cat.playlists.clear(); cat.playlists.addAll(fresh.playlists)
+                cat.revision = fresh.revision
+                Service.resyncRewrite(ctx, channel.chatId, cat) {
+                    st -> scope.launch { status = st } } } }) { Text("Sincronizar todo") } },
+        dismissButton = { TextButton(onClick = { confirmResync = false }) { Text("Cancelar") } })
     if (partialRebuild) AlertDialog(onDismissRequest = { partialRebuild = false },
         title = { Text("Reconstruir wdcat parcialmente") },
         text = { Column {
@@ -1873,7 +1898,8 @@ private fun PlayerScreen(channel: Channel, cat: Catalog, entry: Entry, tv: Boole
                         "sincroniza el canal o vuelve a subirlo."
                     buffering = false
                 }
-                val reader = EntryReader(channel.chatId, entry, Store.effectivePassword(ctx, channel.chatId))
+                val reader = EntryReader(channel.chatId, entry, Store.effectivePassword(ctx, channel.chatId),
+                    Store.effectivePassword2(ctx, channel.chatId))
                 if (reader.plainSize <= 0) {
                     error = "Este archivo figura con tamaño cero en el wdcat y no se puede " +
                         "reproducir: sincroniza el canal o vuelve a subirlo."
@@ -2384,6 +2410,13 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     var botToken by remember { mutableStateOf(Store.secret(ctx, "bot_token")) }
     var encrypt by remember { mutableStateOf(Store.getBool(ctx, "encrypt", true)) }
     var encPass by remember { mutableStateOf(Store.secret(ctx, "encryption_password")) }
+    var encPass2 by remember { mutableStateOf(Store.secret(ctx, "encryption_password_2")) }
+    // Contraseñas por canal en edición: se guardan al guardar
+    // ajustes, no tecla a tecla, para conservar la anterior
+    // entera y poder reescribir el cifrado con la nueva.
+    val chPassEdits = remember { mutableStateMapOf<Long, String>() }
+    val chPass2Edits = remember { mutableStateMapOf<Long, String>() }
+    var confirmResyncChannel by remember { mutableStateOf<Channel?>(null) }
     var chunkMb by remember { mutableStateOf(Store.getInt(ctx, "chunk_mb", 1).toString()) }
     var captureSec by remember { mutableStateOf(Store.getInt(ctx, "capture_sec", 30).toString()) }
     var cacheMb by remember { mutableStateOf(Store.getInt(ctx, "cache_limit_mb", 250).toString()) }
@@ -2405,7 +2438,15 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Store.put(ctx, "device_type", device)
         Store.putSecret(ctx, "api_id", apiId.trim()); Store.putSecret(ctx, "api_hash", apiHash.trim())
         Store.putSecret(ctx, "phone", phone.trim()); Store.putSecret(ctx, "bot_token", botToken.trim())
-        Store.putBool(ctx, "encrypt", encrypt); Store.putSecret(ctx, "encryption_password", encPass)
+        Store.putBool(ctx, "encrypt", encrypt)
+        Store.putSecretCapturingPrev(ctx, "encryption_password",
+            "encryption_password_prev", encPass)
+        Store.putSecretCapturingPrev(ctx, "encryption_password_2",
+            "encryption_password_2_prev", encPass2)
+        for ((id, v) in chPassEdits) Store.putSecretCapturingPrev(ctx,
+            "channel_password_$id", "channel_password_prev_$id", v)
+        for ((id, v) in chPass2Edits) Store.putSecretCapturingPrev(ctx,
+            "channel_password_2_$id", "channel_password_2_prev_$id", v)
         Store.putInt(ctx, "chunk_mb", chunkMb.toIntOrNull()?.coerceIn(1, 1900) ?: 1)
         Store.putInt(ctx, "capture_sec", captureSec.toIntOrNull()?.coerceIn(0, 3600) ?: 30)
         Store.putInt(ctx, "cache_limit_mb", cacheMb.toIntOrNull()?.coerceIn(50, 8192) ?: 250)
@@ -2528,7 +2569,10 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     fun refreshFromStore() {
         channels = Store.channels(ctx); apiId = Store.secret(ctx, "api_id"); apiHash = Store.secret(ctx, "api_hash")
         phone = Store.secret(ctx, "phone"); botToken = Store.secret(ctx, "bot_token")
-        encPass = Store.secret(ctx, "encryption_password"); encrypt = Store.getBool(ctx, "encrypt", true)
+        encPass = Store.secret(ctx, "encryption_password")
+        encPass2 = Store.secret(ctx, "encryption_password_2")
+        chPassEdits.clear(); chPass2Edits.clear()
+        encrypt = Store.getBool(ctx, "encrypt", true)
         chunkMb = Store.getInt(ctx, "chunk_mb", 1).toString(); captureSec = Store.getInt(ctx, "capture_sec", 30).toString()
         webdavUrl = Store.get(ctx, "webdav_url"); webdavUser = Store.get(ctx, "webdav_user")
         webdavPass = Store.secret(ctx, "webdav_password")
@@ -2666,6 +2710,27 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                     Service.deleteWdcat(ctx, ch.chatId) } }) { Text("Sí, borrar") } },
             dismissButton = { TextButton(onClick = { confirmDeleteWdcat = null }) { Text("Cancelar") } })
     }
+    if (confirmResyncChannel != null) {
+        val ch = confirmResyncChannel!!
+        AlertDialog(onDismissRequest = { confirmResyncChannel = null },
+            title = { Text("Sincronizar todo y reescribir cifrado") },
+            text = { Text("Resincroniza todo el contenido de «${ch.displayName}»: lo que " +
+                "no esté cifrado se cifra, y si pusiste una segunda contraseña nueva o " +
+                "cambiaste alguna, se reescribe todo con las nuevas contraseñas y se " +
+                "guarda en el wdcat. Cada archivo se descarga, se vuelve a subir " +
+                "troceado y cifrado, el wdcat se actualiza al momento y solo después " +
+                "se borran sus trozos antiguos. Puede tardar según el tamaño del canal.",
+                color = Muted) },
+            confirmButton = { TextButton(onClick = { confirmResyncChannel = null
+                run("Sincronizando todo y reescribiendo cifrado en ${ch.displayName}…") {
+                    if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                    try { Service.syncCatalog(ctx, ch.chatId) }
+                    catch (e: Exception) { if (Service.lastCatalogFound > 0) throw e }
+                    val cat = Store.loadCatalog(ctx, ch.chatId)
+                    Service.resyncRewrite(ctx, ch.chatId, cat) {
+                        st -> scope.launch { status = st } } } }) { Text("Sincronizar todo") } },
+            dismissButton = { TextButton(onClick = { confirmResyncChannel = null }) { Text("Cancelar") } })
+    }
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(if (tv) 34.dp else 16.dp).verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = Alignment.CenterVertically) { Pill("‹ Volver") { saveAll(); onBack() }
             Spacer(Modifier.width(12.dp)); Text("Ajustes", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = OnBg) }
@@ -2708,13 +2773,25 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                 Text("Mensajes por tanda al sincronizar (defecto 1000, para evitar baneos " +
                     "en canales enormes). El avance se guarda en el wdcat y la siguiente " +
                     "sincronización continúa desde ahí.", color = Muted, modifier = Modifier.padding(top = 4.dp))
-                var chPass by remember(ch.chatId) { mutableStateOf(Store.channelPassword(ctx, ch.chatId)) }
-                RoundedField(chPass, { chPass = it; Store.putSecret(ctx, "channel_password_${ch.chatId}", it) },
+                val chPass = chPassEdits[ch.chatId]
+                    ?: Store.channelPassword(ctx, ch.chatId)
+                RoundedField(chPass, { chPassEdits[ch.chatId] = it },
                     Modifier.fillMaxWidth().padding(top = 10.dp),
                     label = { Text("Contraseña de cifrado de este canal") },
                     placeholder = { Text("Vacío = usa la contraseña general") }, password = true)
                 Text(if (chPass.isEmpty()) "Este canal usa la contraseña general."
                      else "Este canal usa su contraseña propia, distinta de la general.",
+                    color = Muted, modifier = Modifier.padding(top = 4.dp))
+                val chPass2 = chPass2Edits[ch.chatId]
+                    ?: Store.channelPassword2(ctx, ch.chatId)
+                RoundedField(chPass2, { chPass2Edits[ch.chatId] = it },
+                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    label = { Text("Segunda contraseña de este canal (doble cifrado)") },
+                    placeholder = { Text("Vacío = usa la segunda general, si la hay") },
+                    password = true)
+                Text(if (chPass2.isEmpty())
+                        "Sin segunda propia: doble cifrado solo si pusiste la segunda general."
+                     else "Este canal se cifra dos veces: con su contraseña y con esta segunda.",
                     color = Muted, modifier = Modifier.padding(top = 4.dp))
                 var accessOn by remember(ch.chatId) { mutableStateOf(Store.hasAccessPassword(ctx, ch.chatId)) }
                 var accessPass by remember(ch.chatId) { mutableStateOf("") }
@@ -2738,6 +2815,16 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                         "esta contraseña al entrar. Es distinta de la de cifrado: puede ser la misma " +
                         "si quieres, pero son campos separados. Se guarda solo su huella, nunca en claro.",
                         color = Muted, modifier = Modifier.padding(top = 4.dp))
+                }
+                Row(Modifier.padding(top = 10.dp)
+                        .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("⟳ Sincronizar catálogo (wdcat)") { saveAll()
+                        run("Sincronizando catálogo (wdcat) de ${ch.displayName}…") {
+                            if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                            Service.syncCatalog(ctx, ch.chatId) } }
+                    Pill("Sincronizar todo y reescribir cifrado") {
+                        saveAll(); confirmResyncChannel = ch }
                 }
                 Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Pill("Crear wdcat vacío") { saveAll(); confirmCreateWdcat = ch }
@@ -2817,6 +2904,12 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(encrypt, { encrypt = it }); Text("Cifrar al subir (AES-256-GCM)", color = OnBg) }
         Field("Contraseña de cifrado general", encPass, true) { encPass = it }
         Text("La general vale para todos los canales sin contraseña propia. Cada canal puede tener la suya arriba, en su tarjeta.", color = Muted)
+        Field("Segunda contraseña (opcional, doble cifrado)", encPass2, true) { encPass2 = it }
+        Text("Si pones una segunda contraseña, los archivos y el wdcat se cifran dos " +
+            "veces (doble cifrado WDFD, como cloudtel). Lo ya subido con una sola se " +
+            "sigue abriendo; para pasarlo todo a doble, usa en el canal «Sincronizar " +
+            "todo y reescribir cifrado». Si cambias alguna contraseña, esa misma " +
+            "opción reescribe todo con las nuevas y lo guarda en el wdcat.", color = Muted)
         Field("Tamaño de troceo (MB)", chunkMb) { chunkMb = it.filter { c -> c.isDigit() } }
         Text("Previsualización de vídeo", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
         Field("Segundo de captura", captureSec) { captureSec = it.filter { c -> c.isDigit() } }
@@ -2847,7 +2940,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.21 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.56 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

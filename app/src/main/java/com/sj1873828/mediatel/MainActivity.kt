@@ -299,28 +299,17 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>
             coverChannel = null
         }
     }
-    // Al abrir la aplicación: resúmenes locales al instante y,
-    // en segundo plano y de uno en uno para no saturar, lectura
-    // del wdcat de cada canal por si hay archivos nuevos desde
-    // la última sesión; portada y contador se actualizan al
-    // llegar. Nada de parsear todos los catálogos en la interfaz.
+    // Al abrir la aplicación NO se carga ninguna galería: solo
+    // el resumen guardado de cada canal (contador y una
+    // portada). La galería y el wdcat de un canal se cargan al
+    // entrar dentro de ese canal, como pidió Ángel; antes se
+    // parseaban todos los catálogos al abrir y con catálogos
+    // grandes eso cerraba por OutOfMemoryError.
     var summaries by remember { mutableStateOf<Map<Long, Pair<Int, Entry?>>>(emptyMap()) }
     LaunchedEffect(channels) {
         summaries = withContext(Dispatchers.IO) {
             channels.associate { ch ->
-                val c = Store.loadCatalog(ctx, ch.chatId)
-                ch.chatId to (c.entries.size to
-                    c.entries.firstOrNull { it.coverNormal != null || it.coverSmall != null }) } }
-        if (withContext(Dispatchers.IO) { Td.ensure(ctx, 15_000) }) {
-            for (ch in channels) {
-                if (Store.hasAccessPassword(ctx, ch.chatId) && ch.chatId !in unlocked) continue
-                try {
-                    val c = withContext(Dispatchers.IO) { Service.loadChannel(ctx, ch.chatId) }
-                    summaries = summaries + (ch.chatId to (c.entries.size to
-                        c.entries.firstOrNull { it.coverNormal != null || it.coverSmall != null }))
-                } catch (e: Exception) { }
-            }
-        }
+                ch.chatId to Store.catalogSummary(ctx, ch.chatId) } }
     }
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = if (tv) 36.dp else 16.dp, vertical = if (tv) 24.dp else 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

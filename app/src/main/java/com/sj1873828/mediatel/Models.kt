@@ -4,10 +4,14 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.JsonReader
+import android.util.JsonToken
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.OutputStream
+import java.io.Reader
+import java.io.StringReader
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -146,7 +150,7 @@ data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entri
         w("{\"format\":\"cloudtel-wdcat\",\"version\":1,\"revision\":" + revision +
             ",\"updatedAt\":" + JSONObject.quote(updatedAt) +
             ",\"config\":" + (config?.toString() ?: "null") + ",\"nodes\":[")
-        cloudNodeJsons().forEachIndexed { i, n -> if (i > 0) w(","); w(n.toString()) }
+        cloudNodeSequence().forEachIndexed { i, n -> if (i > 0) w(","); w(n.toString()) }
         w("],\"entries\":[")
         entries.forEachIndexed { i, e -> if (i > 0) w(","); w(e.json().toString()) }
         w("],\"playlists\":[")
@@ -163,16 +167,19 @@ data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entri
     }
     // Nodos de cloudtel generados desde las fichas, conservando
     // las carpetas y la papelera que ya hubiera en el wdcat.
-    fun cloudNodeJsons(): List<JSONObject> {
+    fun cloudNodeJsons(): List<JSONObject> = cloudNodeSequence().toList()
+    // Nodos uno a uno al escribir: con miles de fichas, la lista
+    // entera de JSONObject (con portadas) pedía >100 MB y
+    // cerraba por OOM al guardar/publicar el wdcat.
+    fun cloudNodeSequence(): Sequence<JSONObject> = sequence {
         val rawById = cloudNodes.associateBy { it.str("id") }
-        val out = mutableListOf<JSONObject>()
         val entryIds = entries.map { it.id }.toSet()
         for (n in cloudNodes) {
             // Carpetas y papelera de cloudtel se conservan tal
             // cual; un archivo que ya no está en las fichas se
             // borró en mediatel y no debe resucitar en cloudtel.
-            if (n.optBoolean("isDir") || n.optBoolean("trashed")) out.add(n)
-            else if (n.str("id") !in entryIds && entries.isEmpty()) out.add(n)
+            if (n.optBoolean("isDir") || n.optBoolean("trashed")) yield(n)
+            else if (n.str("id") !in entryIds && entries.isEmpty()) yield(n)
         }
         for (e in entries) {
             if (e.id.startsWith("tg-")) continue
@@ -221,9 +228,8 @@ data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entri
                     if (pj.optLong("chatId") == 0L && e.chatId != 0L)
                         pj.put("chatId", e.chatId)
                     put(pj) } })
-            out.add(o)
+            yield(o)
         }
-        return out
     }
     fun json(): String {
         val out = java.io.ByteArrayOutputStream()
@@ -322,22 +328,99 @@ data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entri
                 modifiedAt = n.optLong("modifiedAt"))
             return e
         }
-        fun parse(s: String): Catalog {
-            val o = JSONObject(s); val c = Catalog(o.optLong("revision"), o.str("updatedAt"),
-                syncCursor = o.optLong("syncCursor"), syncScanned = o.optLong("syncScanned"),
-                syncComplete = o.optBoolean("syncComplete"),
-                syncGroupId = o.strOrNull("syncGroupId"),
-                syncGroupTitle = o.strOrNull("syncGroupTitle"),
-                syncGroupSmall = o.strOrNull("syncGroupSmall"),
-                syncGroupNormal = o.strOrNull("syncGroupNormal"))
-            c.config = o.optJSONObject("config")
-            val na = o.optJSONArray("nodes")
-            if (na != null) for (i in 0 until na.length())
-                c.cloudNodes.add(na.getJSONObject(i))
-            val e = o.optJSONArray("entries"); if (e != null) for (i in 0 until e.length()) c.entries.add(Entry.from(e.getJSONObject(i)))
-            val p = o.optJSONArray("playlists"); if (p != null) for (i in 0 until p.length()) { val x = p.getJSONObject(i)
-                val ids = mutableListOf<String>(); val a = x.optJSONArray("entryIds"); if (a != null) for (j in 0 until a.length()) ids.add(a.optString(j))
-                c.playlists.add(Playlist(x.optString("id"), x.optString("name"), ids)) }
+        fun parse(s: String): Catalog = parse(StringReader(s))
+
+        // Parseo en streaming, ficha a ficha (1.0.64): el wdcat
+        // con nodes+entries y portadas embebidas puede pasar de
+        // 100 MB de JSON; cargarlo como String + JSONObject
+        // entero pedía asignaciones de 268 MB (StringBuilder) y
+        // cerraba por OutOfMemoryError al abrir/operar. Aquí el
+        // texto nunca vive entero en memoria: solo cada ficha o
+        // nodo mientras se convierte.
+        fun parse(reader: Reader): Catalog {
+            val c = Catalog()
+            val jr = JsonReader(reader)
+            fun readValue(): Any? = when (jr.peek()) {
+                JsonToken.BEGIN_OBJECT -> {
+                    val o = JSONObject(); jr.beginObject()
+                    while (jr.hasNext()) {
+                        val k = jr.nextName(); val v = readValue()
+                        o.put(k, v ?: JSONObject.NULL)
+                    }
+                    jr.endObject(); o
+                }
+                JsonToken.BEGIN_ARRAY -> {
+                    val a = JSONArray(); jr.beginArray()
+                    while (jr.hasNext()) a.put(readValue() ?: JSONObject.NULL)
+                    jr.endArray(); a
+                }
+                JsonToken.STRING -> jr.nextString()
+                JsonToken.NUMBER -> {
+                    val t = jr.nextString()
+                    t.toLongOrNull() ?: t.toDoubleOrNull() ?: 0L
+                }
+                JsonToken.BOOLEAN -> jr.nextBoolean()
+                JsonToken.NULL -> { jr.nextNull(); null }
+                else -> { jr.skipValue(); null }
+            }
+            fun readObjectArray(onItem: (JSONObject) -> Unit) {
+                if (jr.peek() != JsonToken.BEGIN_ARRAY) { jr.skipValue(); return }
+                jr.beginArray()
+                while (jr.hasNext()) {
+                    val v = readValue()
+                    if (v is JSONObject) onItem(v)
+                }
+                jr.endArray()
+            }
+            jr.beginObject()
+            while (jr.hasNext()) {
+                when (jr.nextName()) {
+                    "revision" -> c.revision =
+                        if (jr.peek() == JsonToken.NUMBER) jr.nextLong()
+                        else { jr.skipValue(); 0L }
+                    "updatedAt" -> c.updatedAt =
+                        if (jr.peek() == JsonToken.STRING) jr.nextString()
+                        else { jr.skipValue(); "" }
+                    "syncCursor" -> c.syncCursor =
+                        if (jr.peek() == JsonToken.NUMBER) jr.nextLong()
+                        else { jr.skipValue(); 0L }
+                    "syncScanned" -> c.syncScanned =
+                        if (jr.peek() == JsonToken.NUMBER) jr.nextLong()
+                        else { jr.skipValue(); 0L }
+                    "syncComplete" -> c.syncComplete =
+                        if (jr.peek() == JsonToken.BOOLEAN) jr.nextBoolean()
+                        else { jr.skipValue(); false }
+                    "syncGroupId" -> c.syncGroupId =
+                        if (jr.peek() == JsonToken.STRING) jr.nextString()
+                        else { jr.skipValue(); null }
+                    "syncGroupTitle" -> c.syncGroupTitle =
+                        if (jr.peek() == JsonToken.STRING) jr.nextString()
+                        else { jr.skipValue(); null }
+                    "syncGroupSmall" -> c.syncGroupSmall =
+                        if (jr.peek() == JsonToken.STRING) jr.nextString()
+                        else { jr.skipValue(); null }
+                    "syncGroupNormal" -> c.syncGroupNormal =
+                        if (jr.peek() == JsonToken.STRING) jr.nextString()
+                        else { jr.skipValue(); null }
+                    "config" -> c.config = readValue() as? JSONObject
+                    "nodes" -> readObjectArray { c.cloudNodes.add(it) }
+                    "entries" -> readObjectArray { c.entries.add(Entry.from(it)) }
+                    "playlists" -> readObjectArray { x ->
+                        val ids = mutableListOf<String>()
+                        val a = x.optJSONArray("entryIds")
+                        if (a != null) for (j in 0 until a.length())
+                            ids.add(a.optString(j))
+                        c.playlists.add(Playlist(
+                            x.optString("id"), x.optString("name"), ids))
+                    }
+                    else -> jr.skipValue()
+                }
+            }
+            jr.endObject()
+            // Drenar hasta el final: verifica la etiqueta GCM del
+            // wdcat cifrado (contraseña incorrecta no pasa).
+            val drain = CharArray(8192)
+            while (reader.read(drain) >= 0) { }
             // Nodos de cloudtel: si no hay fichas (wdcat publicado
             // por cloudtel) se reconstruyen; si hay fichas, los
             // nodos completan carpeta, SHA y portada, y un archivo
@@ -371,6 +454,15 @@ data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entri
                             existing.parts.sortBy { it.index }
                         }
                     }
+                }
+                // La portada del nodo duplica la de la ficha
+                // (preview + extra.coverNormal): ya fusionada, no
+                // se retiene otra copia en memoria; al publicar
+                // se regenera desde la ficha.
+                for (n in c.cloudNodes) if (!n.optBoolean("isDir")) {
+                    n.remove("preview")
+                    n.optJSONObject("extra")?.optJSONObject("mediatel")
+                        ?.remove("coverNormal")
                 }
             }
             return c
@@ -494,7 +586,40 @@ object Store {
             .generateSecret(PBEKeySpec(pass.toCharArray(), salt, 120_000, 256)).encoded
     fun catalogFile(c: Context, chatId: Long) = File(c.filesDir, "catalog-$chatId.json")
     fun loadCatalog(c: Context, chatId: Long): Catalog {
-        val f = catalogFile(c, chatId); return try { if (f.exists()) Catalog.parse(f.readText()) else Catalog() } catch (e: Exception) { Catalog() }
+        val f = catalogFile(c, chatId)
+        return try {
+            if (f.exists()) f.inputStream().buffered()
+                .reader(Charsets.UTF_8).use { Catalog.parse(it) }
+            else Catalog()
+        } catch (e: Exception) { Catalog() }
     }
-    fun saveCatalog(c: Context, chatId: Long, cat: Catalog) { catalogFile(c, chatId).outputStream().buffered().use { cat.writeJson(it) } }
+    fun saveCatalog(c: Context, chatId: Long, cat: Catalog) {
+        catalogFile(c, chatId).outputStream().buffered().use { cat.writeJson(it) }
+        // Resumen para la pantalla principal: contador y una
+        // portada, sin parsear la galería entera al abrir la app
+        // (la galería solo se carga al entrar en el canal).
+        putInt(c, "summary_count_$chatId", cat.entries.size)
+        val cover = cat.entries.firstOrNull {
+            it.coverNormal != null || it.coverSmall != null }
+        put(c, "summary_cover_$chatId",
+            cover?.coverNormal ?: cover?.coverSmall ?: "")
+        put(c, "summary_title_$chatId", cover?.title ?: "")
+    }
+    fun catalogSummary(c: Context, chatId: Long): Pair<Int, Entry?> {
+        val count = getInt(c, "summary_count_$chatId", -1)
+        if (count < 0) {
+            // Sin resumen guardado aún (primera vez tras
+            // actualizar): se parsea una vez y queda guardado.
+            val cat = loadCatalog(c, chatId)
+            if (catalogFile(c, chatId).exists()) saveCatalog(c, chatId, cat)
+            return cat.entries.size to cat.entries.firstOrNull {
+                it.coverNormal != null || it.coverSmall != null }
+        }
+        val cover = get(c, "summary_cover_$chatId")
+        val entry = if (cover.isEmpty()) null else Entry(
+            id = "summary-$chatId",
+            title = get(c, "summary_title_$chatId"),
+            type = "video", coverNormal = cover, coverSmall = cover)
+        return count to entry
+    }
 }

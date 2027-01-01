@@ -149,8 +149,8 @@ object Service {
                         // leyéndose y se republica con las nuevas.
                         var cat: Catalog? = null; var lastError: Throwable? = null
                         for ((p1, p2) in candidates) {
-                            try { cat = Catalog.parse(
-                                Crypto.wdcatDecodeFile(f, p1, p2)); break }
+                            try { cat = Crypto.wdcatReader(f, p1, p2)
+                                .use { Catalog.parse(it) }; break }
                             catch (e: Throwable) { lastError = e }
                         }
                         if (cat == null) throw lastError
@@ -477,12 +477,19 @@ object Service {
     fun webdavRestore(ctx: Context, chatId: Long): Catalog? {
         val c = webdavConn(ctx, webdavName(ctx, chatId), "GET") ?: return null
         if (c.responseCode !in 200..299) return null
-        val bytes = c.inputStream.readBytes(); c.disconnect()
+        // En streaming a un temporal y parseo ficha a ficha:
+        // nada de cargar el wdcat entero como bytes/texto.
+        val tmp = File(ctx.cacheDir, "wdcat-webdav.bin")
+        c.inputStream.use { input ->
+            tmp.outputStream().buffered().use { input.copyTo(it) } }
+        c.disconnect()
         var cat: Catalog? = null; var lastError: Exception? = null
         for ((p1, p2) in passwordCandidates(ctx, chatId)) {
-            try { cat = Catalog.parse(Crypto.wdcatDecode(bytes, p1, p2)); break }
+            try { cat = Crypto.wdcatReader(tmp, p1, p2)
+                .use { Catalog.parse(it) }; break }
             catch (e: Exception) { lastError = e }
         }
+        tmp.delete()
         if (cat == null) throw lastError ?: Exception("No se pudo descifrar la copia wdcat de WebDAV")
         Store.saveCatalog(ctx, chatId, cat); return cat
     }

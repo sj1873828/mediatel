@@ -317,7 +317,16 @@ object Crypto {
     // Acepta lo mismo que cloudtel: WDCAT v1/v2, WDF1 o WDFD
     // directo y un wdcat.json antiguo en claro.
     fun wdcatDecodeFile(file: File, password: String,
-                        password2: String = ""): String {
+                        password2: String = ""): String =
+        wdcatReader(file, password, password2).use { it.readText() }
+
+    // Lector en streaming del JSON del wdcat (1.0.64): el texto
+    // nunca vive entero en memoria. Antes se acumulaba en un
+    // StringBuilder y con un catálogo grande pedía una
+    // asignación de 268 MB: OutOfMemoryError al abrir/operar.
+    // El llamante cierra el lector.
+    fun wdcatReader(file: File, password: String,
+                    password2: String = ""): java.io.Reader {
         val head = ByteArray(8)
         file.inputStream().buffered().use { input ->
             var read = 0
@@ -330,8 +339,9 @@ object Crypto {
             it != ' '.code.toByte() && it != '\n'.code.toByte() &&
             it != '\r'.code.toByte() && it != '\t'.code.toByte() }
         if (first == '{'.code.toByte())
-            return file.readText(Charsets.UTF_8)
-        file.inputStream().buffered().use { input ->
+            return file.inputStream().buffered().reader(Charsets.UTF_8)
+        val input = file.inputStream().buffered()
+        try {
             val isWdcat = String(head, 0, 5) == "WDCAT"
             if (isWdcat) {
                 var skipped = 0
@@ -356,14 +366,10 @@ object Crypto {
                 Decrypt1InputStream(Decrypt1InputStream(input, password2),
                     password)
             } else Decrypt1InputStream(input, password)
-            val out = StringBuilder()
-            val reader = plain.bufferedReader(Charsets.UTF_8)
-            val buf = CharArray(16384)
-            while (true) {
-                val n = reader.read(buf); if (n < 0) break
-                out.append(buf, 0, n)
-            }
-            return out.toString()
+            return plain.bufferedReader(Charsets.UTF_8)
+        } catch (e: Exception) {
+            try { input.close() } catch (x: Exception) { }
+            throw e
         }
     }
 

@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -86,7 +87,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.59 — Autor: Ángel
+// mediatel 1.0.60 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -705,6 +706,15 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                     item("Sincronizar catálogo (wdcat)") { run("Sincronizando catálogo (wdcat)…") {
                         if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes para sincronizar")
                         Service.syncCatalog(ctx, channel.chatId) } }
+                    item("Agregar nuevos archivos") { run("Agregando nuevos archivos…") {
+                        if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes para agregar nuevos archivos")
+                        Service.addNewFiles(ctx, channel.chatId, cat, firstCover) {
+                            st -> scope.launch { status = st } } } }
+                    item(if (multimediaErrors.isNotEmpty() ||
+                            logs.any { it.startsWith("Error") ||
+                                it.contains("Errores (") ||
+                                it.contains("sin título válido") })
+                        "Logs ●" else "Logs") { showLogs = true }
                     item("Sincronizar todo y reescribir cifrado") { confirmResync = true }
                     item("Sincronizar todo y reescribir wdcat") { confirmResyncWdcat = true }
                     item("Reconstruir wdcat") { confirmRebuild = true }
@@ -793,14 +803,11 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                 Pill("Cancelar") { selecting = false; selected = emptySet() }
             }
         }
-        if (busy || status.isNotEmpty()) {
-            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)
-                    .clickable { showLogs = true }) {
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text((if (busy) "⏳ " else "") + status + "  ·  toca para ver el registro",
-                    color = Muted, fontSize = 13.sp, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-            }
+        // En la página principal solo la barra de progreso: el
+        // estado y los errores van a ⋮ → Logs, sin ocupar la
+        // cabecera de la galería.
+        if (busy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 6.dp))
         }
         if (showLogs) {
             androidx.compose.ui.window.Dialog(
@@ -808,13 +815,30 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                 properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
                 Column(Modifier.fillMaxSize().background(Bg).padding(16.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        TopIcon("‹", "Cerrar registro") { showLogs = false }
-                        Text("Registro del proceso", fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                        TopIcon("‹", "Cerrar Logs") { showLogs = false }
+                        Text("Logs", fontSize = 20.sp, fontWeight = FontWeight.Bold,
                             color = OnBg, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
                         if (busy) CircularProgressIndicator(color = Accent, modifier = Modifier.size(22.dp))
                     }
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (multimediaErrors.isNotEmpty()) {
+                            item(key = "logs-multimedia-title") {
+                                Text("Errores en Multimedia (${multimediaErrors.size}): " +
+                                    "se saltaron y se siguió con el resto",
+                                    color = OnBg, fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp) }
+                            itemsIndexed(multimediaErrors, key = { i, line -> "logs-mm-$i-$line" }) { _, line ->
+                                Text("• $line", color = Muted, fontSize = 14.sp) }
+                            item(key = "logs-separator") {
+                                Text("Registro", color = OnBg,
+                                    fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                                    modifier = Modifier.padding(top = 10.dp)) }
+                        }
+                        if (logs.isEmpty() && multimediaErrors.isEmpty())
+                            item(key = "logs-empty") {
+                                Text("Sin registros todavía.", color = Muted,
+                                    fontSize = 14.sp) }
                         items(logs.toList()) { line ->
                             Text(line, color = OnBg, fontSize = 14.sp) }
                     }
@@ -903,14 +927,6 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                     items(shownEntries, key = { it.id }) { e -> EntrySquare(e, selecting, e.id in selected,
                         onClick = { openEntry(e) }, onLong = { menuFor = e }) } }
             }
-        }
-    }
-    if (multimediaErrors.isNotEmpty()) {
-        Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-            Text("Errores en Multimedia (${multimediaErrors.size}): se saltaron y se siguió con el resto",
-                color = OnBg, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            multimediaErrors.take(20).forEach {
-                Text("• $it", color = Muted, fontSize = 13.sp) }
         }
     }
     if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false },

@@ -300,6 +300,50 @@ object Service {
             } else throw e
         }
     }
+    // «Agregar nuevos archivos»: compara primero el wdcat
+    // actual con el wdcat de Telegram (por si otro dispositivo
+    // subió archivos y actualizó el índice) y después mira los
+    // mensajes más recientes del canal hasta llegar a uno ya
+    // conocido, agregando solo los nuevos al principio de la
+    // galería. No amplía hacia mensajes antiguos ni toca el
+    // cursor de la sincronización por tandas.
+    fun addNewFiles(ctx: Context, chatId: Long, cat: Catalog,
+                    firstImageCover: Boolean,
+                    progress: (String) -> Unit): String {
+        progress("Comparando el wdcat actual con Telegram…")
+        val beforeIds = cat.entries.map { it.id }.toSet()
+        var fromWdcat = 0
+        try {
+            val msg = refreshChannel(ctx, chatId)
+            val fresh = Store.loadCatalog(ctx, chatId)
+            cat.entries.clear(); cat.entries.addAll(fresh.entries)
+            cat.playlists.clear(); cat.playlists.addAll(fresh.playlists)
+            cat.revision = fresh.revision; cat.updatedAt = fresh.updatedAt
+            cat.syncCursor = fresh.syncCursor
+            cat.syncScanned = fresh.syncScanned
+            cat.syncComplete = fresh.syncComplete
+            cat.syncGroupId = fresh.syncGroupId
+            cat.syncGroupTitle = fresh.syncGroupTitle
+            cat.syncGroupSmall = fresh.syncGroupSmall
+            cat.syncGroupNormal = fresh.syncGroupNormal
+            fromWdcat = cat.entries.count { it.id !in beforeIds }
+            progress(msg)
+        } catch (e: Exception) {
+            progress("No se pudo comparar con el wdcat de Telegram " +
+                "(${e.message}); sigo buscando en los mensajes recientes…")
+        }
+        progress("Buscando archivos nuevos entre los últimos mensajes del canal…")
+        val added = syncOpen(ctx, chatId, cat, firstImageCover,
+            null, true, progress)
+        val total = fromWdcat + added
+        return if (total == 0)
+            "No hay archivos nuevos: el wdcat y Telegram coinciden " +
+                "(${cat.entries.size} fichas en la galería)."
+        else
+            "Agregados $total archivo(s) nuevo(s): $fromWdcat desde el " +
+                "wdcat de Telegram y $added desde los mensajes recientes. " +
+                "Total ${cat.entries.size} fichas; wdcat actualizado."
+    }
     // Botón de Ajustes «Crear wdcat vacío»: solo si no existe;
     // si ya hay uno, no lo pisa y lo dice.
     fun createWdcatIfMissing(ctx: Context, chatId: Long): String {
@@ -908,7 +952,7 @@ object Service {
         // 2000 y se sincroniza, se agregan los 1000 siguientes
         // al wdcat. No se escanea todo el canal de una vez.
         progress("Leyendo mensajes del canal (máximo ${maxSync(ctx, chatId)} en la galería)…")
-        val total = syncOpen(ctx, chatId, cat, firstImageCover, limitOverride, progress)
+        val total = syncOpen(ctx, chatId, cat, firstImageCover, limitOverride, false, progress)
         progress("Sincronización terminada: $total archivos nuevos, " +
             "${cat.entries.size} fichas en la galería, wdcat actualizado al final del canal." +
             if (cat.syncComplete) " Canal completo." else
@@ -916,7 +960,8 @@ object Service {
         return total
     }
     fun syncOpen(ctx: Context, chatId: Long, cat: Catalog, firstImageCoverIn: Boolean,
-                 limitOverride: Int? = null, progress: (String) -> Unit): Int {
+                 limitOverride: Int? = null, newOnly: Boolean = false,
+                 progress: (String) -> Unit): Int {
         val firstImageCover = firstImageCoverIn ||
             normalizeTypeFilter(Store.channels(ctx)
                 .find { it.chatId == chatId }?.typeFilter) == "multimedia"
@@ -958,7 +1003,7 @@ object Service {
         // desde el cursor guardado, ni uno más ni uno menos.
         // Ampliar hacia el final solo hasta el máximo de
         // Ajustes: lo que falte entre lo ya indexado y el límite.
-        val oldCap = maxOf(0, limit - cat.entries.size)
+        val oldCap = if (newOnly) 0 else maxOf(0, limit - cat.entries.size)
         if (cat.syncCursor != 0L && oldCap > 0) {
             var from = cat.syncCursor
             while (scannedOld < oldCap) {
@@ -1112,12 +1157,18 @@ object Service {
             groupNormal = last?.head?.coverNormal
         }
         val scanned = scannedNew + scannedOld
-        cat.syncScanned += scanned
         val complete = reachedEnd || (cat.syncCursor == 0L && reachedFrontier)
-        if (complete) {
+        if (newOnly) {
+            // Solo novedades: el cursor y el avance de la
+            // sincronización por tandas quedan como estaban.
+            lastSyncInfo = "Nuevos archivos: $added añadido(s) de " +
+                "$scannedNew mensajes recientes revisados."
+        } else if (complete) {
+            cat.syncScanned += scanned
             lastSyncInfo = "Sincronización completa: ${cat.syncScanned} mensajes revisados en total, $added nuevos en esta tanda."
             cat.syncCursor = 0; cat.syncComplete = true; cat.syncScanned = 0
         } else {
+            cat.syncScanned += scanned
             cat.syncCursor = if (oldOldest != 0L) oldOldest else newOldest
             cat.syncComplete = false
             lastSyncInfo = "Tanda de $scanned mensajes ($added nuevos; ${cat.syncScanned} revisados en total). " +

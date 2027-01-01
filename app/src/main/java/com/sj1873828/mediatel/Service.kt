@@ -1074,8 +1074,8 @@ object Service {
                 return when {
                     Crypto.isWdfd(head) -> {
                         require(p2.isNotEmpty()) { "Falta la segunda contraseña" }
-                        val outer = Crypto.GcmCtr(p2, head.copyOfRange(4, 20),
-                            head.copyOfRange(20, 36))
+                        val outer = Crypto.GcmCtr(p2, head.copyOfRange(8, 24),
+                            head.copyOfRange(24, 36))
                         val innerHead = outer.decrypt(0,
                             head.copyOfRange(36, minOf(head.size, 80)))
                         when {
@@ -1263,8 +1263,8 @@ object Service {
                                     if (p2.isEmpty()) continue
                                     try {
                                         val outer = Crypto.GcmCtr(p2,
-                                            head.copyOfRange(4, 20),
-                                            head.copyOfRange(20, 36))
+                                            head.copyOfRange(8, 24),
+                                            head.copyOfRange(24, 36))
                                         val innerHead = outer.decrypt(0,
                                             head.copyOfRange(36, minOf(head.size, 80)))
                                         if (Crypto.isWdf2(innerHead))
@@ -1425,8 +1425,8 @@ object Service {
                                     if (p2.isEmpty()) continue
                                     try {
                                         val outer = Crypto.GcmCtr(p2,
-                                            head.copyOfRange(4, 20),
-                                            head.copyOfRange(20, 36))
+                                            head.copyOfRange(8, 24),
+                                            head.copyOfRange(24, 36))
                                         val innerHead = outer.decrypt(0,
                                             head.copyOfRange(36, minOf(head.size, 80)))
                                         if (Crypto.isWdf2(innerHead))

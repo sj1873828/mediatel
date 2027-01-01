@@ -107,8 +107,8 @@ private class PartReader(
                 require(password2.isNotEmpty()) {
                     "Este archivo lleva doble cifrado: pon la segunda " +
                     "contraseña en Ajustes" }
-                val outer = Crypto.GcmCtr(password2, head.copyOfRange(4, 20),
-                    head.copyOfRange(20, 36))
+                val outer = Crypto.GcmCtr(password2, head.copyOfRange(8, 24),
+                    head.copyOfRange(24, 36))
                 outerCtr = outer
                 val innerHead = outer.decrypt(0,
                     head.copyOfRange(36, minOf(head.size, 80)))

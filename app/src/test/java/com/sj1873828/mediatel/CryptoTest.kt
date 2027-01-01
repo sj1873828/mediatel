@@ -36,8 +36,8 @@ class CryptoTest {
         assertArrayEquals(plain, decode(data, "primera", "segunda"))
         // Seek como el reproductor: capa exterior por rangos CTR
         // hasta el bloque WDF2 interior 1, sin leer desde el inicio.
-        val outer = Crypto.GcmCtr("segunda", data.copyOfRange(4, 20),
-            data.copyOfRange(20, 36))
+        val outer = Crypto.GcmCtr("segunda", data.copyOfRange(8, 24),
+            data.copyOfRange(24, 36))
         val innerHead = outer.decrypt(0, data.copyOfRange(36, 80))
         assertTrue(Crypto.isWdf2(innerHead))
         val h = Crypto.parse2(innerHead, (data.size - 52).toLong())

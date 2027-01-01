@@ -41,7 +41,16 @@ object WdFotosBackup {
         "encryption_password_secure" to "encryption_password",
         // Segunda contraseña del doble cifrado: viaja dentro de la
         // copia cifrada, como en cloudtel.
-        "encryption_password_2_secure" to "encryption_password_2"
+        "encryption_password_2_secure" to "encryption_password_2",
+        // Variantes con el nombre que ya usa mediatel por dentro,
+        // por si la copia las trae así (cloudtel/ytdltel).
+        "phone" to "phone",
+        "api_id" to "api_id",
+        "api_hash" to "api_hash",
+        "bot_token" to "bot_token",
+        "telegram_token" to "bot_token",
+        "encryption_password" to "encryption_password",
+        "encryption_password_2" to "encryption_password_2"
     )
 
     // Nombre con fecha y hora, como pidió Ángel:
@@ -259,7 +268,7 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.62")
+            .put("appVersion", "mediatel-" + Store.appVersion(context))
             .put("prefs", prefMap)
             .put("secure", secure)
     }
@@ -424,21 +433,38 @@ object WdFotosBackup {
 
     data class ImportResult(val channels: Int, val entries: Int,
                             val hasSession: Boolean,
-                            val wdcatError: String = "")
+                            val wdcatError: String = "",
+                            val phoneImported: Boolean = false,
+                            val passwords: Int = 0,
+                            val sessionReady: Boolean = false,
+                            val authState: String = "")
+    private data class AppliedInfo(val channelIds: List<Long>,
+        val phone: String, val apiId: String,
+        val encPass: String, val encPass2: String,
+        val channelPasswords: Map<Long, String>,
+        val channelPasswords2: Map<Long, String>,
+        val passwords: Int)
 
     // Importa en streaming desde archivo, en dos pasadas y sin
-    // cargar la copia entera en memoria (antes readBytes +
-    // decrypt1 + zip + sesión en ByteArray cerraba la app por
-    // OOM en copias grandes). Primera pasada: descifrar y
-    // validar entero (etiqueta GCM incluida) sin tocar nada; si
-    // la contraseña no es, la instalación queda como estaba.
-    // Segunda: aplicar configuración/secretos y sesión tdlib
-    // escribiendo en streaming. El histórico de la copia NO se
-    // aplica: como en cloudtel, la estructura se reconstruye
-    // leyendo el wdcat de cada canal en Telegram, que es la
-    // fuente de verdad (Ángel, 2027-01-01).
+    // cargar la copia entera en memoria. Primera pasada:
+    // descifrar y validar entero (etiqueta GCM incluida) sin
+    // tocar nada; si la contraseña no es, la instalación queda
+    // como estaba. Segunda: aplicar configuración/secretos y
+    // sesión tdlib, verificar releyendo lo guardado (teléfono,
+    // canales y contraseñas) y solo entonces darla por buena.
+    // La galería NO se reconstruye aquí canal a canal: eso
+    // escaneaba el historial y descargaba cada wdcat dentro de
+    // la importación y la dejaba en «Importando…» sin refrescar
+    // teléfono ni canales en pantalla (Ángel, 2027-01-01). Se
+    // borra el catálogo local de cada canal importado y al
+    // abrirlo se reconstruye desde su wdcat de Telegram, que
+    // sigue siendo la fuente de verdad, como en cloudtel.
+    // onProgress cuenta cada fase y onApplied refresca Ajustes
+    // en cuanto la configuración queda aplicada y verificada.
     fun importFile(context: Context, file: File,
-                   password: String): ImportResult {
+                   password: String,
+                   onProgress: (String) -> Unit = {},
+                   onApplied: () -> Unit = {}): ImportResult {
         val head = ByteArray(4)
         file.inputStream().use { input ->
             var read = 0
@@ -449,10 +475,14 @@ object WdFotosBackup {
         }
         if (!Crypto.isWdf1(head))
             throw Exception("El archivo no es una copia cifrada " +
-                "mediatel/.wdfotos (falta la cabecera WDF1)")
-        // Pasada 1: validar.
+                ".mediatel/.wdfotos/.cloudtel (falta la cabecera " +
+                "WDF1). No se ha importado nada")
+        // Pasada 1: validar sin tocar nada.
+        onProgress("Importando: validando la copia cifrada…")
         var meta: JSONObject? = null
         var hasSession = false
+        var historyEntries = 0
+        val historyChannels = LinkedHashMap<Long, String>()
         try {
             file.inputStream().buffered().use { raw ->
                 Crypto.Decrypt1InputStream(raw, password).use { plain ->
@@ -464,6 +494,22 @@ object WdFotosBackup {
                                     JSONObject(String(
                                         readCapped(input, 16 * 1024 * 1024),
                                         Charsets.UTF_8))
+                                entry.name == "wdfotos_telegram.json" ||
+                                entry.name == "mediatel_telegram.json" -> {
+                                    // Canales que constan en el
+                                    // histórico (copia wdFotos sin
+                                    // lista de canales): se leen
+                                    // en streaming, sin aplicar
+                                    // las fichas.
+                                    try {
+                                        val (count, chats) =
+                                            readHistoryChannels(input)
+                                        historyEntries = count
+                                        historyChannels.putAll(chats)
+                                    } catch (e: Exception) {
+                                        skipFully(input)
+                                    }
+                                }
                                 entry.name.startsWith("tdlib/") -> {
                                     hasSession = true; skipFully(input) }
                                 else -> skipFully(input)
@@ -477,51 +523,90 @@ object WdFotosBackup {
         } catch (e: AEADBadTagException) {
             throw Exception("Contraseña de la copia incorrecta: " +
                 "no se ha importado nada")
-        } catch (e: Exception) {
-            if (e.message?.contains("meta.json") == true) throw e
-            throw Exception("Copia dañada o no reconocida: ${e.message}")
+        } catch (e: Throwable) {
+            val msg = e.message ?: e.javaClass.simpleName
+            if (msg.contains("meta.json")) throw Exception(msg +
+                ". No se ha importado nada")
+            throw Exception("Copia dañada o no reconocida: $msg. " +
+                "No se ha importado nada")
         }
         val metaJson = meta
-            ?: throw Exception("Copia no reconocida: falta meta.json")
+            ?: throw Exception("Copia no reconocida: falta " +
+                "meta.json. No se ha importado nada")
         val app = metaJson.optString("app")
-        if (app != "wdFotos" && app != "mediatel")
+        if (app !in listOf("wdFotos", "mediatel", "cloudtel",
+                "ytdltel", "") ||
+            (metaJson.optJSONObject("prefs") == null &&
+             metaJson.optJSONObject("secure") == null))
             throw Exception("Copia no reconocida: no es de " +
-                "wdFotos/ytdltel/mediatel")
+                "wdFotos/mediatel/cloudtel (app: " +
+                app.ifEmpty { "sin app" } +
+                "). No se ha importado nada")
+        // Validar las listas de canales antes de tocar nada: una
+        // lista dañada da error claro aquí, no a mitad.
+        val prefs0 = metaJson.optJSONObject("prefs")
+        if (prefs0 != null) for (key in listOf("mediatel_channels",
+                "cloudtel_chats", "cloudtel_channels", "channels",
+                "chats"))
+            if (prefs0.has(key))
+                parseChannelsValue(prefValue(prefs0.opt(key)).second)
 
-        // Pasada 2: aplicar. La sesión se escribe a una carpeta
-        // temporal y solo sustituye a la actual cuando está
-        // completa; el histórico se salta entero.
-        Td.close()
+        // Pasada 2: sesión a una carpeta temporal primero; la
+        // configuración se aplica y verifica antes de sustituir
+        // la sesión actual, y Telegram solo se cierra si la
+        // copia trae sesión.
+        onProgress("Importando: leyendo la sesión de Telegram " +
+            "de la copia…")
+        val staging = File(context.filesDir, "tdlib-import")
+        staging.deleteRecursively()
         var appliedSession = false
         try {
-            val staging = File(context.filesDir, "tdlib-import")
-            staging.deleteRecursively()
             file.inputStream().buffered().use { raw ->
                 Crypto.Decrypt1InputStream(raw, password).use { plain ->
                     ZipInputStream(plain).use { input ->
                         var entry = input.nextEntry
                         while (entry != null) {
-                            if (!entry.isDirectory) when {
-                                entry.name.startsWith("tdlib/") -> {
-                                    val rel = entry.name.substring(6)
-                                    val target = File(staging, rel)
-                                    if (target.canonicalPath.startsWith(
-                                            staging.canonicalPath)) {
-                                        target.parentFile?.mkdirs()
-                                        BufferedOutputStream(
-                                            target.outputStream()).use { out ->
-                                            input.copyTo(out, 64 * 1024) }
-                                        appliedSession = true
-                                    } else skipFully(input)
-                                }
-                                else -> skipFully(input)
-                            }
+                            if (!entry.isDirectory &&
+                                entry.name.startsWith("tdlib/")) {
+                                val rel = entry.name.substring(6)
+                                val target = File(staging, rel)
+                                if (rel.isNotEmpty() &&
+                                    target.canonicalPath.startsWith(
+                                        staging.canonicalPath)) {
+                                    target.parentFile?.mkdirs()
+                                    BufferedOutputStream(
+                                        target.outputStream()).use { out ->
+                                        input.copyTo(out, 64 * 1024) }
+                                    appliedSession = true
+                                } else skipFully(input)
+                            } else if (!entry.isDirectory)
+                                skipFully(input)
                             entry = input.nextEntry
                         }
                         skipFully(plain)
                     }
                 }
             }
+        } catch (e: Throwable) {
+            staging.deleteRecursively()
+            throw Exception("No se pudo leer la sesión de la " +
+                "copia: ${e.message ?: e.javaClass.simpleName}. " +
+                "No se ha importado nada")
+        }
+        if (appliedSession && Td.started && !Td.close()) {
+            staging.deleteRecursively()
+            throw Exception("Telegram no terminó de cerrar su " +
+                "sesión actual: espera unos segundos y repite " +
+                "la importación. No se ha importado nada")
+        }
+        val applied: AppliedInfo
+        try {
+            onProgress("Importando: aplicando teléfono, canales " +
+                "y contraseñas…")
+            applied = applyMeta(context, metaJson, historyChannels)
+            onProgress("Importando: verificando lo guardado…")
+            verifyApplied(context, applied)
+            try { onApplied() } catch (e: Exception) { }
             if (appliedSession) {
                 val tdlibDir = File(context.filesDir, "tdlib")
                 tdlibDir.deleteRecursively()
@@ -529,211 +614,453 @@ object WdFotosBackup {
                     staging.copyRecursively(tdlibDir, overwrite = true)
                     staging.deleteRecursively()
                 }
+                if (!tdlibDir.walkTopDown().any { it.isFile })
+                    throw Exception("La sesión de la copia no " +
+                        "quedó guardada en el dispositivo")
             } else staging.deleteRecursively()
-            applyMeta(context, metaJson)
         } finally {
             if (Store.secret(context, "api_id").isNotEmpty())
                 Td.start(context)
         }
-
-        // Reconstruir desde el wdcat de cada canal, como
-        // cloudtel: se borra el catálogo local del canal y manda
-        // el wdcat de Telegram (si no hay, se crea vacío; si no
-        // descifra, se avisa y no se usa el histórico importado).
+        // Catálogo local fuera: al abrir cada canal se lee su
+        // wdcat de Telegram y se reconstruye la galería.
         val channels = Store.channels(context)
-        var entries = 0
-        val errors = mutableListOf<String>()
-        if (channels.isNotEmpty()) {
-            if (Td.ensure(context, 30_000)) {
-                for (ch in channels) {
-                    try {
-                        Store.saveCatalog(context, ch.chatId, Catalog())
-                        val cat = Service.loadChannel(context, ch.chatId)
-                        entries += cat.entries.size
-                        if (Service.lastCatalogBroken)
-                            errors.add("${ch.displayName}: " +
-                                Service.lastCatalogError.ifEmpty {
-                                    "no se pudo leer el wdcat" })
-                    } catch (e: Throwable) {
-                        errors.add("${ch.displayName}: ${e.message}")
-                    }
-                }
-            } else errors.add("Sesión de Telegram no activa " +
-                "(${Td.authState}): al abrir cada canal se leerá " +
-                "su wdcat y se reconstruirá la galería")
+        for (ch in channels)
+            try { Store.saveCatalog(context, ch.chatId, Catalog()) }
+            catch (e: Exception) { }
+        onProgress("Importando: comprobando la sesión de " +
+            "Telegram…")
+        val ready = Store.secret(context, "api_id").isNotEmpty() &&
+            Td.ensure(context, 20_000)
+        val note = when {
+            ready -> ""
+            Store.secret(context, "api_id").isEmpty() ->
+                "la copia no trae api_id: rellénalo en Ajustes " +
+                "para conectar Telegram"
+            !hasSession ->
+                "la copia no trae sesión de Telegram guardada " +
+                "(estado: ${Td.authState}): conecta en Ajustes " +
+                "y te pedirá el código"
+            else -> "sesión importada pero aún no activa " +
+                "(estado: ${Td.authState}" +
+                (if (Td.lastError.isNotEmpty())
+                    ", ${Td.lastError}" else "") +
+                "): si pide código o contraseña 2FA, ponlos " +
+                "en Ajustes"
         }
-        return ImportResult(channels.size, entries, hasSession,
-            errors.joinToString(" · "))
+        return ImportResult(channels.size, historyEntries,
+            hasSession, note,
+            phoneImported = applied.phone.isNotEmpty(),
+            passwords = applied.passwords,
+            sessionReady = ready, authState = Td.authState)
     }
 
-    private fun applyMeta(context: Context, meta: JSONObject) {
+    // Valor de una preferencia de la copia: {t,v} como exportan
+    // wdFotos/mediatel/cloudtel, o el valor tal cual si una
+    // copia antigua lo trae sin envolver.
+    private fun prefValue(item: Any?): Pair<String, Any?> {
+        if (item is JSONObject && item.has("t") && item.has("v"))
+            return item.optString("t", "s") to
+                item.opt("v").takeIf { it != JSONObject.NULL }
+        return when (item) {
+            is Boolean -> "b" to item
+            is Int, is Long -> "i" to item
+            is Double, is Float -> "d" to item
+            is JSONArray -> "l" to item
+            null, JSONObject.NULL -> "s" to ""
+            else -> "s" to item.toString()
+        }
+    }
+
+    // Lista de canales de la copia: JSON en texto o arreglo,
+    // chatId numérico o en texto, sin duplicados ni id 0.
+    private fun parseChannelsValue(value: Any?): List<Channel> {
+        val array = when (value) {
+            is JSONArray -> value
+            is String -> {
+                if (value.isBlank()) return emptyList()
+                try { JSONArray(value) } catch (e: Exception) {
+                    throw Exception("La lista de canales de la " +
+                        "copia está dañada y no se puede leer")
+                }
+            }
+            else -> return emptyList()
+        }
+        val out = LinkedHashMap<Long, Channel>()
+        for (i in 0 until array.length()) {
+            val o = array.optJSONObject(i) ?: continue
+            val id = when (val raw = o.opt("chatId")
+                    ?: o.opt("chat_id") ?: o.opt("id")) {
+                is Number -> raw.toLong()
+                is String -> raw.trim().toLongOrNull() ?: 0L
+                else -> 0L
+            }
+            if (id == 0L || out.containsKey(id)) continue
+            val title = o.optString("title")
+                .ifEmpty { o.optString("name") }
+                .ifEmpty { o.optString("chatTitle") }
+                .ifEmpty { "Canal" }
+            out[id] = Channel(id, title, o.optString("customName"),
+                normalizeTypeFilter(o.optString("typeFilter", "video")),
+                o.optInt("maxSync", 1000).coerceIn(10, 100000),
+                Store.normalizeChunkMb(
+                    o.optInt("chunkMb", Store.DEFAULT_CHUNK_MB)),
+                o.optBoolean("visible", true),
+                o.optString("kind", "canal").ifEmpty { "canal" })
+        }
+        return out.values.toList()
+    }
+
+    // Cuenta fichas y canales (id y título) del histórico en
+    // streaming, sin cargarlo ni aplicarlo.
+    private fun readHistoryChannels(input: InputStream):
+            Pair<Int, LinkedHashMap<Long, String>> {
+        var count = 0; val chats = LinkedHashMap<Long, String>()
+        val reader = JsonReader(input.reader(Charsets.UTF_8))
+        reader.beginObject()
+        while (reader.hasNext()) {
+            if (reader.nextName() == "entries" &&
+                reader.peek() == JsonToken.BEGIN_ARRAY) {
+                reader.beginArray()
+                while (reader.hasNext()) {
+                    count++
+                    var chatId = 0L; var chatTitle = ""
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "chatId" -> chatId =
+                                if (reader.peek() == JsonToken.NUMBER)
+                                    reader.nextLong()
+                                else if (reader.peek() ==
+                                        JsonToken.STRING)
+                                    reader.nextString()
+                                        .toLongOrNull() ?: 0L
+                                else { reader.skipValue(); 0L }
+                            "chatTitle" -> chatTitle =
+                                if (reader.peek() == JsonToken.STRING)
+                                    reader.nextString()
+                                else { reader.skipValue(); "" }
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                    if (chatId != 0L && chats.size < 500 &&
+                        !chats.containsKey(chatId))
+                        chats[chatId] = chatTitle
+                }
+                reader.endArray()
+            } else reader.skipValue()
+        }
+        reader.endObject()
+        return count to chats
+    }
+
+    // Relee lo guardado y comprueba que teléfono, canales y
+    // contraseñas de la copia están de verdad en el dispositivo
+    // antes de dar la importación por buena.
+    private fun verifyApplied(context: Context, a: AppliedInfo) {
+        val failures = mutableListOf<String>()
+        val savedIds = Store.channels(context).map { it.chatId }
+        if (!savedIds.containsAll(a.channelIds))
+            failures.add("canales guardados")
+        if (a.phone.isNotEmpty() &&
+            Store.secret(context, "phone") != a.phone)
+            failures.add("teléfono")
+        if (a.apiId.isNotEmpty() &&
+            Store.secret(context, "api_id") != a.apiId)
+            failures.add("api_id")
+        if (a.encPass.isNotEmpty() &&
+            Store.secret(context, "encryption_password") != a.encPass)
+            failures.add("contraseña de cifrado general")
+        if (a.encPass2.isNotEmpty() &&
+            Store.secret(context, "encryption_password_2") != a.encPass2)
+            failures.add("segunda contraseña")
+        for ((id, value) in a.channelPasswords)
+            if (Store.channelPassword(context, id) != value)
+                failures.add("contraseña del canal $id")
+        for ((id, value) in a.channelPasswords2)
+            if (Store.channelPassword2(context, id) != value)
+                failures.add("segunda contraseña del canal $id")
+        if (failures.isNotEmpty())
+            throw Exception("La copia se aplicó pero la " +
+                "comprobación falló en: " +
+                failures.joinToString(", ") +
+                ". Repite la importación; no se ha dado por buena")
+    }
+
+    private fun applyMeta(context: Context, meta: JSONObject,
+            historyChannels: Map<Long, String>): AppliedInfo {
         val prefMap = meta.optJSONObject("prefs")
         val raw = rawPrefs(context).edit()
         var targetId = 0L
         var targetTitle = ""
         var savedChannels: List<Channel>? = null
         var cloudChannels: List<Channel>? = null
+        var otherChannels: List<Channel>? = null
+        // Credenciales que alguna copia trae en prefs en vez de
+        // en secure: se aplican si secure no las trae.
+        val prefCreds = mutableMapOf<String, String>()
         if (prefMap != null) {
             for (key in prefMap.keys()) {
-                val item = prefMap.optJSONObject(key) ?: continue
-                val value = item.opt("v")
+                val (type, value) = prefValue(prefMap.opt(key))
                 // Todas las claves originales quedan guardadas tal cual.
-                when (item.optString("t")) {
+                when (type) {
                     "s" -> raw.putString(key, value?.toString() ?: "")
                     "b" -> raw.putBoolean(key, value == true)
-                    "i" -> raw.putInt(key, (value as? Number)?.toInt() ?: 0)
-                    "d" -> raw.putFloat(key, (value as? Number)?.toFloat() ?: 0f)
+                    "i" -> {
+                        val n = (value as? Number)?.toLong()
+                            ?: value?.toString()?.toLongOrNull() ?: 0L
+                        if (n in Int.MIN_VALUE.toLong()..
+                                Int.MAX_VALUE.toLong())
+                            raw.putInt(key, n.toInt())
+                        else raw.putLong(key, n)
+                    }
+                    "d" -> raw.putFloat(key,
+                        (value as? Number)?.toFloat() ?: 0f)
                     "l" -> {
                         val arr = value as? JSONArray
                         val set = HashSet<String>()
                         if (arr != null) {
-                            for (i in 0 until arr.length()) set.add(arr.optString(i))
+                            for (i in 0 until arr.length())
+                                set.add(arr.optString(i))
                         }
                         raw.putStringSet(key, set)
                     }
                 }
                 // Y las conocidas se aplican a mediatel.
                 when (key) {
-                    "wd_telegram_target_chat_id" ->
-                        targetId = value?.toString()?.toLongOrNull() ?: 0L
-                    "wd_telegram_target_chat_title" ->
+                    "wd_telegram_target_chat_id",
+                    "telegram_target_chat_id", "target_chat_id",
+                    "target_chat", "cloudtel_primary_chat",
+                    "cloudtel_target_chat" -> {
+                        val id = (value as? Number)?.toLong()
+                            ?: value?.toString()?.trim()
+                                ?.toLongOrNull() ?: 0L
+                        // El destino de wdFotos manda; primary/
+                        // target de cloudtel solo si no hay otro.
+                        if (id != 0L && (targetId == 0L ||
+                                key == "wd_telegram_target_chat_id"))
+                            targetId = id
+                    }
+                    "wd_telegram_target_chat_title",
+                    "telegram_target_chat_title",
+                    "target_chat_title" ->
                         targetTitle = value?.toString() ?: ""
                     "wd_telegram_topic_id" ->
-                        Store.put(context, "topic_id", value?.toString() ?: "")
+                        Store.put(context, "topic_id",
+                            value?.toString() ?: "")
                     "wd_telegram_encrypt" ->
-                        Store.putBool(context, "encrypt", value != false)
+                        Store.putBool(context, "encrypt",
+                            value != false)
                     "wd_device_id" ->
-                        Store.put(context, "device_id", value?.toString() ?: "")
-                    "mediatel_channels" -> {
-                        val text = value?.toString() ?: ""
-                        if (text.isNotEmpty()) {
-                            val a = JSONArray(text)
-                            val list = mutableListOf<Channel>()
-                            for (i in 0 until a.length()) {
-                                val o = a.getJSONObject(i)
-                                list.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), normalizeTypeFilter(o.optString("typeFilter", "video")), o.optInt("maxSync", 1000).coerceIn(10, 100000), Store.normalizeChunkMb(o.optInt("chunkMb", Store.DEFAULT_CHUNK_MB)), o.optBoolean("visible", true), o.optString("kind", "canal").ifEmpty { "canal" }))
-                            }
-                            if (list.isNotEmpty()) savedChannels = list
-                        }
-                    }
+                        Store.put(context, "device_id",
+                            value?.toString() ?: "")
+                    "wd_telegram_webdav_url" ->
+                        Store.put(context, "webdav_url",
+                            value?.toString() ?: "")
+                    "wd_telegram_webdav_user" ->
+                        Store.put(context, "webdav_user",
+                            value?.toString() ?: "")
+                    "telegram_phone", "phone",
+                    "wd_telegram_phone" ->
+                        value?.toString()?.takeIf { it.isNotEmpty() }
+                            ?.let { prefCreds["phone"] = it }
+                    "telegram_api_id", "api_id" ->
+                        value?.toString()?.takeIf { it.isNotEmpty() }
+                            ?.let { prefCreds["api_id"] = it }
+                    "telegram_api_hash", "api_hash" ->
+                        value?.toString()?.takeIf { it.isNotEmpty() }
+                            ?.let { prefCreds["api_hash"] = it }
+                    "mediatel_channels" ->
+                        parseChannelsValue(value)
+                            .takeIf { it.isNotEmpty() }
+                            ?.let { savedChannels = it }
                     // Copia de cloudtel: sus canales se agregan
-                    // visibles en mediatel si la copia no trae los
-                    // de mediatel.
-                    "cloudtel_chats" -> {
-                        val text = value?.toString() ?: ""
-                        if (text.isNotEmpty()) {
-                            val a = JSONArray(text)
-                            val list = mutableListOf<Channel>()
-                            for (i in 0 until a.length()) {
-                                val o = a.getJSONObject(i)
-                                list.add(Channel(o.getLong("chatId"),
-                                    o.optString("title"),
-                                    o.optString("customName"),
-                                    normalizeTypeFilter(o.optString("typeFilter", "video")),
-                                    o.optInt("maxSync", 1000).coerceIn(10, 100000),
-                                    Store.DEFAULT_CHUNK_MB, true,
-                                    o.optString("kind", "canal").ifEmpty { "canal" }))
-                            }
-                            if (list.isNotEmpty()) cloudChannels = list
-                        }
-                    }
-                    "cloudtel_chunk_mb" ->
+                    // visibles en mediatel si la copia no trae
+                    // los de mediatel.
+                    "cloudtel_chats", "cloudtel_channels" ->
+                        parseChannelsValue(value)
+                            .takeIf { it.isNotEmpty() }
+                            ?.let { cloudChannels = it }
+                    "channels", "chats" ->
+                        parseChannelsValue(value)
+                            .takeIf { it.isNotEmpty() }
+                            ?.let { otherChannels = it }
+                    "cloudtel_chunk_mb", "mediatel_chunk_mb" ->
                         Store.putInt(context, "chunk_mb",
-                            Store.normalizeChunkMb((value as? Number)?.toInt() ?: Store.DEFAULT_CHUNK_MB))
-                    "mediatel_chunk_mb" ->
-                        Store.putInt(context, "chunk_mb",
-                            Store.normalizeChunkMb((value as? Number)?.toInt() ?: Store.DEFAULT_CHUNK_MB))
+                            Store.normalizeChunkMb(
+                                (value as? Number)?.toInt()
+                                    ?: value?.toString()
+                                        ?.toIntOrNull()
+                                    ?: Store.DEFAULT_CHUNK_MB))
                     "mediatel_capture_sec" ->
                         Store.putInt(context, "capture_sec",
-                            ((value as? Number)?.toInt() ?: 30).coerceIn(0, 3600))
+                            ((value as? Number)?.toInt() ?: 30)
+                                .coerceIn(0, 3600))
                     "mediatel_webdav_url" ->
-                        Store.put(context, "webdav_url", value?.toString() ?: "")
+                        Store.put(context, "webdav_url",
+                            value?.toString() ?: "")
                     "mediatel_webdav_user" ->
-                        Store.put(context, "webdav_user", value?.toString() ?: "")
+                        Store.put(context, "webdav_user",
+                            value?.toString() ?: "")
                     "mediatel_device_type" ->
-                        Store.put(context, "device_type", value?.toString() ?: "movil")
+                        Store.put(context, "device_type",
+                            value?.toString() ?: "movil")
                     "mediatel_view" ->
-                        Store.put(context, "view", value?.toString() ?: "Galería")
+                        Store.put(context, "view",
+                            value?.toString() ?: "Galería")
                     "mediatel_sort" ->
-                        Store.put(context, "sort", value?.toString() ?: "recientes")
+                        Store.put(context, "sort",
+                            value?.toString() ?: "recientes")
                     "mediatel_first_cover" ->
-                        Store.putBool(context, "first_cover", value == true)
+                        Store.putBool(context, "first_cover",
+                            value == true)
                     "mediatel_external_player" ->
-                        Store.putBool(context, "external_player", value == true)
+                        Store.putBool(context, "external_player",
+                            value == true)
                     "mediatel_pref_audio_lang" ->
-                        Store.put(context, "pref_audio_lang", value?.toString() ?: "es")
+                        Store.put(context, "pref_audio_lang",
+                            value?.toString() ?: "es")
                     "mediatel_pref_text_lang" ->
-                        Store.put(context, "pref_text_lang", value?.toString() ?: "")
+                        Store.put(context, "pref_text_lang",
+                            value?.toString() ?: "")
                     "mediatel_playback_speed" ->
-                        Store.put(context, "playback_speed", value?.toString() ?: "1")
+                        Store.put(context, "playback_speed",
+                            value?.toString() ?: "1")
                 }
             }
         }
-        raw.apply()
-        // Canales: los guardados de mediatel si vienen; si no, el
-        // canal destino de ytdltel/wdFotos como primero, sin perder
-        // los demás canales que ya hubiera en mediatel.
+        raw.commit()
+        // Canales: los guardados de la copia si vienen (más los
+        // que consten en su histórico); si no, el canal destino
+        // de wdFotos/cloudtel primero y los del histórico, sin
+        // perder los demás canales que ya hubiera en mediatel.
         val current = Store.channels(context)
-        val merged = when {
-            savedChannels != null -> savedChannels!!
-            cloudChannels != null -> cloudChannels!!
-            targetId != 0L -> {
-                val head = Channel(targetId, targetTitle.ifEmpty { "Canal" })
-                listOf(head) + current.filter { it.chatId != targetId }
+        val base = savedChannels ?: cloudChannels ?: otherChannels
+        val mergedMap = LinkedHashMap<Long, Channel>()
+        if (base != null) {
+            base.forEach { mergedMap[it.chatId] = it }
+            for ((id, title) in historyChannels)
+                if (!mergedMap.containsKey(id))
+                    mergedMap[id] = Channel(id,
+                        title.ifEmpty { "Canal" })
+            if (targetId != 0L && !mergedMap.containsKey(targetId))
+                mergedMap[targetId] = Channel(targetId,
+                    targetTitle.ifEmpty { "Canal" })
+        } else {
+            if (targetId != 0L)
+                mergedMap[targetId] = Channel(targetId,
+                    targetTitle.ifEmpty { "Canal" })
+            for ((id, title) in historyChannels)
+                if (!mergedMap.containsKey(id))
+                    mergedMap[id] = Channel(id,
+                        title.ifEmpty { "Canal" })
+            current.forEach {
+                if (!mergedMap.containsKey(it.chatId))
+                    mergedMap[it.chatId] = it
             }
-            else -> current
         }
+        val merged = mergedMap.values.toList()
         if (merged.isNotEmpty()) Store.saveChannels(context, merged)
 
+        var expectedPhone = ""
+        var expectedApiId = ""
+        var expectedEnc = ""
+        var expectedEnc2 = ""
+        val expectedChPass = mutableMapOf<Long, String>()
+        val expectedChPass2 = mutableMapOf<Long, String>()
+        var passwords = 0
         val secure = meta.optJSONObject("secure")
         if (secure != null) {
             val rawKeys = mutableListOf<String>()
             for (key in secure.keys()) {
-                val value = secure.optString(key)
+                val value = secure.opt(key)
+                    ?.takeIf { it != JSONObject.NULL }
+                    ?.toString() ?: ""
                 if (value.isEmpty()) continue
                 // Todo secreto original se conserva para reexportar.
                 Store.putSecret(context, "raw_$key", value)
                 rawKeys.add(key)
+                fun channelId(vararg prefixes: String): Long? {
+                    for (p in prefixes) if (key.startsWith(p))
+                        return key.removePrefix(p).toLongOrNull()
+                    return null
+                }
+                val pass2Id = channelId(
+                    "mediatel_channel_password2_",
+                    "cloudtel_channel_password2_",
+                    "channel_password_2_")
+                val passId = if (pass2Id == null) channelId(
+                    "mediatel_channel_password_",
+                    "cloudtel_channel_password_",
+                    "channel_password_") else null
+                val accessId = channelId(
+                    "mediatel_channel_access_",
+                    "cloudtel_channel_access_",
+                    "channel_access_")
                 when {
-                    key == "telegram_chat_id" -> Store.put(context, "bot_chat_id", value)
-                    key == "mediatel_webdav_password" ->
-                        Store.putSecret(context, "webdav_password", value)
-                    key.startsWith("mediatel_channel_password2_") ->
-                        key.removePrefix("mediatel_channel_password2_").toLongOrNull()?.let {
-                            Store.putSecretCapturingPrev(context,
-                                "channel_password_2_$it",
-                                "channel_password_2_prev_$it", value) }
-                    key.startsWith("mediatel_channel_password_") ->
-                        key.removePrefix("mediatel_channel_password_").toLongOrNull()?.let {
-                            Store.putSecretCapturingPrev(context,
-                                "channel_password_$it",
-                                "channel_password_prev_$it", value) }
+                    pass2Id != null -> {
+                        Store.putSecretCapturingPrev(context,
+                            "channel_password_2_$pass2Id",
+                            "channel_password_2_prev_$pass2Id", value)
+                        expectedChPass2[pass2Id] = value; passwords++
+                    }
+                    passId != null -> {
+                        Store.putSecretCapturingPrev(context,
+                            "channel_password_$passId",
+                            "channel_password_prev_$passId", value)
+                        expectedChPass[passId] = value; passwords++
+                    }
+                    accessId != null -> {
+                        Store.putAccessVerifier(context, accessId,
+                            value); passwords++
+                    }
+                    key == "telegram_chat_id" ->
+                        Store.put(context, "bot_chat_id", value)
+                    key == "mediatel_webdav_password" ||
+                    key == "telegram_webdav_password" -> {
+                        Store.putSecret(context, "webdav_password",
+                            value); passwords++
+                    }
                     key == "mediatel_password_prev" ->
-                        Store.putSecret(context, "encryption_password_prev", value)
+                        Store.putSecret(context,
+                            "encryption_password_prev", value)
                     key == "mediatel_password2_prev" ->
-                        Store.putSecret(context, "encryption_password_2_prev", value)
-                    key.startsWith("mediatel_channel_access_") ->
-                        key.removePrefix("mediatel_channel_access_").toLongOrNull()?.let {
-                            Store.putAccessVerifier(context, it, value) }
+                        Store.putSecret(context,
+                            "encryption_password_2_prev", value)
                     secureMap.containsKey(key) -> {
                         val target = secureMap[key]!!
-                        if (target.startsWith("encryption_password"))
-                            Store.putSecretCapturingPrev(context, target,
-                                target + "_prev", value)
-                        else Store.putSecret(context, target, value)
+                        if (target.startsWith("encryption_password")) {
+                            Store.putSecretCapturingPrev(context,
+                                target, target + "_prev", value)
+                            passwords++
+                            if (target == "encryption_password")
+                                expectedEnc = value
+                            else expectedEnc2 = value
+                        } else {
+                            Store.putSecret(context, target, value)
+                            if (target == "phone")
+                                expectedPhone = value
+                            if (target == "api_id")
+                                expectedApiId = value
+                        }
                     }
-                    key == "encryption_password" ->
-                        Store.putSecretCapturingPrev(context,
-                            "encryption_password",
-                            "encryption_password_prev", value)
-                    key == "encryption_password_2" ->
-                        Store.putSecretCapturingPrev(context,
-                            "encryption_password_2",
-                            "encryption_password_2_prev", value)
                 }
             }
             Store.saveRawSecretKeys(context, rawKeys)
         }
+        // Credenciales solo en prefs: se guardan si secure no
+        // trajo ya ese dato.
+        for ((storeKey, value) in prefCreds) {
+            if (Store.secret(context, storeKey).isEmpty()) {
+                Store.putSecret(context, storeKey, value)
+                if (storeKey == "phone") expectedPhone = value
+                if (storeKey == "api_id") expectedApiId = value
+            }
+        }
+        return AppliedInfo(merged.map { it.chatId }, expectedPhone,
+            expectedApiId, expectedEnc, expectedEnc2,
+            expectedChPass, expectedChPass2, passwords)
     }
 
 }

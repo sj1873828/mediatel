@@ -87,7 +87,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.62 — Autor: Ángel
+// mediatel — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -525,8 +525,8 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     fun run(label: String, block: () -> String) {
         scope.launch { status = label; busy = true
             try { val msg = withContext(Dispatchers.IO) { block() }; status = msg; refresh++ }
-            catch (e: Exception) { status = "Error: ${e.message}" }
-            busy = false }
+            catch (e: Throwable) { status = "Error: ${e.message ?: e.javaClass.simpleName}" }
+            finally { busy = false } }
     }
     fun openEntry(e: Entry) {
         if (selecting) { selected = if (e.id in selected) selected - e.id else selected + e.id; return }
@@ -2481,10 +2481,16 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     var confirmDeleteWdcat by remember { mutableStateOf<Channel?>(null) }
     var confirmPlainBackup by remember { mutableStateOf(false) }
     var authTick by remember { mutableStateOf(0) }
+    // Mientras se importa, Guardar/Volver no deben pisar lo
+    // importado con los campos aún sin refrescar de la pantalla.
+    var importing by remember { mutableStateOf(false) }
 
     fun run(label: String, block: () -> String) { scope.launch { status = label
-        try { status = withContext(Dispatchers.IO) { block() }; authTick++ } catch (e: Exception) { status = "Error: ${e.message}" } } }
+        try { status = withContext(Dispatchers.IO) { block() } }
+        catch (e: Throwable) { status = "Error: ${e.message ?: e.javaClass.simpleName}" }
+        finally { authTick++ } } }
     fun saveAll() {
+        if (importing) return
         Store.put(ctx, "device_type", device)
         Store.putSecret(ctx, "api_id", apiId.trim()); Store.putSecret(ctx, "api_hash", apiHash.trim())
         Store.putSecret(ctx, "phone", phone.trim()); Store.putSecret(ctx, "bot_token", botToken.trim())
@@ -2698,50 +2704,119 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     }
     if (pendingImport != null) {
         var pass by remember(pendingImport) { mutableStateOf("") }
+        var dialogError by remember(pendingImport) {
+            mutableStateOf("") }
         AlertDialog(onDismissRequest = { pendingImport = null },
-            title = { Text("Copia mediatel") },
+            title = { Text("Importar copia") },
             text = { Column {
-                Text("Contraseña de la copia que vas a importar (la misma con la que se exportó en ytdltel/wdFotos).", color = Muted)
-                RoundedField(pass, { pass = it }, Modifier.fillMaxWidth().padding(top = 10.dp),
-                    label = { Text("Contraseña de la copia mediatel") }, password = true)
+                Text("Contraseña de la copia que vas a importar " +
+                    "(.mediatel, .wdfotos de wdFotos/ytdltel o " +
+                    ".cloudtel), la misma con la que se exportó. " +
+                    "Vacía = tu contraseña de cifrado general.",
+                    color = Muted)
+                RoundedField(pass, { pass = it },
+                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    label = { Text("Contraseña de la copia") },
+                    password = true)
+                if (dialogError.isNotEmpty())
+                    Text(dialogError, color = Color(0xFFFF8A80),
+                        modifier = Modifier.padding(top = 8.dp))
             } },
             confirmButton = { TextButton(onClick = {
-                val uri = pendingImport!!; pendingImport = null
-                run("Importando copia cifrada…") {
-                    // En streaming a un temporal: la copia entera
-                    // en memoria cerraba la app por OOM. Al
-                    // importar no se usa el histórico de la copia:
-                    // la galería se reconstruye leyendo el wdcat
-                    // de cada canal, como en cloudtel.
-                    val tmp = File(ctx.cacheDir, "import.mediatel")
-                    try {
-                        (ctx.contentResolver.openInputStream(uri)
-                            ?: throw Exception("No se pudo leer el archivo"))
-                            .use { input ->
-                                tmp.outputStream().buffered().use { out ->
-                                    input.copyTo(out, 64 * 1024) } }
-                        val result = try {
-                            WdFotosBackup.importFile(ctx, tmp, pass) }
-                            catch (e: Exception) {
-                                if (pass.isEmpty() && encPass.isNotEmpty())
-                                    WdFotosBackup.importFile(ctx, tmp, encPass)
-                                else throw e }
-                        val ready = Td.ensure(ctx, 30_000)
-                        scope.launch { refreshFromStore() }
-                        "Copia importada: ${result.channels} canal(es), " +
-                            "${result.entries} ficha(s) reconstruidas " +
-                            "desde el wdcat de Telegram" +
-                            (if (ready) " y sesión de Telegram activa, " +
-                                "sin pedir código."
-                            else " · Estado de sesión: ${Td.authState}" +
-                                if (Td.lastError.isNotEmpty())
-                                    " (${Td.lastError})" else "") +
-                            if (result.wdcatError.isNotEmpty())
-                                " · ⚠ " + result.wdcatError else ""
-                    } finally { try { tmp.delete() } catch (x: Exception) { } }
+                if (pass.isEmpty() && encPass.isEmpty()) {
+                    dialogError = "Escribe la contraseña de la " +
+                        "copia: sin ella no se puede importar y " +
+                        "no tienes guardada la general."
+                } else {
+                    val uri = pendingImport!!; pendingImport = null
+                    importing = true
+                    run("Importando: preparando el archivo…") {
+                        try {
+                            // En streaming a un temporal: la copia
+                            // entera en memoria cerraba la app por
+                            // OOM. Cada fase se cuenta en pantalla
+                            // y al aplicar se refrescan teléfono y
+                            // canales al momento; la galería se
+                            // reconstruye desde el wdcat al abrir
+                            // cada canal, sin dejar la importación
+                            // bloqueada escaneando historiales.
+                            val tmp = File(ctx.cacheDir,
+                                "import.mediatel")
+                            try {
+                                (ctx.contentResolver
+                                    .openInputStream(uri)
+                                    ?: throw Exception(
+                                        "No se pudo leer el archivo " +
+                                        "elegido. No se ha " +
+                                        "importado nada"))
+                                    .use { input ->
+                                        tmp.outputStream().buffered()
+                                            .use { out ->
+                                                input.copyTo(out,
+                                                    64 * 1024) } }
+                                if (tmp.length() == 0L)
+                                    throw Exception("El archivo " +
+                                        "elegido está vacío. No se " +
+                                        "ha importado nada")
+                                val progress: (String) -> Unit =
+                                    { msg -> scope.launch {
+                                        status = msg } }
+                                val applied: () -> Unit =
+                                    { scope.launch {
+                                        refreshFromStore() } }
+                                val result = try {
+                                    WdFotosBackup.importFile(ctx, tmp,
+                                        pass, progress, applied) }
+                                    catch (e: Exception) {
+                                        // Solo se reintenta con la
+                                        // general si la escrita no
+                                        // era la de la copia; otro
+                                        // error se cuenta tal cual,
+                                        // sin repetir la importación
+                                        // entera ni quedarse en
+                                        // «Importando…».
+                                        if (pass.isNotEmpty() &&
+                                            encPass.isNotEmpty() &&
+                                            pass != encPass &&
+                                            e.message?.contains(
+                                                "Contraseña de la " +
+                                                "copia incorrecta") ==
+                                                true)
+                                            WdFotosBackup.importFile(
+                                                ctx, tmp, encPass,
+                                                progress, applied)
+                                        else throw e }
+                                scope.launch { refreshFromStore() }
+                                "Copia importada y verificada: " +
+                                    "${result.channels} canal(es) " +
+                                    "guardado(s)" +
+                                    (if (result.phoneImported)
+                                        ", teléfono importado"
+                                     else ", sin teléfono en la copia") +
+                                    ", ${result.passwords} " +
+                                    "contraseña(s) guardada(s)" +
+                                    (if (result.sessionReady)
+                                        " y sesión de Telegram " +
+                                        "activa, sin pedir código"
+                                     else "") +
+                                    ". Al abrir cada canal se " +
+                                    "reconstruirá su galería desde " +
+                                    "el wdcat de Telegram" +
+                                    if (result.wdcatError.isNotEmpty())
+                                        " · ⚠ " + result.wdcatError
+                                    else ""
+                            } finally {
+                                try { tmp.delete() }
+                                catch (x: Exception) { } }
+                        } finally {
+                            scope.launch { importing = false }
+                        }
+                    }
                 }
-            }) { Text("Continuar") } },
-            dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("Cancelar") } })
+            }) { Text("Importar") } },
+            dismissButton = { TextButton(
+                onClick = { pendingImport = null }) {
+                Text("Cancelar") } })
     }
 
     if (confirmPlainBackup) {
@@ -2822,7 +2897,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             dismissButton = { TextButton(onClick = { confirmResyncWdcatChannel = null }) { Text("Cancelar") } })
     }
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(if (tv) 34.dp else 16.dp).verticalScroll(rememberScrollState())) {
-        Row(verticalAlignment = Alignment.CenterVertically) { Pill("‹ Volver") { saveAll(); onBack() }
+        Row(verticalAlignment = Alignment.CenterVertically) { Pill("‹ Volver") { if (importing) status = "Espera a que termine la importación para salir de Ajustes" else { saveAll(); onBack() } }
             Spacer(Modifier.width(12.dp)); Text("Ajustes", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = OnBg) }
         if (status.isNotEmpty()) Text(status, color = Muted, modifier = Modifier.padding(vertical = 8.dp))
 
@@ -3060,9 +3135,9 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             "te pedirá confirmación antes de generarlo y no se sube a ningún servidor.", color = Muted)
         Pill("Descargar backup Markdown en claro") { saveAll(); confirmPlainBackup = true }
         Spacer(Modifier.height(20.dp))
-        Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
+        Pill("Guardar ajustes") { if (importing) status = "Espera a que termine la importación para guardar ajustes" else { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") } }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.59 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel ${Store.appVersion(ctx)} · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

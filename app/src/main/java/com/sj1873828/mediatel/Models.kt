@@ -379,6 +379,15 @@ data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entri
 }
 
 object Store {
+    // Versión real instalada, leída del paquete (versionName de
+    // build.gradle.kts): nunca un texto fijo en pantalla, que se
+    // quedaba en una versión antigua al actualizar (Ángel,
+    // 2027-01-01).
+    @Suppress("DEPRECATION")
+    fun appVersion(c: Context): String = try {
+        c.packageManager.getPackageInfo(c.packageName, 0)
+            .versionName?.takeIf { it.isNotBlank() } ?: "desconocida"
+    } catch (e: Exception) { "desconocida" }
     private fun prefs(c: Context) = c.getSharedPreferences("mediatel", Context.MODE_PRIVATE)
     fun get(c: Context, k: String, d: String = "") = prefs(c).getString(k, d) ?: d
     fun put(c: Context, k: String, v: String) { prefs(c).edit().putString(k, v).commit() }

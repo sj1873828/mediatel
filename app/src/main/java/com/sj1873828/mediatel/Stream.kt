@@ -79,6 +79,12 @@ private class PartReader(
     private var header: Crypto.H2? = null
     private var decryptor: Crypto.Dec2? = null
     private var wdf1Plain: ByteArray? = null
+    // WDF1 simple (el formato de cloudtel, también en vídeo y
+    // audio): se atraviesa por rangos CTR como la capa interior
+    // del WDFD, sin descargar el trozo entero de 75 MB para
+    // empezar a reproducir ni cargarlo en memoria.
+    private var wdf1Ctr: Crypto.GcmCtr? = null
+    private var wdf1Size = -1L
     // Doble cifrado WDFD: capa exterior WDF1 (segunda contraseña)
     // atravesada por rangos CTR hasta el interior WDF2/WDF1.
     private var outerCtr: Crypto.GcmCtr? = null
@@ -90,6 +96,7 @@ private class PartReader(
     val plainSize: Long get() = when {
         header != null -> header!!.plainSize
         doublePlainSize >= 0 -> doublePlainSize
+        wdf1Size >= 0 -> wdf1Size
         wdf1Plain != null -> wdf1Plain!!.size.toLong()
         part.size > 0 -> part.size
         else -> 0
@@ -133,8 +140,10 @@ private class PartReader(
                 header = h; decryptor = Crypto.Dec2(h, password)
             }
             Crypto.isWdf1(head) -> {
-                val f = Td.downloadWhole(chatId, part.messageId)
-                wdf1Plain = Crypto.decrypt1(f.readBytes(), password)
+                wdf1Ctr = Crypto.GcmCtr(password,
+                    head.copyOfRange(4, 20), head.copyOfRange(20, 32))
+                wdf1Size = if (part.size > 0) part.size
+                    else maxOf(0, remoteSize - 48)
             }
             else -> plain = true
         }
@@ -171,6 +180,13 @@ private class PartReader(
                     val outerCipher = downloader!!.downloadRange(36 + innerOff, len)
                     val innerCipher = outerCtr!!.decrypt(innerOff, outerCipher)
                     innerCtr?.decrypt(offset, innerCipher) ?: innerCipher
+                }
+                wdf1Ctr != null -> {
+                    val offset = index * Crypto.BLOCK
+                    val len = minOf(Crypto.BLOCK.toLong(),
+                        plainSize - offset).toInt()
+                    val cipher = downloader!!.downloadRange(32 + offset, len)
+                    wdf1Ctr!!.decrypt(offset, cipher)
                 }
                 wdf1Plain != null -> {
                     val all = wdf1Plain!!

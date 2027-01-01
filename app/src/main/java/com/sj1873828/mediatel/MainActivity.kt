@@ -87,7 +87,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.61 — Autor: Ángel
+// mediatel 1.0.62 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -244,7 +244,8 @@ private fun Root() {
             device.isEmpty() -> DevicePicker { device = it; Store.put(ctx, "device_type", it) }
             screen == "settings" -> SettingsScreen(tv, onBack = { screen = "home"; channels = Store.channels(ctx); device = Store.get(ctx, "device_type") })
             screen == "channel" && channel != null -> ChannelScreen(channel!!, tv, device == "firetv", onBack = { screen = "home"; channels = Store.channels(ctx) })
-            else -> HomeScreen(channels, tv, unlocked, onUnlock = { unlocked = unlocked + it }, onChannel = { channel = it; screen = "channel" }, onSettings = { screen = "settings" })
+            else -> HomeScreen(channels.filter { it.visible }, tv, unlocked,
+                hiddenCount = channels.count { !it.visible }, onUnlock = { unlocked = unlocked + it }, onChannel = { channel = it; screen = "channel" }, onSettings = { screen = "settings" })
         }
     }
 }
@@ -268,7 +269,7 @@ private fun DevicePicker(onPick: (String) -> Unit) {
 // carteles grandes; cada cartel es un canal guardado en Ajustes.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>, onUnlock: (Long) -> Unit, onChannel: (Channel) -> Unit, onSettings: () -> Unit) {
+private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>, onUnlock: (Long) -> Unit, onChannel: (Channel) -> Unit, onSettings: () -> Unit, hiddenCount: Int = 0) {
     val ctx = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     var lockedChannel by remember { mutableStateOf<Channel?>(null) }
@@ -318,13 +319,23 @@ private fun HomeScreen(channels: List<Channel>, tv: Boolean, unlocked: Set<Long>
             Box {
                 TopIcon("⋮", "Menú") { menuOpen = true }
                 DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(text = { Text("＋ Añadir canal o grupo") },
+                        onClick = { menuOpen = false; onSettings() })
+                    if (hiddenCount > 0)
+                        DropdownMenuItem(text = { Text("Canales ocultos ($hiddenCount)") },
+                            onClick = { menuOpen = false; onSettings() })
                     DropdownMenuItem(text = { Text("Ajustes") }, onClick = { menuOpen = false; onSettings() })
                 }
             }
         }
         Spacer(Modifier.height(14.dp))
         if (channels.isEmpty()) {
-            Text("Todavía no hay canales. Ve a Ajustes, inicia sesión en Telegram y añade tus canales con el botón +.", color = OnBg, fontSize = 18.sp)
+            Text(if (hiddenCount > 0)
+                    "No hay canales visibles: tienes $hiddenCount oculto(s). " +
+                    "En Ajustes puedes volver a mostrarlos o añadir otro canal o grupo. " +
+                    "Ocultar un canal solo lo quita de mediatel, no sales de Telegram."
+                 else "Todavía no hay canales. Ve a Ajustes, inicia sesión en Telegram y añade tus canales con el botón +.",
+                color = OnBg, fontSize = 18.sp)
             Spacer(Modifier.height(16.dp)); Pill("Ir a Ajustes") { onSettings() }
         } else {
             LazyVerticalGrid(columns = GridCells.Fixed(if (tv) 4 else 2),
@@ -717,6 +728,12 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                         "Logs ●" else "Logs") { showLogs = true }
                     item("Sincronizar todo y reescribir cifrado") { confirmResync = true }
                     item("Sincronizar todo y reescribir wdcat") { confirmResyncWdcat = true }
+                    item("Ocultar este canal en mediatel") {
+                        val all = Store.channels(ctx)
+                        all.find { it.chatId == channel.chatId }?.visible = false
+                        Store.saveChannels(ctx, all)
+                        status = "Canal oculto en mediatel (sigues en Telegram)"
+                        onBack() }
                     item("Reconstruir wdcat") { confirmRebuild = true }
                     item("Reconstruir wdcat parcialmente") { partialRebuild = true }
                     if (typeFilter == "multimedia")
@@ -2812,14 +2829,17 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         // Canales primero y claros: nombre editable y tipo por canal.
         Spacer(Modifier.height(10.dp))
         Text("Canales de la pantalla principal", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = OnBg)
-        Text("El primero es el canal por defecto. Puedes renombrar cada canal (se mostrará tu nombre), " +
+        Text("Agregar un canal o grupo lo hace visible en mediatel; ocultarlo hace que no aparezca " +
+            "su galería, sin salir del canal en Telegram, y puedes volver a mostrarlo o añadir otro. " +
+            "El primero visible es el canal por defecto. Puedes renombrar cada canal (se mostrará tu nombre), " +
             "elegir qué tipo de archivos contiene y ponerle una contraseña de cifrado propia: " +
             "si la dejas vacía usará la general, y si pones una, esa será la de ese canal.", color = Muted)
         channels.forEachIndexed { i, ch ->
             var name by remember(ch.chatId) { mutableStateOf(ch.customName) }
             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(16.dp))
                 .background(Card).padding(14.dp)) {
-                Text("${if (i == 0) "★ " else ""}${i + 1}. ${ch.title}", color = OnBg,
+                Text("${if (i == 0) "★ " else ""}${i + 1}. ${ch.title}" +
+                    if (ch.visible) "" else "  ·  oculto en mediatel", color = OnBg,
                     fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 RoundedField(name, { name = it; ch.customName = it; Store.saveChannels(ctx, channels) },
                     Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -2919,7 +2939,11 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                     Pill("Borrar wdcat") { saveAll(); confirmDeleteWdcat = ch }
                     if (i > 0) Pill("Hacer primero") { val l = channels.toMutableList(); l.removeAt(i); l.add(0, ch)
                         channels = l; Store.saveChannels(ctx, l) }
-                    Pill("Quitar") { val l = channels.toMutableList(); l.removeAt(i); channels = l; Store.saveChannels(ctx, l) }
+                    Pill(if (ch.visible) "Ocultar en mediatel" else "Mostrar en mediatel") {
+                        ch.visible = !ch.visible; Store.saveChannels(ctx, channels)
+                        channels = Store.channels(ctx)
+                        status = if (ch.visible) "${ch.displayName} se mostrará en mediatel"
+                            else "${ch.displayName} ya no aparecerá en mediatel (sigues en Telegram)" }
                 }
             }
         }
@@ -2936,13 +2960,20 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                 label = { Text("🔍 Filtrar canales, grupos y contactos") },
                 placeholder = { Text("Escribe para buscar…") })
         }
-        chatChoices.filter { c -> channels.none { it.chatId == c.chatId } &&
+        chatChoices.filter { c -> channels.none { it.chatId == c.chatId && it.visible } &&
             (chatFilter.isBlank() ||
              c.title.lowercase().contains(chatFilter.lowercase())) }.forEach { ch ->
-            Text("＋ ${ch.title}", color = Accent, fontSize = 17.sp,
+            val hidden = channels.find { it.chatId == ch.chatId }
+            Text((if (hidden != null) "＋ Mostrar " else "＋ ") + ch.title,
+                color = Accent, fontSize = 17.sp,
                 modifier = Modifier.fillMaxWidth().clickable {
-                    channels = (channels + Channel(ch.chatId, ch.title)).toMutableList()
-                    Store.saveChannels(ctx, channels)
+                    if (hidden != null) {
+                        hidden.visible = true; Store.saveChannels(ctx, channels)
+                        channels = Store.channels(ctx)
+                    } else {
+                        channels = (channels + Channel(ch.chatId, ch.title)).toMutableList()
+                        Store.saveChannels(ctx, channels)
+                    }
                     run("Canal añadido: creando wdcat.bin si es nuevo…") {
                         if (Td.ensure(ctx)) Service.loadChannel(ctx, ch.chatId)
                         "Canal añadido: ${ch.title}. " +

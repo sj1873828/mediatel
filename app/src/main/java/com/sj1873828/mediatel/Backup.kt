@@ -180,9 +180,22 @@ object WdFotosBackup {
         // como claves originales al reexportar).
         putPref("mediatel_channels", JSONArray().apply {
             channels.forEach {
-                put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter).put("maxSync", it.maxSync).put("chunkMb", Store.normalizeChunkMb(it.chunkMb)))
+                put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter).put("maxSync", it.maxSync).put("chunkMb", Store.normalizeChunkMb(it.chunkMb)).put("visible", it.visible).put("kind", it.kind))
             }
         }.toString())
+        // Los mismos canales en las claves de cloudtel, para que
+        // una copia de mediatel se importe en cloudtel igual que
+        // una suya: principal, destino y troceo incluidos.
+        putPref("cloudtel_chats", JSONArray().apply {
+            channels.forEach {
+                put(JSONObject().put("chatId", it.chatId).put("title", it.title)
+                    .put("kind", it.kind).put("customName", it.customName)
+                    .put("typeFilter", it.typeFilter).put("maxSync", it.maxSync))
+            }
+        }.toString())
+        putPref("cloudtel_primary_chat", first?.chatId ?: 0L)
+        putPref("cloudtel_target_chat", first?.chatId ?: 0L)
+        putPref("cloudtel_chunk_mb", Store.generalChunkMb(context))
         putPref("mediatel_chunk_mb", Store.generalChunkMb(context))
         putPref("mediatel_capture_sec", Store.getInt(context, "capture_sec", 30))
         putPref("mediatel_webdav_url", Store.get(context, "webdav_url"))
@@ -246,7 +259,7 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.61")
+            .put("appVersion", "mediatel-1.0.62")
             .put("prefs", prefMap)
             .put("secure", secure)
     }
@@ -309,6 +322,9 @@ object WdFotosBackup {
                     .put("groupTitle", e.groupTitle ?: JSONObject.NULL)
                     .put("manualCoverId", e.manualCoverId ?: JSONObject.NULL)
                     .put("manualCoverTitle", e.manualCoverTitle ?: JSONObject.NULL)
+                    .put("cloudtelParentId", e.parentId)
+                    .put("cloudtelSha256", e.sha256 ?: JSONObject.NULL)
+                    .put("cloudtelTrashed", false)
                     .put("coverSmall", e.coverSmall ?: JSONObject.NULL)
                     .put("coverNormal", e.coverNormal ?: JSONObject.NULL)
 
@@ -556,6 +572,7 @@ object WdFotosBackup {
         var targetId = 0L
         var targetTitle = ""
         var savedChannels: List<Channel>? = null
+        var cloudChannels: List<Channel>? = null
         if (prefMap != null) {
             for (key in prefMap.keys()) {
                 val item = prefMap.optJSONObject(key) ?: continue
@@ -594,11 +611,35 @@ object WdFotosBackup {
                             val list = mutableListOf<Channel>()
                             for (i in 0 until a.length()) {
                                 val o = a.getJSONObject(i)
-                                list.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), normalizeTypeFilter(o.optString("typeFilter", "video")), o.optInt("maxSync", 1000).coerceIn(10, 100000), Store.normalizeChunkMb(o.optInt("chunkMb", Store.DEFAULT_CHUNK_MB))))
+                                list.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), normalizeTypeFilter(o.optString("typeFilter", "video")), o.optInt("maxSync", 1000).coerceIn(10, 100000), Store.normalizeChunkMb(o.optInt("chunkMb", Store.DEFAULT_CHUNK_MB)), o.optBoolean("visible", true), o.optString("kind", "canal").ifEmpty { "canal" }))
                             }
                             if (list.isNotEmpty()) savedChannels = list
                         }
                     }
+                    // Copia de cloudtel: sus canales se agregan
+                    // visibles en mediatel si la copia no trae los
+                    // de mediatel.
+                    "cloudtel_chats" -> {
+                        val text = value?.toString() ?: ""
+                        if (text.isNotEmpty()) {
+                            val a = JSONArray(text)
+                            val list = mutableListOf<Channel>()
+                            for (i in 0 until a.length()) {
+                                val o = a.getJSONObject(i)
+                                list.add(Channel(o.getLong("chatId"),
+                                    o.optString("title"),
+                                    o.optString("customName"),
+                                    normalizeTypeFilter(o.optString("typeFilter", "video")),
+                                    o.optInt("maxSync", 1000).coerceIn(10, 100000),
+                                    Store.DEFAULT_CHUNK_MB, true,
+                                    o.optString("kind", "canal").ifEmpty { "canal" }))
+                            }
+                            if (list.isNotEmpty()) cloudChannels = list
+                        }
+                    }
+                    "cloudtel_chunk_mb" ->
+                        Store.putInt(context, "chunk_mb",
+                            Store.normalizeChunkMb((value as? Number)?.toInt() ?: Store.DEFAULT_CHUNK_MB))
                     "mediatel_chunk_mb" ->
                         Store.putInt(context, "chunk_mb",
                             Store.normalizeChunkMb((value as? Number)?.toInt() ?: Store.DEFAULT_CHUNK_MB))
@@ -635,6 +676,7 @@ object WdFotosBackup {
         val current = Store.channels(context)
         val merged = when {
             savedChannels != null -> savedChannels!!
+            cloudChannels != null -> cloudChannels!!
             targetId != 0L -> {
                 val head = Channel(targetId, targetTitle.ifEmpty { "Canal" })
                 listOf(head) + current.filter { it.chatId != targetId }

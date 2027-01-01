@@ -314,31 +314,57 @@ object Crypto {
     // hacía varias copias de 36 MB y el Fire TV normal (heap
     // 128 MB) cerraba la app con OutOfMemoryError al cargar la
     // configuración. Así solo vive el texto JSON resultante.
+    // Acepta lo mismo que cloudtel: WDCAT v1/v2, WDF1 o WDFD
+    // directo y un wdcat.json antiguo en claro.
     fun wdcatDecodeFile(file: File, password: String,
                         password2: String = ""): String {
+        val head = ByteArray(8)
         file.inputStream().buffered().use { input ->
-            val head = ByteArray(8); var read = 0
+            var read = 0
             while (read < 8) {
                 val n = input.read(head, read, 8 - read)
-                require(n > 0) { "No es wdcat.bin" }; read += n
+                if (n < 0) break; read += n
             }
-            require(String(head, 0, 5) == "WDCAT") { "No es wdcat.bin" }
-            // Versión 2 = doble cifrado: exterior con la segunda
-            // contraseña envolviendo el interior con la primera.
-            val plain: InputStream = if (head[5].toInt() >= 2) {
+        }
+        val first = head.firstOrNull {
+            it != ' '.code.toByte() && it != '\n'.code.toByte() &&
+            it != '\r'.code.toByte() && it != '\t'.code.toByte() }
+        if (first == '{'.code.toByte())
+            return file.readText(Charsets.UTF_8)
+        file.inputStream().buffered().use { input ->
+            val isWdcat = String(head, 0, 5) == "WDCAT"
+            if (isWdcat) {
+                var skipped = 0
+                while (skipped < 8) {
+                    val n = input.skip((8 - skipped).toLong()).toInt()
+                    require(n > 0) { "No es wdcat cifrado" }; skipped += n
+                }
+            } else require(isWdf1(head) || isWdfd(head)) {
+                "No es wdcat cifrado" }
+            val double = (isWdcat && head[5].toInt() >= 2) || isWdfd(head)
+            val plain: InputStream = if (double) {
                 require(password2.isNotEmpty()) {
                     "Este wdcat lleva doble cifrado: pon la segunda " +
                     "contraseña en Ajustes" }
+                if (isWdfd(head)) {
+                    var skipped = 0
+                    while (skipped < 4) {
+                        val n = input.skip((4 - skipped).toLong()).toInt()
+                        require(n > 0) { "No es wdcat cifrado" }; skipped += n
+                    }
+                }
                 Decrypt1InputStream(Decrypt1InputStream(input, password2),
                     password)
             } else Decrypt1InputStream(input, password)
             val out = StringBuilder()
-            val buf = ByteArray(64 * 1024)
+            val reader = plain.bufferedReader(Charsets.UTF_8)
+            val buf = CharArray(16384)
             while (true) {
-                val n = plain.read(buf); if (n < 0) break
-                out.append(String(buf, 0, n, Charsets.UTF_8))
+                val n = reader.read(buf); if (n < 0) break
+                out.append(buf, 0, n)
             }
             return out.toString()
         }
     }
+
 }

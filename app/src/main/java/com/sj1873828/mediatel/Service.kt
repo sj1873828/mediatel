@@ -63,8 +63,10 @@ object Service {
     fun isWdcatName(name: String?, caption: String = ""): Boolean {
         val n = (name ?: "").trim().lowercase()
         val c = caption.trim().lowercase()
-        return Regex("^wdcat(\\s*\\(\\d+\\))?\\.bin$").matches(n) ||
-            Regex("^wdcat(\\s*\\(\\d+\\))?\\.bin$").matches(c)
+        // cloudtel publica wdcat.json y wdcat.bin (los dos
+        // cifrados e idénticos): se aceptan ambos, como allí.
+        return Regex("^wdcat(\\s*\\(\\d+\\))?\\.(bin|json)$").matches(n) ||
+            Regex("^wdcat(\\s*\\(\\d+\\))?\\.(bin|json)$").matches(c)
     }
     @Volatile var lastSyncInfo = ""
     fun maxSync(ctx: Context, chatId: Long): Int =
@@ -266,7 +268,10 @@ object Service {
             dedupeEntries(merged).toMutableList(),
             if (remote.playlists.isNotEmpty()) remote.playlists else local.playlists,
             src.syncCursor, src.syncScanned, src.syncComplete,
-            src.syncGroupId, src.syncGroupTitle, src.syncGroupSmall, src.syncGroupNormal)
+            src.syncGroupId, src.syncGroupTitle, src.syncGroupSmall, src.syncGroupNormal,
+            remote.config ?: local.config,
+            (if (remote.cloudNodes.isNotEmpty()) remote.cloudNodes
+             else local.cloudNodes).toMutableList())
     }
     // «Sincronizar catálogo (wdcat)»: relee el wdcat.bin más
     // reciente del canal y sobrescribe el catálogo local con su
@@ -326,6 +331,8 @@ object Service {
             cat.syncGroupTitle = fresh.syncGroupTitle
             cat.syncGroupSmall = fresh.syncGroupSmall
             cat.syncGroupNormal = fresh.syncGroupNormal
+            cat.config = fresh.config
+            cat.cloudNodes.clear(); cat.cloudNodes.addAll(fresh.cloudNodes)
             fromWdcat = cat.entries.count { it.id !in beforeIds }
             progress(msg)
         } catch (e: Exception) {
@@ -354,7 +361,28 @@ object Service {
         pushCatalog(ctx, chatId, local); lastCatalogCreated = true
         return "wdcat.bin vacío creado en el canal. Ya puedes subir archivos o sincronizar."
     }
-    // Sube wdcat.bin nuevo, borra versiones anteriores y copia a WebDAV si está configurado.
+    // Configuración que viaja dentro del wdcat, con los mismos
+    // campos que escribe cloudtel: canales, principal (el canal
+    // donde vive este wdcat), destino, troceo y rotación. Las
+    // contraseñas NO van aquí. Así cloudtel reconstruye su nube
+    // desde un wdcat publicado por mediatel y al revés.
+    fun catalogConfig(ctx: Context, chatId: Long): JSONObject {
+        val channels = Store.channels(ctx)
+        return JSONObject()
+            .put("chats", JSONArray().apply {
+                channels.forEach { put(JSONObject()
+                    .put("chatId", it.chatId).put("title", it.title)
+                    .put("kind", it.kind).put("customName", it.customName)
+                    .put("typeFilter", it.typeFilter).put("maxSync", it.maxSync)) }
+            })
+            .put("primaryChat", chatId)
+            .put("targetChat", chatId)
+            .put("chunkMb", Store.channelChunkMb(ctx, chatId))
+            .put("rotation", false)
+    }
+    // Sube wdcat.json y wdcat.bin nuevos (idénticos y cifrados,
+    // como cloudtel), borra versiones anteriores y copia a
+    // WebDAV si está configurado.
     fun pushCatalog(ctx: Context, chatId: Long, cat: Catalog) {
         // No pisar un wdcat más nuevo subido por otro dispositivo
         // mientras este trabajaba (p. ej. completando portadas en
@@ -368,16 +396,24 @@ object Service {
                 cat.revision = merged.revision
                 cat.syncCursor = merged.syncCursor; cat.syncScanned = merged.syncScanned
                 cat.syncComplete = merged.syncComplete
+                cat.config = merged.config
+                cat.cloudNodes.clear(); cat.cloudNodes.addAll(merged.cloudNodes)
             } } catch (e: Exception) { }
-        cat.revision += 1; cat.updatedAt = nowIso()
+        // Revisión como cloudtel: milisegundos, para que la
+        // comparación entre dispositivos sea la misma en las dos.
+        cat.revision = maxOf(cat.revision + 1, System.currentTimeMillis())
+        cat.updatedAt = nowIso()
+        cat.config = catalogConfig(ctx, chatId)
         val password = Store.effectivePassword(ctx, chatId)
         // Modo Telegram en tiempo real: lo cargado por scroll (id
         // tg-*) es solo visualización, nunca se guarda en el wdcat.
         val tgEntries = cat.entries.filter { it.id.startsWith("tg-") }
         if (tgEntries.isNotEmpty()) cat.entries.removeAll(tgEntries)
         val tmp = File(ctx.cacheDir, "wdcat.bin")
+        val tmpJson = File(ctx.cacheDir, "wdcat.json")
         val password2 = Store.effectivePassword2(ctx, chatId)
-        tmp.outputStream().buffered().use { raw ->
+        fun writeWdcat(file: File) {
+        file.outputStream().buffered().use { raw ->
             // Con segunda contraseña, WDCAT versión 2: exterior
             // con la segunda envolviendo el interior con la
             // primera, en streaming como la versión 1.
@@ -391,6 +427,8 @@ object Service {
                 val inner = Crypto.Encrypt1OutputStream(outer, password)
                 cat.writeJson(inner); inner.finish(); outer.finish()
             } }
+        }
+        writeWdcat(tmpJson); writeWdcat(tmp)
         if (tgEntries.isNotEmpty()) { cat.entries.addAll(tgEntries)
             val ordered = seriesOrder(cat.entries)
             cat.entries.clear(); cat.entries.addAll(ordered) }
@@ -404,6 +442,7 @@ object Service {
             for (m in msgs) { scanned++; from = m.id; if (isWdcatName(docName(m.content), caption(m.content))) oldIds.add(m.id) }
             if (msgs.size < 100) break
             if (oldIds.isNotEmpty() && scanned >= 200) break } } catch (e: Exception) { }
+        Td.sendDocument(tmpJson, chatId)
         val sent = Td.sendDocument(tmp, chatId)
         // El antiguo solo se borra cuando el nuevo ya está
         // confirmado en el canal, incluido el que estaba lejos
@@ -502,12 +541,26 @@ object Service {
         val chunkBytes = chunkMb.toLong() * 1024 * 1024
         val captureSec = Store.getInt(ctx, "capture_sec", 30)
         val bmp = coverBitmap(local, type, captureSec)
+        val nowMs = System.currentTimeMillis()
         val entry = Entry(id = UUID.randomUUID().toString(), title = displayName, type = type,
             durationSec = durationOf(local), size = local.length(), uploadedAt = nowIso(), encrypted = encrypt,
             chunkMb = chunkMb, mimeType = mime, chatId = chatId, streaming = type in listOf("video", "audio"),
-            coverSmall = coverB64(bmp, 320), coverNormal = coverB64(bmp, 720))
-        // Preview primero (cifrada en WDF1 si toca).
-        if (bmp != null) {
+            coverSmall = coverB64(bmp, 320), coverNormal = coverB64(bmp, 720),
+            createdAt = nowMs, modifiedAt = nowMs)
+        // SHA-256 del archivo en claro, como cloudtel guarda en
+        // su nodo: sirve para verificar la descarga en las dos.
+        try { val digest = java.security.MessageDigest.getInstance("SHA-256")
+            local.inputStream().buffered().use { ins ->
+                val buf = ByteArray(1024 * 1024)
+                while (true) { val n = ins.read(buf); if (n < 0) break
+                    digest.update(buf, 0, n) } }
+            entry.sha256 = digest.digest()
+                .joinToString("") { "%02x".format(it) }
+        } catch (e: Exception) { }
+        // Preview como mensaje solo en abierto, como siempre en
+        // la galería. Cifrado, igual que cloudtel: la portada va
+        // dentro del wdcat y no se sube ningún mensaje extra.
+        if (bmp != null && !encrypt) {
             try { val pf = File(ctx.cacheDir, if (encrypt) "preview.bin" else "preview.jpg")
                 val out = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
                 if (encrypt) pf.outputStream().use { o ->
@@ -519,9 +572,14 @@ object Service {
         val sentIds = mutableListOf<Long>()
         try {
             val total = local.length(); val partsCount = if (total <= chunkBytes) 1 else ((total + chunkBytes - 1) / chunkBytes).toInt()
+            // Cifrado idéntico a cloudtel: WDF1 con una
+            // contraseña y WDFD (WDF1 exterior con la segunda
+            // envolviendo WDF1 interior con la primera) con dos,
+            // también en vídeo y audio. Lo antiguo en WDF2 se
+            // sigue leyendo y «reescribir cifrado» lo pasa a este
+            // formato.
             entry.format = if (partsCount > 1) "PARTS"
                 else if (encrypt && password2.isNotEmpty()) "WDFD"
-                else if (encrypt && entry.streaming) "WDF2"
                 else if (encrypt) "WDF1" else null
             java.io.RandomAccessFile(local, "r").use { raf ->
                 for (idx in 0 until partsCount) {
@@ -537,23 +595,18 @@ object Service {
                     if (encrypt) {
                         remoteName = UUID.randomUUID().toString().replace("-", "") + ".bin"
                         toSend = File(ctx.cacheDir, remoteName)
-                        if (password2.isNotEmpty()) { fmt = "WDFD"
-                            if (entry.streaming) plain.inputStream().use { i ->
-                                toSend.outputStream().use { o ->
-                                    Crypto.encrypt2Double(i, o, len, password, password2) } }
-                            else plain.inputStream().use { i ->
-                                toSend.outputStream().use { o ->
-                                    Crypto.EncryptOutputStream(o, password, password2)
-                                        .use { enc -> i.copyTo(enc) } } }
-                        } else if (entry.streaming) { fmt = "WDF2"; plain.inputStream().use { i -> toSend.outputStream().use { o -> Crypto.encrypt2(i, o, len, password) } } }
-                        else { fmt = "WDF1"; Crypto.encryptFile1(plain, toSend, password) }
+                        fmt = if (password2.isNotEmpty()) "WDFD" else "WDF1"
+                        plain.inputStream().buffered().use { i ->
+                            toSend.outputStream().buffered().use { o ->
+                                Crypto.EncryptOutputStream(o, password, password2)
+                                    .use { enc -> i.copyTo(enc) } } }
                     } else {
                         fmt = null
                         remoteName = if (partsCount > 1) "$displayName.part%03d".format(idx + 1) else displayName
                         toSend = File(ctx.cacheDir, remoteName.replace(Regex("[^A-Za-z0-9._-]"), "_")); plain.copyTo(toSend, overwrite = true)
                     }
                     val sent = Td.sendDocument(toSend, chatId); sentIds.add(sent.messageId)
-                    entry.parts.add(Part(sent.messageId, sent.fileId, sent.uniqueId, remoteName, len, toSend.length(), fmt))
+                    entry.parts.add(Part(sent.messageId, sent.fileId, sent.uniqueId, remoteName, len, toSend.length(), fmt, idx, chatId))
                     if (idx == 0) entry.originalMessageId = sent.messageId
                 }
             }
@@ -696,9 +749,11 @@ object Service {
             "Falta la contraseña de cifrado de este canal (propia o general) en Ajustes" }
         val password2 = Store.effectivePassword2(ctx, chatId)
         val changed = passwordsChanged(ctx, chatId)
-        fun partNeeds(format: String?): Boolean =
-            if (password2.isNotEmpty()) format != "WDFD"
-            else format == "WDFD" || format == null
+        // Formato deseado, el de cloudtel: WDFD con segunda
+        // contraseña y WDF1 sin ella. Un trozo antiguo en WDF2
+        // también se reescribe para quedar 100 % compatible.
+        val desired = if (password2.isNotEmpty()) "WDFD" else "WDF1"
+        fun partNeeds(format: String?): Boolean = format != desired
         var rewritten = 0; var already = 0
         val errors = mutableListOf<String>()
         for (e in cat.entries.toList()) {
@@ -726,6 +781,8 @@ object Service {
                 fresh.groupId = e.groupId; fresh.groupTitle = e.groupTitle
                 fresh.manualCoverId = e.manualCoverId
                 fresh.manualCoverTitle = e.manualCoverTitle
+                fresh.parentId = e.parentId
+                if (e.createdAt > 0) fresh.createdAt = e.createdAt
                 fresh.lastPlayedAt = e.lastPlayedAt
                 if (e.coverSmall != null) fresh.coverSmall = e.coverSmall
                 if (e.coverNormal != null) fresh.coverNormal = e.coverNormal
@@ -1341,7 +1398,7 @@ object Service {
             } catch (e: Exception) { }
             val cleanTitle = curTitle.trim()
                 .takeIf { it.isNotEmpty() && it.lowercase() !in
-                    listOf("preview.bin", "preview.jpg", "wdcat.bin") }
+                    listOf("preview.bin", "preview.jpg", "wdcat.bin", "wdcat.json") }
             val title = when {
                 cleanTitle == null -> "Archivo recuperado $recovered.$ext"
                 cleanTitle.substringAfterLast('.', "").length in 2..5 -> cleanTitle
@@ -1414,7 +1471,8 @@ object Service {
                         }
                     } catch (e: Exception) { }
                     curParts.add(Part(m.id, file.remote?.id, file.remote?.uniqueId,
-                        name, plainSize, remoteSize, format))
+                        name, plainSize, remoteSize, format,
+                        curParts.size, chatId))
                     curPlain += plainSize
                     // Patrón 75, 75, 75…: trozo por debajo del
                     // tamaño de troceo = último de ese archivo.
@@ -1508,7 +1566,7 @@ object Service {
                 }
             } catch (e: Exception) { }
             val clean = curTitle.trim().takeIf { it.isNotEmpty() &&
-                it.lowercase() !in listOf("preview.bin", "preview.jpg", "wdcat.bin", "null") }
+                it.lowercase() !in listOf("preview.bin", "preview.jpg", "wdcat.bin", "wdcat.json", "null") }
             val title = when {
                 clean == null -> "Archivo recuperado ${done + 1}.$ext"
                 clean.substringAfterLast('.', "").length in 2..5 -> clean
@@ -1576,7 +1634,8 @@ object Service {
                         }
                     } catch (e: Exception) { }
                     curParts.add(Part(m.id, file.remote?.id, file.remote?.uniqueId,
-                        name, plainSize, remoteSize, format))
+                        name, plainSize, remoteSize, format,
+                        curParts.size, chatId))
                     curPlain += plainSize
                     val chunkBytes = rebuildChunkMb(ctx, chatId).toLong() * 1024 * 1024
                     if (plainSize < chunkBytes) flushEncrypted()

@@ -38,16 +38,27 @@ object MsgId {
         if (id == 0L || (id >= 1_048_576L && id % 1_048_576L == 0L)) id else id shl 20
 }
 data class Channel(val chatId: Long, val title: String, var customName: String = "", var typeFilter: String = "video", var maxSync: Int = 1000,
-    var chunkMb: Int = Store.DEFAULT_CHUNK_MB) {
+    var chunkMb: Int = Store.DEFAULT_CHUNK_MB,
+    // Visibilidad en mediatel (Ángel, 2027-01-01): agregar un
+    // canal lo hace visible y quitarlo/ocultarlo hace que no
+    // aparezca su galería, sin salir del canal en Telegram y
+    // conservando su configuración por si se vuelve a mostrar.
+    var visible: Boolean = true, var kind: String = "canal") {
     val displayName get() = customName.trim().ifEmpty { title }
 }
-data class Part(val messageId: Long, val fileId: String?, val uniqueId: String?, var remoteName: String?, val size: Long, val remoteSize: Long, val format: String?) {
-    fun json() = JSONObject().put("messageId", messageId).put("fileId", fileId ?: JSONObject.NULL)
+data class Part(val messageId: Long, val fileId: String?, val uniqueId: String?, var remoteName: String?, val size: Long, val remoteSize: Long, val format: String?,
+    // index y chatId son los campos de cloudtel en cada trozo:
+    // se escriben siempre para que su wdcat y el de mediatel
+    // sean el mismo archivo y cada app lea los trozos igual.
+    var index: Int = 0, var chatId: Long = 0) {
+    fun json() = JSONObject().put("index", index).put("chatId", chatId)
+        .put("messageId", messageId).put("fileId", fileId ?: JSONObject.NULL)
         .put("fileUniqueId", uniqueId ?: JSONObject.NULL).put("remoteName", remoteName ?: JSONObject.NULL)
         .put("size", size).put("remoteSize", remoteSize).put("format", format ?: JSONObject.NULL)
     companion object { fun from(o: JSONObject) = Part(MsgId.td(o.optLong("messageId")), o.strOrNull("fileId"),
         o.strOrNull("fileUniqueId"), o.strOrNull("remoteName"),
-        o.optLong("size"), o.optLong("remoteSize"), o.strOrNull("format")) }
+        o.optLong("size"), o.optLong("remoteSize"), o.strOrNull("format"),
+        o.optInt("index"), o.optLong("chatId")) }
 }
 data class Entry(
     var id: String, var title: String, var artist: String? = null, var type: String = "other",
@@ -61,7 +72,13 @@ data class Entry(
     // Carátula elegida a mano en «Reordenar carátulas»: manda
     // sobre el orden del canal y viaja en el wdcat, para que la
     // corrección se vea en todos los dispositivos.
-    var manualCoverId: String? = null, var manualCoverTitle: String? = null
+    var manualCoverId: String? = null, var manualCoverTitle: String? = null,
+    // Campos de cloudtel: carpeta padre dentro de la nube,
+    // SHA-256 del archivo en claro y fechas en milisegundos.
+    // Viajan en la ficha y en el nodo para que un canal de
+    // cloudtel se vea igual en mediatel y al revés.
+    var parentId: String = "root", var sha256: String? = null,
+    var createdAt: Long = 0, var modifiedAt: Long = 0
 ) {
     fun json(): JSONObject {
         val o = JSONObject()
@@ -77,6 +94,8 @@ data class Entry(
         o.put("lastPlayedAt", lastPlayedAt)
         o.put("manualCoverId", manualCoverId ?: JSONObject.NULL)
         o.put("manualCoverTitle", manualCoverTitle ?: JSONObject.NULL)
+        o.put("parentId", parentId); o.put("sha256", sha256 ?: JSONObject.NULL)
+        o.put("createdAt", createdAt); o.put("modifiedAt", modifiedAt)
         return o
     }
     companion object {
@@ -90,7 +109,9 @@ data class Entry(
                 o.strOrNull("coverNormal"), o.optBoolean("favorite"), o.optLong("positionSec"), arr("playlists"),
                 o.strOrNull("groupId"), o.strOrNull("groupTitle"),
                 o.str("lastPlayedAt"), o.strOrNull("manualCoverId"),
-                o.strOrNull("manualCoverTitle"))
+                o.strOrNull("manualCoverTitle"),
+                o.str("parentId", "root"), o.strOrNull("sha256"),
+                o.optLong("createdAt"), o.optLong("modifiedAt"))
             val p = o.optJSONArray("parts"); if (p != null) for (i in 0 until p.length()) e.parts.add(Part.from(p.getJSONObject(i)))
             return e
         }
@@ -104,14 +125,29 @@ data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entri
     // resincronizar lo ya indexado.
     var syncCursor: Long = 0, var syncScanned: Long = 0, var syncComplete: Boolean = false,
     var syncGroupId: String? = null, var syncGroupTitle: String? = null,
-    var syncGroupSmall: String? = null, var syncGroupNormal: String? = null) {
+    var syncGroupSmall: String? = null, var syncGroupNormal: String? = null,
+    // Compatibilidad total con cloudtel (Ángel, 2027-01-01):
+    // el wdcat es UN solo archivo para las dos aplicaciones.
+    // Lleva a la vez «nodes» y «config» de cloudtel (carpetas,
+    // archivos, canales, principal, destino y troceo) y
+    // «entries»/«playlists» de mediatel, con el mismo id en la
+    // ficha y en el nodo. Si cloudtel republica solo sus nodos,
+    // mediatel reconstruye las fichas desde ellos (los datos
+    // propios de mediatel viajan en node.extra.mediatel, que
+    // cloudtel conserva); si mediatel publica, regenera los
+    // nodos y la config para que cloudtel vea lo mismo.
+    var config: JSONObject? = null,
+    val cloudNodes: MutableList<JSONObject> = mutableListOf()) {
     // JSON en streaming, ficha a ficha: con miles de fichas y
     // portadas embebidas, el JSONObject entero + toString()
     // pedía asignaciones de >100 MB y cerraba por OOM.
     fun writeJson(out: OutputStream) {
         fun w(t: String) { out.write(t.toByteArray(Charsets.UTF_8)) }
-        w("{\"format\":\"wdcat\",\"version\":1,\"revision\":" + revision +
-            ",\"updatedAt\":" + JSONObject.quote(updatedAt) + ",\"entries\":[")
+        w("{\"format\":\"cloudtel-wdcat\",\"version\":1,\"revision\":" + revision +
+            ",\"updatedAt\":" + JSONObject.quote(updatedAt) +
+            ",\"config\":" + (config?.toString() ?: "null") + ",\"nodes\":[")
+        cloudNodeJsons().forEachIndexed { i, n -> if (i > 0) w(","); w(n.toString()) }
+        w("],\"entries\":[")
         entries.forEachIndexed { i, e -> if (i > 0) w(","); w(e.json().toString()) }
         w("],\"playlists\":[")
         playlists.forEachIndexed { i, p -> if (i > 0) w(",")
@@ -125,16 +161,167 @@ data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entri
             ",\"syncGroupNormal\":" + (syncGroupNormal?.let { JSONObject.quote(it) } ?: "null") + "}")
         out.flush()
     }
+    // Nodos de cloudtel generados desde las fichas, conservando
+    // las carpetas y la papelera que ya hubiera en el wdcat.
+    fun cloudNodeJsons(): List<JSONObject> {
+        val rawById = cloudNodes.associateBy { it.str("id") }
+        val out = mutableListOf<JSONObject>()
+        val entryIds = entries.map { it.id }.toSet()
+        for (n in cloudNodes) {
+            // Carpetas y papelera de cloudtel se conservan tal
+            // cual; un archivo que ya no está en las fichas se
+            // borró en mediatel y no debe resucitar en cloudtel.
+            if (n.optBoolean("isDir") || n.optBoolean("trashed")) out.add(n)
+            else if (n.str("id") !in entryIds && entries.isEmpty()) out.add(n)
+        }
+        for (e in entries) {
+            if (e.id.startsWith("tg-")) continue
+            val raw = rawById[e.id]
+            val now = System.currentTimeMillis()
+            val extra = raw?.optJSONObject("extra")?.let {
+                JSONObject(it.toString()) } ?: JSONObject()
+            extra.put("mediatel", JSONObject()
+                .put("type", e.type).put("durationSec", e.durationSec)
+                .put("uploadedAt", e.uploadedAt).put("streaming", e.streaming)
+                .put("format", e.format ?: JSONObject.NULL)
+                .put("originalMessageId", e.originalMessageId)
+                .put("previewMessageId", e.previewMessageId)
+                .put("tags", JSONArray(e.tags)).put("userText", e.userText)
+                .put("artist", e.artist ?: JSONObject.NULL)
+                .put("positionSec", e.positionSec)
+                .put("playlists", JSONArray(e.playlists))
+                .put("groupId", e.groupId ?: JSONObject.NULL)
+                .put("groupTitle", e.groupTitle ?: JSONObject.NULL)
+                .put("manualCoverId", e.manualCoverId ?: JSONObject.NULL)
+                .put("manualCoverTitle", e.manualCoverTitle ?: JSONObject.NULL)
+                .put("lastPlayedAt", e.lastPlayedAt)
+                .put("coverNormal", e.coverNormal ?: JSONObject.NULL)
+                .put("viaClient", e.viaClient))
+            val o = JSONObject()
+            o.put("id", e.id); o.put("parentId", e.parentId.ifEmpty { "root" })
+            o.put("name", e.title); o.put("isDir", false); o.put("size", e.size)
+            o.put("mimeType", e.mimeType ?: JSONObject.NULL)
+            o.put("createdAt", if (e.createdAt > 0) e.createdAt
+                else raw?.optLong("createdAt")?.takeIf { it > 0 } ?: now)
+            o.put("modifiedAt", if (e.modifiedAt > 0) e.modifiedAt
+                else raw?.optLong("modifiedAt")?.takeIf { it > 0 } ?: now)
+            o.put("trashed", false); o.put("favorite", e.favorite)
+            o.put("chunkMb", e.chunkMb)
+            o.put("sha256", e.sha256 ?: raw?.strOrNull("sha256") ?: JSONObject.NULL)
+            o.put("encrypted", e.encrypted)
+            o.put("sourceChatId", if (e.chatId != 0L) e.chatId
+                else raw?.optLong("sourceChatId") ?: 0)
+            o.put("extra", extra)
+            o.put("preview", e.coverSmall ?: raw?.strOrNull("preview")
+                ?: JSONObject.NULL)
+            o.put("parts", JSONArray().apply {
+                e.parts.forEachIndexed { i, p ->
+                    val pj = p.json()
+                    if (pj.optInt("index") == 0 && i > 0) pj.put("index", i)
+                    if (pj.optLong("chatId") == 0L && e.chatId != 0L)
+                        pj.put("chatId", e.chatId)
+                    put(pj) } })
+            out.add(o)
+        }
+        return out
+    }
     fun json(): String {
-        val o = JSONObject().put("format", "wdcat").put("version", 1).put("revision", revision).put("updatedAt", updatedAt)
-        o.put("entries", JSONArray().apply { entries.forEach { put(it.json()) } })
-        o.put("playlists", JSONArray().apply { playlists.forEach { p -> put(JSONObject().put("id", p.id).put("name", p.name).put("entryIds", JSONArray(p.entryIds))) } })
-        o.put("syncCursor", syncCursor); o.put("syncScanned", syncScanned); o.put("syncComplete", syncComplete)
-        o.put("syncGroupId", syncGroupId ?: JSONObject.NULL); o.put("syncGroupTitle", syncGroupTitle ?: JSONObject.NULL)
-        o.put("syncGroupSmall", syncGroupSmall ?: JSONObject.NULL); o.put("syncGroupNormal", syncGroupNormal ?: JSONObject.NULL)
-        return o.toString()
+        val out = java.io.ByteArrayOutputStream()
+        writeJson(out)
+        return out.toString("UTF-8")
     }
     companion object {
+        private fun typeOfNode(name: String, mime: String?): String {
+            val ext = name.substringAfterLast('.', "").lowercase()
+            return when {
+                mime?.startsWith("video/") == true || ext in setOf(
+                    "mp4","mkv","avi","mov","webm","m4v","ts","mpg","mpeg",
+                    "3gp","wmv","flv") -> "video"
+                mime?.startsWith("audio/") == true || ext in setOf(
+                    "mp3","flac","ogg","opus","m4a","aac","wav","oga","mka",
+                    "wma","aif","aiff","amr","awb") -> "audio"
+                mime?.startsWith("image/") == true || ext in setOf(
+                    "jpg","jpeg","png","gif","webp","bmp","heic","heif",
+                    "avif","tiff","tif","svg","jxl","ico") -> "image"
+                else -> "other"
+            }
+        }
+        private fun isoOf(millis: Long): String {
+            if (millis <= 0) return ""
+            val f = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'",
+                java.util.Locale.US)
+            f.timeZone = java.util.TimeZone.getTimeZone("UTC")
+            return f.format(java.util.Date(millis))
+        }
+        // Ficha de mediatel desde un nodo de cloudtel: si el nodo
+        // trae extra.mediatel se restaura tal cual; si es un
+        // archivo subido desde cloudtel, se construye de su
+        // nombre, carpeta, portada y trozos.
+        private fun entryFromNode(n: JSONObject,
+                                  folderNames: Map<String, String>): Entry? {
+            if (n.optBoolean("isDir") || n.optBoolean("trashed")) return null
+            val name = n.str("name"); if (name.isEmpty()) return null
+            val mime = n.strOrNull("mimeType")
+            val extra = n.optJSONObject("extra")?.optJSONObject("mediatel")
+            fun arr(k: String) = mutableListOf<String>().apply {
+                val a = extra?.optJSONArray(k)
+                if (a != null) for (i in 0 until a.length()) add(a.optString(i)) }
+            val parts = mutableListOf<Part>()
+            val pa = n.optJSONArray("parts")
+            if (pa != null) for (i in 0 until pa.length())
+                parts.add(Part.from(pa.getJSONObject(i)))
+            parts.sortBy { it.index }
+            val type = extra?.strOrNull("type") ?: typeOfNode(name, mime)
+            val parentId = n.str("parentId", "root")
+            val e = Entry(
+                id = n.str("id").ifEmpty { java.util.UUID.randomUUID().toString() },
+                title = name,
+                artist = extra?.strOrNull("artist"),
+                type = type,
+                durationSec = extra?.optLong("durationSec") ?: 0,
+                size = n.optLong("size"),
+                uploadedAt = extra?.strOrNull("uploadedAt")
+                    ?: isoOf(n.optLong("modifiedAt")),
+                encrypted = n.optBoolean("encrypted", true),
+                chunkMb = n.optInt("chunkMb", Store.DEFAULT_CHUNK_MB),
+                mimeType = mime,
+                chatId = n.optLong("sourceChatId")
+                    .takeIf { it != 0L }
+                    ?: parts.firstOrNull()?.chatId ?: 0,
+                viaClient = extra?.optBoolean("viaClient", true) ?: true,
+                format = extra?.strOrNull("format")
+                    ?: if (parts.size > 1) "PARTS"
+                       else parts.firstOrNull()?.format,
+                streaming = extra?.optBoolean("streaming")
+                    ?: (type == "video" || type == "audio"),
+                originalMessageId = MsgId.td(
+                    extra?.optLong("originalMessageId") ?: 0)
+                    .takeIf { it != 0L }
+                    ?: parts.firstOrNull()?.messageId ?: 0,
+                previewMessageId = MsgId.td(
+                    extra?.optLong("previewMessageId") ?: 0),
+                tags = arr("tags"),
+                userText = extra?.str("userText") ?: "",
+                parts = parts,
+                coverSmall = n.strOrNull("preview"),
+                coverNormal = extra?.strOrNull("coverNormal")
+                    ?: n.strOrNull("preview"),
+                favorite = n.optBoolean("favorite"),
+                positionSec = extra?.optLong("positionSec") ?: 0,
+                playlists = arr("playlists"),
+                groupId = extra?.strOrNull("groupId")
+                    ?: parentId.takeIf { it != "root" },
+                groupTitle = extra?.strOrNull("groupTitle")
+                    ?: folderNames[parentId],
+                lastPlayedAt = extra?.str("lastPlayedAt") ?: "",
+                manualCoverId = extra?.strOrNull("manualCoverId"),
+                manualCoverTitle = extra?.strOrNull("manualCoverTitle"),
+                parentId = parentId,
+                sha256 = n.strOrNull("sha256"),
+                createdAt = n.optLong("createdAt"),
+                modifiedAt = n.optLong("modifiedAt"))
+            return e
+        }
         fun parse(s: String): Catalog {
             val o = JSONObject(s); val c = Catalog(o.optLong("revision"), o.str("updatedAt"),
                 syncCursor = o.optLong("syncCursor"), syncScanned = o.optLong("syncScanned"),
@@ -143,10 +330,49 @@ data class Catalog(var revision: Long = 0, var updatedAt: String = "", val entri
                 syncGroupTitle = o.strOrNull("syncGroupTitle"),
                 syncGroupSmall = o.strOrNull("syncGroupSmall"),
                 syncGroupNormal = o.strOrNull("syncGroupNormal"))
+            c.config = o.optJSONObject("config")
+            val na = o.optJSONArray("nodes")
+            if (na != null) for (i in 0 until na.length())
+                c.cloudNodes.add(na.getJSONObject(i))
             val e = o.optJSONArray("entries"); if (e != null) for (i in 0 until e.length()) c.entries.add(Entry.from(e.getJSONObject(i)))
             val p = o.optJSONArray("playlists"); if (p != null) for (i in 0 until p.length()) { val x = p.getJSONObject(i)
                 val ids = mutableListOf<String>(); val a = x.optJSONArray("entryIds"); if (a != null) for (j in 0 until a.length()) ids.add(a.optString(j))
                 c.playlists.add(Playlist(x.optString("id"), x.optString("name"), ids)) }
+            // Nodos de cloudtel: si no hay fichas (wdcat publicado
+            // por cloudtel) se reconstruyen; si hay fichas, los
+            // nodos completan carpeta, SHA y portada, y un archivo
+            // nuevo de cloudtel que la ficha aún no tenga entra
+            // también en la galería.
+            if (c.cloudNodes.isNotEmpty()) {
+                val folderNames = c.cloudNodes
+                    .filter { it.optBoolean("isDir") }
+                    .associate { it.str("id") to it.str("name") }
+                val byId = c.entries.associateBy { it.id }
+                for (n in c.cloudNodes) {
+                    val existing = byId[n.str("id")]
+                    if (existing == null) {
+                        entryFromNode(n, folderNames)?.let { c.entries.add(it) }
+                    } else {
+                        existing.parentId = n.str("parentId", "root")
+                        if (existing.sha256 == null)
+                            existing.sha256 = n.strOrNull("sha256")
+                        if (existing.createdAt == 0L)
+                            existing.createdAt = n.optLong("createdAt")
+                        if (existing.modifiedAt == 0L)
+                            existing.modifiedAt = n.optLong("modifiedAt")
+                        if (existing.coverSmall == null)
+                            existing.coverSmall = n.strOrNull("preview")
+                        if (existing.coverNormal == null)
+                            existing.coverNormal = n.strOrNull("preview")
+                        if (existing.parts.isEmpty()) {
+                            val pa = n.optJSONArray("parts")
+                            if (pa != null) for (i in 0 until pa.length())
+                                existing.parts.add(Part.from(pa.getJSONObject(i)))
+                            existing.parts.sortBy { it.index }
+                        }
+                    }
+                }
+            }
             return c
         }
     }
@@ -189,11 +415,11 @@ object Store {
         put(c, "raw_secret_keys", keys.joinToString("\n"))
     fun channels(c: Context): MutableList<Channel> {
         val out = mutableListOf<Channel>(); try { val a = JSONArray(get(c, "channels", "[]"))
-            for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), normalizeTypeFilter(o.optString("typeFilter", "video")), o.optInt("maxSync", 1000).coerceIn(10, 100000), normalizeChunkMb(o.optInt("chunkMb", DEFAULT_CHUNK_MB)))) } } catch (e: Exception) { }
+            for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), normalizeTypeFilter(o.optString("typeFilter", "video")), o.optInt("maxSync", 1000).coerceIn(10, 100000), normalizeChunkMb(o.optInt("chunkMb", DEFAULT_CHUNK_MB)), o.optBoolean("visible", true), o.optString("kind", "canal").ifEmpty { "canal" })) } } catch (e: Exception) { }
         return out
     }
     fun saveChannels(c: Context, list: List<Channel>) =
-        put(c, "channels", JSONArray().apply { list.forEach { put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter).put("maxSync", it.maxSync).put("chunkMb", normalizeChunkMb(it.chunkMb))) } }.toString())
+        put(c, "channels", JSONArray().apply { list.forEach { put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter).put("maxSync", it.maxSync).put("chunkMb", normalizeChunkMb(it.chunkMb)).put("visible", it.visible).put("kind", it.kind)) } }.toString())
     // Troceo al subir/consumir: 75 MB por defecto, general y en
     // cada canal. El antiguo defecto 1 MB era solo el valor de
     // fábrica que nunca se aplicó como 75: se interpreta como

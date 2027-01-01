@@ -439,7 +439,7 @@ object Service {
 
     // Sube un archivo local troceado/cifrado según ajustes y actualiza wdcat.
     fun upload(ctx: Context, chatId: Long, cat: Catalog, local: File, displayName: String, mime: String?,
-               progress: (String) -> Unit, forceEncrypt: Boolean = false): Entry {
+               forceEncrypt: Boolean = false, progress: (String) -> Unit): Entry {
         val type = typeOf(displayName, mime)
         val encrypt = forceEncrypt || Store.getBool(ctx, "encrypt", true)
         val password = Store.effectivePassword(ctx, chatId)
@@ -662,7 +662,7 @@ object Service {
                 val oldParts = e.parts.map { it.messageId }
                 val oldPreview = e.previewMessageId
                 val fresh = upload(ctx, chatId, cat, plain, e.title,
-                    e.mimeType, progress, forceEncrypt = true)
+                    e.mimeType, forceEncrypt = true, progress = progress)
                 // La ficha nueva conserva la identidad y los datos
                 // de uso de la antigua; solo cambian trozos,
                 // preview y formato de cifrado.

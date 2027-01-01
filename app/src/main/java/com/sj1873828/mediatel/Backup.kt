@@ -144,10 +144,10 @@ object WdFotosBackup {
         // como claves originales al reexportar).
         putPref("mediatel_channels", JSONArray().apply {
             channels.forEach {
-                put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter).put("maxSync", it.maxSync))
+                put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter).put("maxSync", it.maxSync).put("chunkMb", Store.normalizeChunkMb(it.chunkMb)))
             }
         }.toString())
-        putPref("mediatel_chunk_mb", Store.getInt(context, "chunk_mb", 1))
+        putPref("mediatel_chunk_mb", Store.generalChunkMb(context))
         putPref("mediatel_capture_sec", Store.getInt(context, "capture_sec", 30))
         putPref("mediatel_webdav_url", Store.get(context, "webdav_url"))
         putPref("mediatel_webdav_user", Store.get(context, "webdav_user"))
@@ -207,7 +207,7 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.56")
+            .put("appVersion", "mediatel-1.0.59")
             .put("prefs", prefMap)
             .put("secure", secure)
     }
@@ -472,14 +472,14 @@ object WdFotosBackup {
                             val list = mutableListOf<Channel>()
                             for (i in 0 until a.length()) {
                                 val o = a.getJSONObject(i)
-                                list.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), normalizeTypeFilter(o.optString("typeFilter", "video")), o.optInt("maxSync", 1000).coerceIn(10, 100000)))
+                                list.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), normalizeTypeFilter(o.optString("typeFilter", "video")), o.optInt("maxSync", 1000).coerceIn(10, 100000), Store.normalizeChunkMb(o.optInt("chunkMb", Store.DEFAULT_CHUNK_MB))))
                             }
                             if (list.isNotEmpty()) savedChannels = list
                         }
                     }
                     "mediatel_chunk_mb" ->
                         Store.putInt(context, "chunk_mb",
-                            ((value as? Number)?.toInt() ?: 1).coerceIn(1, 1900))
+                            Store.normalizeChunkMb((value as? Number)?.toInt() ?: Store.DEFAULT_CHUNK_MB))
                     "mediatel_capture_sec" ->
                         Store.putInt(context, "capture_sec",
                             ((value as? Number)?.toInt() ?: 30).coerceIn(0, 3600))
@@ -593,7 +593,7 @@ object WdFotosBackup {
                 size = o.optLong("size"),
                 uploadedAt = o.optString("uploadedAt").ifEmpty { o.optString("date") },
                 encrypted = o.optBoolean("encrypted"),
-                chunkMb = if (o.isNull("partSizeMb")) 1 else o.optInt("partSizeMb", 1),
+                chunkMb = if (o.isNull("partSizeMb")) Store.DEFAULT_CHUNK_MB else Store.normalizeChunkMb(o.optInt("partSizeMb", Store.DEFAULT_CHUNK_MB)),
                 mimeType = if (o.isNull("mimeType")) null else o.optString("mimeType").ifEmpty { null },
                 chatId = chatId,
                 viaClient = if (o.isNull("viaClient")) true else o.optBoolean("viaClient", true),

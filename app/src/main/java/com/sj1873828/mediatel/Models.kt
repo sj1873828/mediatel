@@ -37,7 +37,8 @@ object MsgId {
     fun td(id: Long): Long =
         if (id == 0L || (id >= 1_048_576L && id % 1_048_576L == 0L)) id else id shl 20
 }
-data class Channel(val chatId: Long, val title: String, var customName: String = "", var typeFilter: String = "video", var maxSync: Int = 1000) {
+data class Channel(val chatId: Long, val title: String, var customName: String = "", var typeFilter: String = "video", var maxSync: Int = 1000,
+    var chunkMb: Int = Store.DEFAULT_CHUNK_MB) {
     val displayName get() = customName.trim().ifEmpty { title }
 }
 data class Part(val messageId: Long, val fileId: String?, val uniqueId: String?, var remoteName: String?, val size: Long, val remoteSize: Long, val format: String?) {
@@ -51,7 +52,7 @@ data class Part(val messageId: Long, val fileId: String?, val uniqueId: String?,
 data class Entry(
     var id: String, var title: String, var artist: String? = null, var type: String = "other",
     var durationSec: Long = 0, var size: Long = 0, var uploadedAt: String = "", var encrypted: Boolean = false,
-    var chunkMb: Int = 1, var mimeType: String? = null, var chatId: Long = 0, var viaClient: Boolean = true,
+    var chunkMb: Int = Store.DEFAULT_CHUNK_MB, var mimeType: String? = null, var chatId: Long = 0, var viaClient: Boolean = true,
     var format: String? = null, var streaming: Boolean = false, var originalMessageId: Long = 0,
     var previewMessageId: Long = 0, var tags: MutableList<String> = mutableListOf(), var userText: String = "",
     var parts: MutableList<Part> = mutableListOf(), var coverSmall: String? = null, var coverNormal: String? = null,
@@ -83,7 +84,7 @@ data class Entry(
             fun arr(k: String) = mutableListOf<String>().apply { val a = o.optJSONArray(k); if (a != null) for (i in 0 until a.length()) add(a.optString(i)) }
             val e = Entry(o.str("id"), o.str("title"), o.strOrNull("artist"), o.str("type", "other"),
                 o.optLong("durationSec"), o.optLong("size"), o.str("uploadedAt"), o.optBoolean("encrypted"),
-                o.optInt("chunkMb", 1), o.strOrNull("mimeType"), o.optLong("chatId"), o.optBoolean("viaClient", true),
+                o.optInt("chunkMb", Store.DEFAULT_CHUNK_MB), o.strOrNull("mimeType"), o.optLong("chatId"), o.optBoolean("viaClient", true),
                 o.strOrNull("format"), o.optBoolean("streaming"), MsgId.td(o.optLong("originalMessageId")), MsgId.td(o.optLong("previewMessageId")),
                 arr("tags"), o.str("userText"), mutableListOf(), o.strOrNull("coverSmall"),
                 o.strOrNull("coverNormal"), o.optBoolean("favorite"), o.optLong("positionSec"), arr("playlists"),
@@ -188,11 +189,24 @@ object Store {
         put(c, "raw_secret_keys", keys.joinToString("\n"))
     fun channels(c: Context): MutableList<Channel> {
         val out = mutableListOf<Channel>(); try { val a = JSONArray(get(c, "channels", "[]"))
-            for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), normalizeTypeFilter(o.optString("typeFilter", "video")), o.optInt("maxSync", 1000).coerceIn(10, 100000))) } } catch (e: Exception) { }
+            for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Channel(o.getLong("chatId"), o.optString("title"), o.optString("customName"), normalizeTypeFilter(o.optString("typeFilter", "video")), o.optInt("maxSync", 1000).coerceIn(10, 100000), normalizeChunkMb(o.optInt("chunkMb", DEFAULT_CHUNK_MB)))) } } catch (e: Exception) { }
         return out
     }
     fun saveChannels(c: Context, list: List<Channel>) =
-        put(c, "channels", JSONArray().apply { list.forEach { put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter).put("maxSync", it.maxSync)) } }.toString())
+        put(c, "channels", JSONArray().apply { list.forEach { put(JSONObject().put("chatId", it.chatId).put("title", it.title).put("customName", it.customName).put("typeFilter", it.typeFilter).put("maxSync", it.maxSync).put("chunkMb", normalizeChunkMb(it.chunkMb))) } }.toString())
+    // Troceo al subir/consumir: 75 MB por defecto, general y en
+    // cada canal. El antiguo defecto 1 MB era solo el valor de
+    // fábrica que nunca se aplicó como 75: se interpreta como
+    // «sin configurar» y pasa a 75, igual que ya hacía la
+    // reconstrucción. Un valor mayor puesto por Ángel se respeta.
+    const val DEFAULT_CHUNK_MB = 75
+    fun normalizeChunkMb(v: Int): Int =
+        if (v <= 1) DEFAULT_CHUNK_MB else v.coerceIn(2, 1900)
+    fun generalChunkMb(c: Context): Int =
+        normalizeChunkMb(getInt(c, "chunk_mb", DEFAULT_CHUNK_MB))
+    fun channelChunkMb(c: Context, chatId: Long): Int =
+        channels(c).find { it.chatId == chatId }?.chunkMb
+            ?.let { normalizeChunkMb(it) } ?: generalChunkMb(c)
     // Contraseña de cifrado por canal: la propia si el usuario
     // puso una en Ajustes; si está vacía, la general para todos.
     fun channelPassword(c: Context, chatId: Long) = secret(c, "channel_password_$chatId")

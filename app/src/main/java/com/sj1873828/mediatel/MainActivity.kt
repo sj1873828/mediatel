@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.56 — Autor: Ángel
+// mediatel 1.0.59 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -2434,7 +2434,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     val chPass2Edits = remember { mutableStateMapOf<Long, String>() }
     var confirmResyncChannel by remember { mutableStateOf<Channel?>(null) }
     var confirmResyncWdcatChannel by remember { mutableStateOf<Channel?>(null) }
-    var chunkMb by remember { mutableStateOf(Store.getInt(ctx, "chunk_mb", 1).toString()) }
+    var chunkMb by remember { mutableStateOf(Store.generalChunkMb(ctx).toString()) }
     var captureSec by remember { mutableStateOf(Store.getInt(ctx, "capture_sec", 30).toString()) }
     var cacheMb by remember { mutableStateOf(Store.getInt(ctx, "cache_limit_mb", 250).toString()) }
     var webdavUrl by remember { mutableStateOf(Store.get(ctx, "webdav_url")) }
@@ -2464,7 +2464,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             "channel_password_$id", "channel_password_prev_$id", v)
         for ((id, v) in chPass2Edits) Store.putSecretCapturingPrev(ctx,
             "channel_password_2_$id", "channel_password_2_prev_$id", v)
-        Store.putInt(ctx, "chunk_mb", chunkMb.toIntOrNull()?.coerceIn(1, 1900) ?: 1)
+        Store.putInt(ctx, "chunk_mb", Store.normalizeChunkMb(chunkMb.toIntOrNull() ?: Store.DEFAULT_CHUNK_MB))
         Store.putInt(ctx, "capture_sec", captureSec.toIntOrNull()?.coerceIn(0, 3600) ?: 30)
         Store.putInt(ctx, "cache_limit_mb", cacheMb.toIntOrNull()?.coerceIn(50, 8192) ?: 250)
         Store.put(ctx, "webdav_url", webdavUrl.trim()); Store.put(ctx, "webdav_user", webdavUser.trim())
@@ -2590,7 +2590,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         encPass2 = Store.secret(ctx, "encryption_password_2")
         chPassEdits.clear(); chPass2Edits.clear()
         encrypt = Store.getBool(ctx, "encrypt", true)
-        chunkMb = Store.getInt(ctx, "chunk_mb", 1).toString(); captureSec = Store.getInt(ctx, "capture_sec", 30).toString()
+        chunkMb = Store.generalChunkMb(ctx).toString(); captureSec = Store.getInt(ctx, "capture_sec", 30).toString()
         webdavUrl = Store.get(ctx, "webdav_url"); webdavUser = Store.get(ctx, "webdav_user")
         webdavPass = Store.secret(ctx, "webdav_password")
     }
@@ -2808,6 +2808,19 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                 Text("Mensajes por tanda al sincronizar (defecto 1000, para evitar baneos " +
                     "en canales enormes). El avance se guarda en el wdcat y la siguiente " +
                     "sincronización continúa desde ahí.", color = Muted, modifier = Modifier.padding(top = 4.dp))
+                var chunkText by remember(ch.chatId) {
+                    mutableStateOf(Store.normalizeChunkMb(ch.chunkMb).toString()) }
+                RoundedField(chunkText, { v -> chunkText = v.filter { it.isDigit() }
+                        ch.chunkMb = Store.normalizeChunkMb(
+                            chunkText.toIntOrNull() ?: Store.DEFAULT_CHUNK_MB)
+                        Store.saveChannels(ctx, channels) },
+                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    label = { Text("Tamaño de troceo de este canal (MB)") },
+                    placeholder = { Text("75") })
+                Text("75 MB por defecto en cada canal: así se trocea al subir a " +
+                    "Telegram y así se agrupan los trozos al consumir, " +
+                    "reconstruir y contar archivos de este canal.",
+                    color = Muted, modifier = Modifier.padding(top = 4.dp))
                 val chPass = chPassEdits[ch.chatId]
                     ?: Store.channelPassword(ctx, ch.chatId)
                 RoundedField(chPass, { chPassEdits[ch.chatId] = it },
@@ -2947,7 +2960,10 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             "sigue abriendo; para pasarlo todo a doble, usa en el canal «Sincronizar " +
             "todo y reescribir cifrado». Si cambias alguna contraseña, esa misma " +
             "opción reescribe todo con las nuevas y lo guarda en el wdcat.", color = Muted)
-        Field("Tamaño de troceo (MB)", chunkMb) { chunkMb = it.filter { c -> c.isDigit() } }
+        Field("Tamaño de troceo general (MB)", chunkMb) { chunkMb = it.filter { c -> c.isDigit() } }
+        Text("75 MB por defecto. Cada canal tiene además su propio tamaño " +
+            "arriba, en su tarjeta, también 75 MB por defecto.",
+            color = Muted)
         Text("Previsualización de vídeo", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OnBg)
         Field("Segundo de captura", captureSec) { captureSec = it.filter { c -> c.isDigit() } }
         Field("Caché máxima de reproducción (MB)", cacheMb) { cacheMb = it.filter { c -> c.isDigit() } }
@@ -2977,7 +2993,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Pill("Guardar ajustes") { saveAll(); status = "Ajustes guardados"; toast(ctx, "Ajustes guardados") }
         Spacer(Modifier.height(12.dp))
-        Text("mediatel 1.0.56 · Sin telemetría · Autor: Ángel", color = Muted)
+        Text("mediatel 1.0.59 · Sin telemetría · Autor: Ángel", color = Muted)
     }
 }
 // Campo de texto con esquinas redondeadas en toda la app (buscador,

@@ -454,7 +454,7 @@ object Service {
         val password = Store.effectivePassword(ctx, chatId)
         val password2 = Store.effectivePassword2(ctx, chatId)
         require(!encrypt || password.isNotEmpty()) { "Falta la contraseña de cifrado de este canal (propia o general) en Ajustes" }
-        val chunkMb = Store.getInt(ctx, "chunk_mb", 1).coerceIn(1, 1900)
+        val chunkMb = Store.channelChunkMb(ctx, chatId)
         val chunkBytes = chunkMb.toLong() * 1024 * 1024
         val captureSec = Store.getInt(ctx, "capture_sec", 30)
         val bmp = coverBitmap(local, type, captureSec)
@@ -1138,14 +1138,12 @@ object Service {
             Regex(".*\\.part\\d{3}$").matches(n)
     }
 
-    // Patrón de troceo al reconstruir/contar: el tamaño
-    // configurado si Ángel lo puso (>1 MB); si no, 75 MB por
-    // trozo por defecto. En el timeline: 75, 75, 75… y un
-    // trozo por debajo de 75 cierra un archivo completo.
-    fun rebuildChunkMb(ctx: Context): Int {
-        val configured = Store.getInt(ctx, "chunk_mb", 1).coerceIn(1, 1900)
-        return if (configured > 1) configured else 75
-    }
+    // Patrón de troceo al reconstruir/contar: el de este canal
+    // (75 MB por defecto, como al subir). En el timeline:
+    // 75, 75, 75… y un trozo por debajo de 75 cierra un
+    // archivo completo.
+    fun rebuildChunkMb(ctx: Context, chatId: Long): Int =
+        Store.channelChunkMb(ctx, chatId)
 
     // Primer bloque en claro de un trozo cifrado (WDF1, WDF2 o
     // WDFD de doble cifrado, con contraseñas actuales o
@@ -1302,7 +1300,7 @@ object Service {
             val entry = Entry(id = UUID.randomUUID().toString(),
                 title = title, type = type,
                 size = curPlain, uploadedAt = nowIso(), encrypted = true,
-                chunkMb = rebuildChunkMb(ctx),
+                chunkMb = rebuildChunkMb(ctx, chatId),
                 chatId = chatId, streaming = type in listOf("video", "audio"),
                 format = if (curParts.size > 1) "PARTS" else curParts.first().format,
                 originalMessageId = curParts.first().messageId,
@@ -1369,7 +1367,7 @@ object Service {
                     curPlain += plainSize
                     // Patrón 75, 75, 75…: trozo por debajo del
                     // tamaño de troceo = último de ese archivo.
-                    val chunkBytes = rebuildChunkMb(ctx).toLong() * 1024 * 1024
+                    val chunkBytes = rebuildChunkMb(ctx, chatId).toLong() * 1024 * 1024
                     if (plainSize < chunkBytes) flushEncrypted()
                 }
                 else -> { flushEncrypted(); pendingPreview = 0 }
@@ -1467,7 +1465,7 @@ object Service {
                 else -> clean }
             cat.entries.add(Entry(id = UUID.randomUUID().toString(), title = title,
                 type = type, size = curPlain, uploadedAt = nowIso(), encrypted = true,
-                chunkMb = rebuildChunkMb(ctx), chatId = chatId,
+                chunkMb = rebuildChunkMb(ctx, chatId), chatId = chatId,
                 streaming = type in listOf("video", "audio"),
                 format = if (curParts.size > 1) "PARTS" else curParts.first().format,
                 originalMessageId = curParts.first().messageId,
@@ -1529,7 +1527,7 @@ object Service {
                     curParts.add(Part(m.id, file.remote?.id, file.remote?.uniqueId,
                         name, plainSize, remoteSize, format))
                     curPlain += plainSize
-                    val chunkBytes = rebuildChunkMb(ctx).toLong() * 1024 * 1024
+                    val chunkBytes = rebuildChunkMb(ctx, chatId).toLong() * 1024 * 1024
                     if (plainSize < chunkBytes) flushEncrypted()
                 }
                 else -> {
@@ -1679,7 +1677,7 @@ object Service {
                     if (m.id in refs) fileLoaded = true
                     val f = Td.fileOf(m.content)
                     val remote = if ((f?.size ?: 0) > 0) f!!.size else f?.expectedSize ?: 0
-                    lastWasFull = remote >= rebuildChunkMb(ctx).toLong() * 1024 * 1024
+                    lastWasFull = remote >= rebuildChunkMb(ctx, chatId).toLong() * 1024 * 1024
                 }
                 Td.fileOf(m.content) != null -> closeFile()
             }

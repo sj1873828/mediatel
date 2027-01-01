@@ -67,8 +67,18 @@ object Crypto {
         }
         override fun write(b: Int) { write(byteArrayOf(b.toByte())) }
         override fun write(b: ByteArray, off: Int, len: Int) {
-            val enc = cipher.update(b, off, len)
-            if (enc != null && enc.isNotEmpty()) out.write(enc)
+            // Nunca pasar un bloque enorme a Cipher.update: Conscrypt
+            // reserva otro bloque del mismo tamaño y una meta.json
+            // de 271 MB cerraba la app por OutOfMemoryError al
+            // exportar (Ángel, 2027-01-01). En trozos de 64 KiB el
+            // formato WDF1 es idéntico y la memoria queda acotada.
+            var pos = off; var left = len
+            while (left > 0) {
+                val n = minOf(64 * 1024, left)
+                val enc = cipher.update(b, pos, n)
+                if (enc != null && enc.isNotEmpty()) out.write(enc)
+                pos += n; left -= n
+            }
         }
         override fun flush() { out.flush() }
         fun finish() {

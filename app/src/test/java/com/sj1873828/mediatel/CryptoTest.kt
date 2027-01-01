@@ -51,6 +51,17 @@ class CryptoTest {
             plain.copyOfRange(Crypto.BLOCK, Crypto.BLOCK * 2), block)
     }
 
+    // Exportar: un write() de varios MB en una sola llamada (la
+    // meta.json gigante) se cifra en trozos de 64 KiB y el
+    // resultado sigue siendo WDF1 válido.
+    @Test fun bloqueGrandeEnUnSoloWrite() {
+        val plain = ByteArray(3_000_000) { (it * 7 % 253).toByte() }
+        val out = ByteArrayOutputStream()
+        Crypto.Encrypt1OutputStream(out, "primera").use { it.write(plain) }
+        assertTrue(Crypto.isWdf1(out.toByteArray()))
+        assertArrayEquals(plain, decode(out.toByteArray(), "primera", ""))
+    }
+
     @Test fun simpleSigueCompatibleSinSegunda() {
         val plain = "hola".toByteArray()
         val out = ByteArrayOutputStream()

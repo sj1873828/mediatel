@@ -87,7 +87,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-// mediatel 1.0.60 — Autor: Ángel
+// mediatel 1.0.61 — Autor: Ángel
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -2527,7 +2527,8 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             }
             run("Exportando copia cifrada…") {
                 val dir = File(ctx.cacheDir, "export").apply { mkdirs() }
-                val tmp = File(dir, "mediatel.mediatel")
+                val exportName = WdFotosBackup.exportFileName()
+                val tmp = File(dir, exportName)
                 try {
                     // Primero a un temporal en streaming y verificada
                     // dentro; solo entonces se copia al destino, para
@@ -2576,10 +2577,10 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                         val dl = android.os.Environment.getExternalStoragePublicDirectory(
                             android.os.Environment.DIRECTORY_DOWNLOADS)
                         dl.mkdirs()
-                        tmp.copyTo(File(dl, "mediatel.mediatel"), overwrite = true)
+                        tmp.copyTo(File(dl, exportName), overwrite = true)
                     } catch (x: Exception) { }
                     "Copia .mediatel exportada y verificada donde elegiste " +
-                        "(y en Descargas/mediatel.mediatel): " +
+                        "(y en Descargas/$exportName): " +
                         "$nChannels canal(es) marcado(s), $nEntries ficha(s), " +
                         "${tmp.length() / 1024} KB. Se puede importar en " +
                         "mediatel, ytdltel y wdFotos"
@@ -2589,7 +2590,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     LaunchedEffect(exportAfterPermission) {
         if (exportAfterPermission) {
             exportAfterPermission = false
-            exportLauncher.launch("mediatel.mediatel") } }
+            exportLauncher.launch(WdFotosBackup.exportFileName()) } }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) pendingImport = uri }
     val plainBackupLauncher = rememberLauncherForActivityResult(
@@ -2657,7 +2658,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                     val pwd = pass.ifEmpty { encPass }
                     showExport = false
                     // Directo al almacenamiento interno
-                    // (Descargas/mediatel.mediatel), sin selector
+                    // (Descargas/<fecha>_mediatel.mediatel), sin selector
                     // del sistema: en el teléfono no aparecía y
                     // la copia no se guardaba.
                     run("Exportando copia cifrada…") {
@@ -2665,11 +2666,12 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                             .getExternalStoragePublicDirectory(
                                 android.os.Environment.DIRECTORY_DOWNLOADS)
                         dl.mkdirs()
-                        val dest = File(dl, "mediatel.mediatel")
+                        val exportName = WdFotosBackup.exportFileName()
+                        val dest = File(dl, exportName)
                         val (nChannels, nEntries) =
                             WdFotosBackup.exportToFile(ctx, pwd, sel, dest)
                         "Copia .mediatel exportada y verificada en el " +
-                            "almacenamiento interno: Descargas/mediatel.mediatel " +
+                            "almacenamiento interno: Descargas/$exportName " +
                             "($nChannels canal(es), $nEntries ficha(s), " +
                             "${dest.length() / 1024} KB)" }
                 }
@@ -2689,17 +2691,37 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
             confirmButton = { TextButton(onClick = {
                 val uri = pendingImport!!; pendingImport = null
                 run("Importando copia cifrada…") {
-                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw Exception("No se pudo leer el archivo")
-                    val result = try { WdFotosBackup.importBytes(ctx, bytes, pass) }
-                        catch (e: Exception) {
-                            if (pass.isEmpty() && encPass.isNotEmpty()) WdFotosBackup.importBytes(ctx, bytes, encPass) else throw e }
-                    val ready = Td.ensure(ctx, 30_000)
-                    scope.launch { refreshFromStore() }
-                    "Copia importada: ${result.channels} canal(es), ${result.entries} ficha(s) del histórico" +
-                        if (ready) " y sesión de Telegram activa, sin pedir código."
-                        else " · Estado de sesión: ${Td.authState}" +
-                            if (Td.lastError.isNotEmpty()) " (${Td.lastError})" else ""
+                    // En streaming a un temporal: la copia entera
+                    // en memoria cerraba la app por OOM. Al
+                    // importar no se usa el histórico de la copia:
+                    // la galería se reconstruye leyendo el wdcat
+                    // de cada canal, como en cloudtel.
+                    val tmp = File(ctx.cacheDir, "import.mediatel")
+                    try {
+                        (ctx.contentResolver.openInputStream(uri)
+                            ?: throw Exception("No se pudo leer el archivo"))
+                            .use { input ->
+                                tmp.outputStream().buffered().use { out ->
+                                    input.copyTo(out, 64 * 1024) } }
+                        val result = try {
+                            WdFotosBackup.importFile(ctx, tmp, pass) }
+                            catch (e: Exception) {
+                                if (pass.isEmpty() && encPass.isNotEmpty())
+                                    WdFotosBackup.importFile(ctx, tmp, encPass)
+                                else throw e }
+                        val ready = Td.ensure(ctx, 30_000)
+                        scope.launch { refreshFromStore() }
+                        "Copia importada: ${result.channels} canal(es), " +
+                            "${result.entries} ficha(s) reconstruidas " +
+                            "desde el wdcat de Telegram" +
+                            (if (ready) " y sesión de Telegram activa, " +
+                                "sin pedir código."
+                            else " · Estado de sesión: ${Td.authState}" +
+                                if (Td.lastError.isNotEmpty())
+                                    " (${Td.lastError})" else "") +
+                            if (result.wdcatError.isNotEmpty())
+                                " · ⚠ " + result.wdcatError else ""
+                    } finally { try { tmp.delete() } catch (x: Exception) { } }
                 }
             }) { Text("Continuar") } },
             dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("Cancelar") } })

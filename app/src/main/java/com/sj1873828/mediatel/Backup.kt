@@ -5,7 +5,6 @@ import android.util.JsonReader
 import android.util.JsonToken
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -16,6 +15,9 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.crypto.AEADBadTagException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 // Copia completa mediatel (`.mediatel`; antes `.wdfotos`),
 // idéntica por dentro a la de ytdltel/wdFotos:
@@ -41,6 +43,33 @@ object WdFotosBackup {
         // copia cifrada, como en cloudtel.
         "encryption_password_2_secure" to "encryption_password_2"
     )
+
+    // Nombre con fecha y hora, como pidió Ángel:
+    // 2027-01-01_23-56_mediatel.mediatel (con guion en la hora,
+    // porque «:» no es válido en nombres de archivo).
+    fun exportFileName(now: Date = Date()): String =
+        SimpleDateFormat("yyyy-MM-dd_HH-mm'_mediatel.mediatel'",
+            Locale.US).format(now)
+
+    // Escribe en trozos de 64 KiB: un write() gigante atraviesa
+    // los buffers y llega entero al cifrador (OOM al exportar).
+    private fun writeChunked(out: OutputStream, bytes: ByteArray) {
+        var pos = 0
+        while (pos < bytes.size) {
+            val n = minOf(64 * 1024, bytes.size - pos)
+            out.write(bytes, pos, n); pos += n
+        }
+    }
+    private fun readCapped(input: InputStream, cap: Int): ByteArray {
+        val out = ByteArrayOutputStream(); val buf = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buf); if (n < 0) break
+            if (out.size() + n > cap)
+                throw Exception("meta.json demasiado grande en la copia")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
 
     private fun rawPrefs(context: Context) =
         context.getSharedPreferences("pho_prefs", Context.MODE_PRIVATE)
@@ -78,7 +107,7 @@ object WdFotosBackup {
                 Crypto.Encrypt1OutputStream(raw, password).use { encrypted ->
                     ZipOutputStream(BufferedOutputStream(encrypted)).use { zip ->
                         zip.putNextEntry(ZipEntry("meta.json"))
-                        zip.write(collectMeta(context, selectedChatIds)
+                        writeChunked(zip, collectMeta(context, selectedChatIds)
                             .toString().toByteArray(Charsets.UTF_8))
                         zip.closeEntry()
                         zip.putNextEntry(ZipEntry("wdfotos_telegram.json"))
@@ -90,7 +119,7 @@ object WdFotosBackup {
                                 .sortedBy { it.path }.forEach { file ->
                                     val rel = file.relativeTo(tdlibDir).path
                                     zip.putNextEntry(ZipEntry("tdlib/$rel"))
-                                    file.inputStream().use { it.copyTo(zip) }
+                                    file.inputStream().buffered().use { it.copyTo(zip, 64 * 1024) }
                                     zip.closeEntry()
                                 }
                         }
@@ -124,13 +153,20 @@ object WdFotosBackup {
             }
             prefMap.put(key, item)
         }
-        // Claves originales de wdFotos importadas antes, tal cual.
+        // Claves originales de wdFotos importadas antes, tal cual,
+        // pero acotadas: claves heredadas de histórico/portadas en
+        // prefs hacían una meta.json de 271 MB y la exportación
+        // cerraba por OutOfMemoryError en Cipher.update (Ángel,
+        // 2027-01-01). La configuración real son valores pequeños;
+        // el histórico va en su archivo y la estructura se
+        // reconstruye del wdcat al importar.
+        var rawBudget = 2_000_000
         for ((key, value) in rawPrefs(context).all) {
-            // Claves enormes heredadas (histórico/portadas en
-            // prefs) hacían que meta.json pidiera >100 MB y la
-            // exportación cerrara por OOM: no viajan, el histórico
-            // va en su archivo y la configuración abajo.
-            if (value is String && value.length > 200_000) continue
+            if (value is String) {
+                if (value.length > 20_000 || value.length > rawBudget)
+                    continue
+                rawBudget -= value.length
+            }
             if (value != null) putPref(key, value)
         }
         // Estado actual de mediatel, en claves de wdFotos.
@@ -173,7 +209,10 @@ object WdFotosBackup {
                 key.startsWith("mediatel_password_prev") ||
                 key.startsWith("mediatel_password2_prev")) continue
             val value = Store.secret(context, "raw_$key")
-            if (value.isNotEmpty()) secure.put(key, value)
+            // Secretos reales (tokens, contraseñas) son cortos; un
+            // valor enorme heredado no viaja y no revienta la copia.
+            if (value.isNotEmpty() && value.length <= 20_000)
+                secure.put(key, value)
         }
         // Contraseñas propias por canal, como claves extra que
         // ytdltel/wdFotos ignoran al importar (compatibilidad intacta).
@@ -207,7 +246,7 @@ object WdFotosBackup {
             .put("app", "wdFotos")
             .put("kind", "full-backup")
             .put("version", 1)
-            .put("appVersion", "mediatel-1.0.59")
+            .put("appVersion", "mediatel-1.0.61")
             .put("prefs", prefMap)
             .put("secure", secure)
     }
@@ -218,7 +257,7 @@ object WdFotosBackup {
     // era otra de las causas del cierre al exportar.
     private fun writeHistory(out: OutputStream, context: Context,
                              selectedChatIds: Set<Long>?) {
-        fun write(text: String) { out.write(text.toByteArray(Charsets.UTF_8)) }
+        fun write(text: String) { writeChunked(out, text.toByteArray(Charsets.UTF_8)) }
         write("{\"app\":\"wdFotos\",\"kind\":\"telegram-history\"," +
             "\"version\":1,\"entries\":[")
         var first = true
@@ -294,7 +333,8 @@ object WdFotosBackup {
                     if (!entry.isDirectory) {
                         when (entry.name) {
                             "meta.json" -> meta = JSONObject(
-                                String(input.readBytes(), Charsets.UTF_8))
+                                String(readCapped(input, 16 * 1024 * 1024),
+                                    Charsets.UTF_8))
                             "wdfotos_telegram.json", "mediatel_telegram.json" -> {
                                 sawHistory = true
                                 val (count, chats) = readHistoryIndex(input)
@@ -305,6 +345,9 @@ object WdFotosBackup {
                     }
                     entry = input.nextEntry
                 }
+                // Drenar hasta el final: así se comprueba la
+                // etiqueta GCM de toda la copia.
+                skipFully(plain)
             }
         }
         val metaJson = meta ?: throw Exception("La copia exportada no lleva meta.json")
@@ -363,69 +406,148 @@ object WdFotosBackup {
         return count to chats
     }
 
-    data class ImportResult(val channels: Int, val entries: Int, val hasSession: Boolean)
+    data class ImportResult(val channels: Int, val entries: Int,
+                            val hasSession: Boolean,
+                            val wdcatError: String = "")
 
-    // Descifra y valida primero: si la contraseña no es o el
-    // archivo no es una copia .wdfotos, no se toca nada de la
-    // instalación actual.
-    fun importBytes(context: Context, data: ByteArray, password: String): ImportResult {
-        if (!Crypto.isWdf1(data)) {
-            throw Exception("El archivo no es una copia cifrada mediatel/.wdfotos (falta la cabecera WDF1)")
+    // Importa en streaming desde archivo, en dos pasadas y sin
+    // cargar la copia entera en memoria (antes readBytes +
+    // decrypt1 + zip + sesión en ByteArray cerraba la app por
+    // OOM en copias grandes). Primera pasada: descifrar y
+    // validar entero (etiqueta GCM incluida) sin tocar nada; si
+    // la contraseña no es, la instalación queda como estaba.
+    // Segunda: aplicar configuración/secretos y sesión tdlib
+    // escribiendo en streaming. El histórico de la copia NO se
+    // aplica: como en cloudtel, la estructura se reconstruye
+    // leyendo el wdcat de cada canal en Telegram, que es la
+    // fuente de verdad (Ángel, 2027-01-01).
+    fun importFile(context: Context, file: File,
+                   password: String): ImportResult {
+        val head = ByteArray(4)
+        file.inputStream().use { input ->
+            var read = 0
+            while (read < 4) {
+                val n = input.read(head, read, 4 - read)
+                if (n < 0) break; read += n
+            }
         }
-        val zip = try {
-            Crypto.decrypt1(data, password)
-        } catch (e: AEADBadTagException) {
-            throw Exception("Contraseña de la copia incorrecta: no se ha importado nada")
-        }
+        if (!Crypto.isWdf1(head))
+            throw Exception("El archivo no es una copia cifrada " +
+                "mediatel/.wdfotos (falta la cabecera WDF1)")
+        // Pasada 1: validar.
         var meta: JSONObject? = null
-        var history: ByteArray? = null
-        val tdlibFiles = LinkedHashMap<String, ByteArray>()
+        var hasSession = false
         try {
-            ZipInputStream(ByteArrayInputStream(zip)).use { input ->
-                var entry = input.nextEntry
-                while (entry != null) {
-                    if (!entry.isDirectory) {
-                        val bytes = input.readBytes()
-                        when {
-                            entry.name == "meta.json" ->
-                                meta = JSONObject(String(bytes, Charsets.UTF_8))
-                            entry.name == "wdfotos_telegram.json" || entry.name == "mediatel_telegram.json" -> history = bytes
-                            entry.name.startsWith("tdlib/") ->
-                                tdlibFiles[entry.name.substring(6)] = bytes
+            file.inputStream().buffered().use { raw ->
+                Crypto.Decrypt1InputStream(raw, password).use { plain ->
+                    ZipInputStream(plain).use { input ->
+                        var entry = input.nextEntry
+                        while (entry != null) {
+                            if (!entry.isDirectory) when {
+                                entry.name == "meta.json" -> meta =
+                                    JSONObject(String(
+                                        readCapped(input, 16 * 1024 * 1024),
+                                        Charsets.UTF_8))
+                                entry.name.startsWith("tdlib/") -> {
+                                    hasSession = true; skipFully(input) }
+                                else -> skipFully(input)
+                            }
+                            entry = input.nextEntry
                         }
+                        skipFully(plain)
                     }
-                    entry = input.nextEntry
                 }
             }
+        } catch (e: AEADBadTagException) {
+            throw Exception("Contraseña de la copia incorrecta: " +
+                "no se ha importado nada")
         } catch (e: Exception) {
+            if (e.message?.contains("meta.json") == true) throw e
             throw Exception("Copia dañada o no reconocida: ${e.message}")
         }
-        val metaJson = meta ?: throw Exception("Copia no reconocida: falta meta.json")
+        val metaJson = meta
+            ?: throw Exception("Copia no reconocida: falta meta.json")
         val app = metaJson.optString("app")
-        if (app != "wdFotos" && app != "mediatel") {
-            throw Exception("Copia no reconocida: no es de wdFotos/ytdltel/mediatel")
-        }
+        if (app != "wdFotos" && app != "mediatel")
+            throw Exception("Copia no reconocida: no es de " +
+                "wdFotos/ytdltel/mediatel")
 
+        // Pasada 2: aplicar. La sesión se escribe a una carpeta
+        // temporal y solo sustituye a la actual cuando está
+        // completa; el histórico se salta entero.
         Td.close()
+        var appliedSession = false
         try {
-            if (tdlibFiles.isNotEmpty()) {
-                val tdlibDir = File(context.filesDir, "tdlib")
-                tdlibDir.deleteRecursively()
-                tdlibDir.mkdirs()
-                val base = tdlibDir.canonicalPath
-                for ((rel, bytes) in tdlibFiles) {
-                    val target = File(tdlibDir, rel)
-                    if (!target.canonicalPath.startsWith(base)) continue
-                    target.parentFile?.mkdirs()
-                    target.writeBytes(bytes)
+            val staging = File(context.filesDir, "tdlib-import")
+            staging.deleteRecursively()
+            file.inputStream().buffered().use { raw ->
+                Crypto.Decrypt1InputStream(raw, password).use { plain ->
+                    ZipInputStream(plain).use { input ->
+                        var entry = input.nextEntry
+                        while (entry != null) {
+                            if (!entry.isDirectory) when {
+                                entry.name.startsWith("tdlib/") -> {
+                                    val rel = entry.name.substring(6)
+                                    val target = File(staging, rel)
+                                    if (target.canonicalPath.startsWith(
+                                            staging.canonicalPath)) {
+                                        target.parentFile?.mkdirs()
+                                        BufferedOutputStream(
+                                            target.outputStream()).use { out ->
+                                            input.copyTo(out, 64 * 1024) }
+                                        appliedSession = true
+                                    } else skipFully(input)
+                                }
+                                else -> skipFully(input)
+                            }
+                            entry = input.nextEntry
+                        }
+                        skipFully(plain)
+                    }
                 }
             }
+            if (appliedSession) {
+                val tdlibDir = File(context.filesDir, "tdlib")
+                tdlibDir.deleteRecursively()
+                if (!staging.renameTo(tdlibDir)) {
+                    staging.copyRecursively(tdlibDir, overwrite = true)
+                    staging.deleteRecursively()
+                }
+            } else staging.deleteRecursively()
             applyMeta(context, metaJson)
-            val entries = if (history != null) applyHistory(context, history) else 0
-            return ImportResult(Store.channels(context).size, entries, tdlibFiles.isNotEmpty())
         } finally {
-            if (Store.secret(context, "api_id").isNotEmpty()) Td.start(context)
+            if (Store.secret(context, "api_id").isNotEmpty())
+                Td.start(context)
         }
+
+        // Reconstruir desde el wdcat de cada canal, como
+        // cloudtel: se borra el catálogo local del canal y manda
+        // el wdcat de Telegram (si no hay, se crea vacío; si no
+        // descifra, se avisa y no se usa el histórico importado).
+        val channels = Store.channels(context)
+        var entries = 0
+        val errors = mutableListOf<String>()
+        if (channels.isNotEmpty()) {
+            if (Td.ensure(context, 30_000)) {
+                for (ch in channels) {
+                    try {
+                        Store.saveCatalog(context, ch.chatId, Catalog())
+                        val cat = Service.loadChannel(context, ch.chatId)
+                        entries += cat.entries.size
+                        if (Service.lastCatalogBroken)
+                            errors.add("${ch.displayName}: " +
+                                Service.lastCatalogError.ifEmpty {
+                                    "no se pudo leer el wdcat" })
+                    } catch (e: Throwable) {
+                        errors.add("${ch.displayName}: ${e.message}")
+                    }
+                }
+            } else errors.add("Sesión de Telegram no activa " +
+                "(${Td.authState}): al abrir cada canal se leerá " +
+                "su wdcat y se reconstruirá la galería")
+        }
+        return ImportResult(channels.size, entries, hasSession,
+            errors.joinToString(" · "))
     }
 
     private fun applyMeta(context: Context, meta: JSONObject) {
@@ -572,76 +694,4 @@ object WdFotosBackup {
         }
     }
 
-    // Histórico de ytdltel/wdFotos -> catálogo local de su canal,
-    // fusionado por id sin duplicar.
-    private fun applyHistory(context: Context, history: ByteArray): Int {
-        val root = JSONObject(String(history, Charsets.UTF_8))
-        val array = root.optJSONArray("entries") ?: return 0
-        var count = 0
-        val byChat = HashMap<Long, Catalog>()
-        for (i in 0 until array.length()) {
-            val o = array.optJSONObject(i) ?: continue
-            val chatId = if (o.isNull("chatId")) 0L else o.optLong("chatId")
-            if (chatId == 0L) continue
-            val entry = Entry(
-                id = o.optString("key").ifEmpty { o.optString("localId") }
-                    .ifEmpty { "hist-${o.optLong("originalMessageId")}" },
-                title = o.optString("name").ifEmpty { o.optString("title") },
-                artist = if (o.isNull("artist")) null else o.optString("artist").ifEmpty { null },
-                type = Service.typeOf(o.optString("name").ifEmpty { o.optString("title") }, if (o.isNull("mimeType")) null else o.optString("mimeType")),
-                durationSec = if (o.isNull("durationSec")) 0 else o.optLong("durationSec"),
-                size = o.optLong("size"),
-                uploadedAt = o.optString("uploadedAt").ifEmpty { o.optString("date") },
-                encrypted = o.optBoolean("encrypted"),
-                chunkMb = if (o.isNull("partSizeMb")) Store.DEFAULT_CHUNK_MB else Store.normalizeChunkMb(o.optInt("partSizeMb", Store.DEFAULT_CHUNK_MB)),
-                mimeType = if (o.isNull("mimeType")) null else o.optString("mimeType").ifEmpty { null },
-                chatId = chatId,
-                viaClient = if (o.isNull("viaClient")) true else o.optBoolean("viaClient", true),
-                format = if (o.isNull("format")) null else o.optString("format").ifEmpty { null },
-                streaming = o.optBoolean("streaming"),
-                originalMessageId = if (o.isNull("originalMessageId")) 0 else MsgId.td(o.optLong("originalMessageId")),
-                previewMessageId = if (o.isNull("previewMessageId")) 0 else MsgId.td(o.optLong("previewMessageId")),
-                tags = o.optString("tags").split(",").map { it.trim() }
-                    .filter { it.isNotEmpty() }.toMutableList(),
-                userText = o.optString("userText"),
-                favorite = o.optBoolean("favorite"),
-                positionSec = o.optLong("positionSec"),
-                lastPlayedAt = o.optString("lastPlayedAt"),
-                groupId = if (o.isNull("groupId")) null else o.optString("groupId").ifEmpty { null },
-                groupTitle = if (o.isNull("groupTitle")) null else o.optString("groupTitle").ifEmpty { null },
-                manualCoverId = if (o.isNull("manualCoverId")) null else o.optString("manualCoverId").ifEmpty { null },
-                manualCoverTitle = if (o.isNull("manualCoverTitle")) null else o.optString("manualCoverTitle").ifEmpty { null },
-                coverSmall = if (o.isNull("coverSmall")) null else o.optString("coverSmall").ifEmpty { null },
-                coverNormal = if (o.isNull("coverNormal")) null else o.optString("coverNormal").ifEmpty { null }
-            )
-            val parts = o.optJSONArray("parts")
-            if (parts != null) for (j in 0 until parts.length()) {
-                entry.parts.add(Part.from(parts.getJSONObject(j)))
-            }
-            // Imagen heredada «other» con título .jpg y trozo
-            // .bin: queda como imagen para abrir grupo.
-            if (isCoverImage(entry)) entry.type = "image"
-            val playlists = o.optJSONArray("playlists")
-            if (playlists != null) for (j in 0 until playlists.length()) {
-                entry.playlists.add(playlists.optString(j))
-            }
-            val catalog = byChat.getOrPut(chatId) { Store.loadCatalog(context, chatId) }
-            val existing = catalog.entries.indexOfFirst { it.id == entry.id }
-            if (existing >= 0) {
-                // No pisar portadas que mediatel ya tenga en local.
-                if (entry.coverSmall == null) entry.coverSmall = catalog.entries[existing].coverSmall
-                if (entry.coverNormal == null) entry.coverNormal = catalog.entries[existing].coverNormal
-                catalog.entries[existing] = entry
-            } else {
-                catalog.entries.add(entry)
-            }
-            count++
-        }
-        for ((chatId, catalog) in byChat) {
-            val deduped = dedupeEntries(catalog.entries)
-            catalog.entries.clear(); catalog.entries.addAll(deduped)
-            Store.saveCatalog(context, chatId, catalog)
-        }
-        return count
-    }
 }

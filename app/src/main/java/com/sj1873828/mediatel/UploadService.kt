@@ -76,15 +76,15 @@ class UploadService : Service() {
                 for ((i, uri) in uris.withIndex()) {
                     var local: File? = null
                     try {
-                        val picked = Service.picked(applicationContext, uri)
+                        val picked = com.sj1873828.mediatel.Service.picked(applicationContext, uri)
                         state = "Archivo ${i + 1} de ${uris.size}: ${picked.name}"
                         notifyBar(title, picked.name, i + 1, uris.size,
                             0, picked.size, 0, 1, false)
-                        local = Service.copyToCache(applicationContext, picked) { copied, total ->
+                        local = com.sj1873828.mediatel.Service.copyToCache(applicationContext, picked) { copied, total ->
                             notifyBar(title, "Preparando ${picked.name}",
                                 i + 1, uris.size, copied, total, 0, 1, false)
                         }
-                        Service.upload(applicationContext, chatId, cat, local,
+                        com.sj1873828.mediatel.Service.upload(applicationContext, chatId, cat, local,
                             picked.name, picked.mime,
                             detail = { uploaded, total, part, parts ->
                                 notifyBar(title, picked.name, i + 1, uris.size,

@@ -483,6 +483,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
     var countResult by remember { mutableStateOf<Service.EncryptedCount?>(null) }
     var confirmRebuild by remember { mutableStateOf(false) }
     var confirmResync by remember { mutableStateOf(false) }
+    var confirmResyncWdcat by remember { mutableStateOf(false) }
     var showReorder by remember { mutableStateOf(false) }
     var reorderFor by remember { mutableStateOf<Entry?>(null) }
     var partialRebuild by remember { mutableStateOf(false) }
@@ -705,6 +706,7 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                         if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes para sincronizar")
                         Service.syncCatalog(ctx, channel.chatId) } }
                     item("Sincronizar todo y reescribir cifrado") { confirmResync = true }
+                    item("Sincronizar todo y reescribir wdcat") { confirmResyncWdcat = true }
                     item("Reconstruir wdcat") { confirmRebuild = true }
                     item("Reconstruir wdcat parcialmente") { partialRebuild = true }
                     if (typeFilter == "multimedia")
@@ -965,6 +967,20 @@ private fun ChannelScreen(channel: Channel, tv: Boolean, fireTv: Boolean, onBack
                 Service.resyncRewrite(ctx, channel.chatId, cat) {
                     st -> scope.launch { status = st } } } }) { Text("Sincronizar todo") } },
         dismissButton = { TextButton(onClick = { confirmResync = false }) { Text("Cancelar") } })
+    if (confirmResyncWdcat) AlertDialog(onDismissRequest = { confirmResyncWdcat = false },
+        title = { Text("Sincronizar todo y reescribir wdcat") },
+        text = { Text("Fuerza la sincronización de todo el canal sin cifrar el contenido " +
+            "que no esté cifrado: escanea los mensajes por su numeración, ordena " +
+            "Multimedia como carátula y archivos siguientes hasta la próxima carátula " +
+            "y reescribe el índice wdcat con todas las portadas y vídeos en ese orden. " +
+            "No resube ni borra archivos, solo se reescribe el wdcat. Puede tardar " +
+            "según el tamaño del canal.", color = Muted) },
+        confirmButton = { TextButton(onClick = { confirmResyncWdcat = false
+            run("Sincronizando todo y reescribiendo wdcat sin cifrar…") {
+                if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                Service.resyncRewriteWdcat(ctx, channel.chatId, cat) {
+                    st -> scope.launch { status = st } } } }) { Text("Sincronizar todo") } },
+        dismissButton = { TextButton(onClick = { confirmResyncWdcat = false }) { Text("Cancelar") } })
     if (partialRebuild) AlertDialog(onDismissRequest = { partialRebuild = false },
         title = { Text("Reconstruir wdcat parcialmente") },
         text = { Column {
@@ -2417,6 +2433,7 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
     val chPassEdits = remember { mutableStateMapOf<Long, String>() }
     val chPass2Edits = remember { mutableStateMapOf<Long, String>() }
     var confirmResyncChannel by remember { mutableStateOf<Channel?>(null) }
+    var confirmResyncWdcatChannel by remember { mutableStateOf<Channel?>(null) }
     var chunkMb by remember { mutableStateOf(Store.getInt(ctx, "chunk_mb", 1).toString()) }
     var captureSec by remember { mutableStateOf(Store.getInt(ctx, "capture_sec", 30).toString()) }
     var cacheMb by remember { mutableStateOf(Store.getInt(ctx, "cache_limit_mb", 250).toString()) }
@@ -2731,6 +2748,24 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                         st -> scope.launch { status = st } } } }) { Text("Sincronizar todo") } },
             dismissButton = { TextButton(onClick = { confirmResyncChannel = null }) { Text("Cancelar") } })
     }
+    if (confirmResyncWdcatChannel != null) {
+        val ch = confirmResyncWdcatChannel!!
+        AlertDialog(onDismissRequest = { confirmResyncWdcatChannel = null },
+            title = { Text("Sincronizar todo y reescribir wdcat") },
+            text = { Text("Fuerza la sincronización de todo «${ch.displayName}» sin cifrar " +
+                "el contenido que no esté cifrado: escanea los mensajes por su numeración, " +
+                "ordena Multimedia como carátula y archivos siguientes hasta la próxima " +
+                "carátula y reescribe el índice wdcat con todas las portadas y vídeos en " +
+                "ese orden. No resube ni borra archivos, solo se reescribe el wdcat. " +
+                "Puede tardar según el tamaño del canal.", color = Muted) },
+            confirmButton = { TextButton(onClick = { confirmResyncWdcatChannel = null
+                run("Sincronizando todo y reescribiendo wdcat sin cifrar en ${ch.displayName}…") {
+                    if (!Td.ensure(ctx)) throw Exception("Inicia sesión en Telegram en Ajustes")
+                    val cat = Store.loadCatalog(ctx, ch.chatId)
+                    Service.resyncRewriteWdcat(ctx, ch.chatId, cat) {
+                        st -> scope.launch { status = st } } } }) { Text("Sincronizar todo") } },
+            dismissButton = { TextButton(onClick = { confirmResyncWdcatChannel = null }) { Text("Cancelar") } })
+    }
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(if (tv) 34.dp else 16.dp).verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = Alignment.CenterVertically) { Pill("‹ Volver") { saveAll(); onBack() }
             Spacer(Modifier.width(12.dp)); Text("Ajustes", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = OnBg) }
@@ -2825,6 +2860,8 @@ private fun SettingsScreen(tv: Boolean, onBack: () -> Unit) {
                             Service.syncCatalog(ctx, ch.chatId) } }
                     Pill("Sincronizar todo y reescribir cifrado") {
                         saveAll(); confirmResyncChannel = ch }
+                    Pill("Sincronizar todo y reescribir wdcat") {
+                        saveAll(); confirmResyncWdcatChannel = ch }
                 }
                 Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Pill("Crear wdcat vacío") { saveAll(); confirmCreateWdcat = ch }

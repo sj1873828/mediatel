@@ -190,7 +190,7 @@ class MultimediaTest {
         assertEquals("multimedia", normalizeTypeFilter(" Multimedia "))
     }
 
-    @Test fun reordenarCaratulasCincoYRebuild() {
+    @Test fun reordenarCaratulasDiezYRebuild() {
         // 13 carátulas con su vídeo; el vídeo de la séptima se
         // mueve a mano a la segunda y la biblioteca se reconstruye.
         val entries = mutableListOf<Entry>()
@@ -201,9 +201,9 @@ class MultimediaTest {
         val target = entries.find { it.id == "v6" }!!
         val (candidates, anchor) = coverCandidates(entries, target)
         assertEquals(6, anchor)
-        assertEquals(11, candidates.size)
-        assertEquals("portada1", candidates.first().title)
-        assertEquals("portada11", candidates.last().title)
+        assertEquals(13, candidates.size)
+        assertEquals("portada0", candidates.first().title)
+        assertEquals("portada12", candidates.last().title)
         target.manualCoverId = "p1"; target.manualCoverTitle = "portada1.jpg"
         val result = rebuildMultimediaLibrary(entries)
         val groups = result.groups
@@ -241,5 +241,27 @@ class MultimediaTest {
         assertEquals(formatos.size, groups.size)
         groups.forEachIndexed { i, g ->
             assertEquals(listOf("video$i.mp4"), g.content.map { it.title }) }
+    }
+
+    @Test fun numeracionPublicacionMandaCifradoYSinCifrar() {
+        // Numeración de cada mensaje enviado (14960_, 14961_…):
+        // portada y archivo corresponden aunque el título sea la
+        // descripción sin número, el número vaya en el nombre del
+        // archivo y los trozos cifrados se hayan resubido al final
+        // con message_id nuevos que ya no son su posición.
+        val groups = multimediaGroups(listOf(
+            e("v2", "14963_pelicula2.mp4", "video", 999999, encrypted = true,
+                partMsg = 999999, remoteName = "bbbb.bin"),
+            e("i1", "Película uno", "image", 888888,
+                partMsg = 888888, remoteName = "14960_photo.jpeg"),
+            e("v1", "14961_pelicula1.mp4", "video", 777777, encrypted = true,
+                partMsg = 777777, remoteName = "aaaa.bin"),
+            e("i2", "14962_photo.jpeg", "image", 666666,
+                partMsg = 666666, remoteName = "14962_photo.jpeg")))
+        assertEquals(listOf("Película uno", "photo"), groups.map { it.title })
+        assertEquals(listOf(listOf("14961_pelicula1.mp4"),
+            listOf("14963_pelicula2.mp4")),
+            groups.map { g -> g.content.map { it.title } })
+        assertEquals(14960, publicationNumber(groups[0].head))
     }
 }

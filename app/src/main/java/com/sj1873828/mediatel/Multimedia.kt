@@ -119,15 +119,21 @@ internal fun isStoredHead(e: Entry, groupCounts: Map<String, Int>): Boolean {
 // (original o trozos), normalizado a id TDLib para que fichas
 // heredadas de Linux (id de servidor) no se entrelacen con las
 // de Android/ytdltel (id << 20).
+// Número de publicación de Telegram delante del nombre
+// (14960_photo.jpeg, 14961_...mp4): es la numeración de cada
+// mensaje enviado y hace que la portada y sus archivos
+// correspondan en Multimedia. Se busca en TODOS los nombres
+// (título y trozos), cifrado o sin cifrar: el título puede ser
+// la descripción sin número y el nombre del archivo llevarlo, y
+// al reescribir el cifrado los trozos se resuben al final del
+// canal con mensajes nuevos, así que el message_id ya no es la
+// posición original y solo esta numeración la conserva.
+internal fun publicationNumber(e: Entry): Int =
+    entryNames(e).map { episodeNumber(it.trim()) }
+        .filter { it >= 1000 }.minOrNull() ?: 0
 internal fun channelOrderKey(e: Entry): Long {
-    // Sin cifrar: el número de publicación de Telegram delante
-    // del nombre (14960_photo.jpeg, 14961_...mp4) diferencia
-    // archivos con el mismo título y manda en el orden de
-    // portadas. Cifrado: se omite, mandan los grupos como antes.
-    if (!e.encrypted) {
-        val pub = episodeNumber(e.title.trim())
-        if (pub >= 1000) return pub.toLong() shl 20
-    }
+    val pub = publicationNumber(e)
+    if (pub >= 1000) return pub.toLong() shl 20
     val ids = (listOf(e.originalMessageId) + e.parts.map { it.messageId })
         .map { MsgId.td(it) }.filter { it != 0L }
     return ids.minOrNull() ?: Long.MAX_VALUE
@@ -139,6 +145,13 @@ private fun entryScore(e: Entry): Int =
     (if (e.type.trim().lowercase() in
         setOf("image", "photo", "video", "audio")) 1 else 0)
 internal fun absorbEntry(dst: Entry, src: Entry): Entry {
+    // La numeración de publicación no se pierde al fusionar: si
+    // la ficha que manda no la lleva en el título y la otra sí,
+    // se le pone delante para que el orden Multimedia se conserve
+    // en el wdcat que se republica.
+    val pub = publicationNumber(src)
+    if (pub >= 1000 && publicationNumber(dst) < 1000)
+        dst.title = "${pub}_" + dst.title
     if (dst.coverSmall == null) dst.coverSmall = src.coverSmall
     if (dst.coverNormal == null) dst.coverNormal = src.coverNormal
     if (dst.manualCoverId == null) {
@@ -193,10 +206,15 @@ internal fun seriesOrder(entries: List<Entry>): List<Entry> {
     return list
 }
 internal fun sortEpisodes(content: List<Entry>): List<Entry> =
-    // Solo manda el número si TODOS lo llevan; mezclados, el
-    // orden del canal (antes un archivo sin número saltaba al
-    // principio del grupo aunque en el canal fuera el último).
-    if (content.size > 1 && content.all { Regex("^\\d+_").containsMatchIn(it.title) })
+    // Solo manda el número de episodio si TODOS lo llevan y es
+    // número de episodio (< 1000); mezclados, o con numeración
+    // de publicación de Telegram, manda el orden del canal
+    // (antes un archivo sin número, o con número de episodio
+    // pequeño junto a publicaciones 14961_, saltaba al principio
+    // del grupo aunque en el canal fuera el último).
+    if (content.size > 1 && content.all {
+            Regex("^\\d+_").containsMatchIn(it.title) &&
+                episodeNumber(it.title) in 1 until 1000 })
         content.withIndex()
             .sortedWith(compareBy({ episodeNumber(it.value.title) }, { it.index }))
             .map { it.value }

@@ -231,7 +231,16 @@ object Service {
     // carátula manual y portadas que el remoto no traiga.
     fun syncFromRemote(local: Catalog, remote: Catalog): Catalog {
         val localById = local.entries.associateBy { it.id }
-        for (e in remote.entries) localById[e.id]?.let { absorbEntry(e, it) }
+        // También por numeración de mensaje: la misma ficha puede
+        // venir con otro id y la local llevar la numeración de
+        // publicación o la portada que al remoto le falta.
+        val localByKey = local.entries
+            .filter { channelOrderKey(it) != Long.MAX_VALUE }
+            .associateBy { channelOrderKey(it) }
+        for (e in remote.entries) {
+            localById[e.id]?.let { absorbEntry(e, it) }
+            localByKey[channelOrderKey(e)]?.let { absorbEntry(e, it) }
+        }
         val deduped = dedupeEntries(remote.entries)
         remote.entries.clear(); remote.entries.addAll(deduped)
         return remote
@@ -702,6 +711,65 @@ object Service {
             if (errors.isEmpty()) "."
             else ". Errores (${errors.size}): " + errors.take(5).joinToString(" · ")
     }
+
+    // «Sincronizar todo y reescribir wdcat», sin cifrar: para
+    // canales cuyo contenido no está cifrado (o mezclado) y la
+    // estructura ya se muestra pero mal ordenada. Fuerza el
+    // escaneo del canal por tandas siguiendo la numeración de
+    // cada mensaje (número de publicación delante del nombre y,
+    // si no lo hay, el message_id), reagrupa Multimedia como
+    // portada + archivos siguientes hasta la próxima portada y
+    // reescribe el índice wdcat con todas las portadas y vídeos
+    // en ese orden. No cifra nada, no resube archivos y no borra
+    // mensajes: solo se reescribe el wdcat al final de cada
+    // tanda y otra vez al terminar con la biblioteca reconstruida.
+    fun resyncRewriteWdcat(ctx: Context, chatId: Long, cat: Catalog,
+                           progress: (String) -> Unit): String {
+        progress("Sincronizando todo y reescribiendo wdcat sin cifrar: " +
+            "escaneando el canal por numeración de mensajes…")
+        // La numeración de publicación queda en el título de cada
+        // ficha para que el wdcat reescrito la conserve en todos
+        // los dispositivos, aunque el nombre del trozo la llevara
+        // y el título fuera la descripción.
+        for (e in cat.entries) {
+            val pub = publicationNumber(e)
+            if (pub >= 1000 && episodeNumber(e.title.trim()) < 1000)
+                e.title = "${pub}_" + e.title
+        }
+        cat.syncCursor = 0; cat.syncComplete = false; cat.syncScanned = 0
+        val batch = maxSync(ctx, chatId)
+        var addedTotal = 0; var rounds = 0
+        while (!cat.syncComplete && rounds < 200) {
+            val limit = maxOf(batch, cat.entries.size + batch)
+            addedTotal += syncAll(ctx, chatId, cat, true, progress, limit)
+            rounds++
+            progress("Tanda $rounds: ${cat.entries.size} fichas en el wdcat" +
+                if (cat.syncComplete) ", canal completo."
+                else ", quedan mensajes más antiguos: sigo escaneando…")
+            if (!cat.syncComplete) try { Thread.sleep(2000) } catch (x: Exception) { }
+        }
+        // Reagrupado final por secuencia: se quitan los grupos
+        // guardados (pueden venir del orden erróneo) y manda la
+        // numeración de cada mensaje, portada y archivos detrás.
+        // La carátula elegida a mano se conserva.
+        for (e in cat.entries) { e.groupId = null; e.groupTitle = null }
+        val ordered = seriesOrder(cat.entries)
+        cat.entries.clear(); cat.entries.addAll(ordered)
+        val result = rebuildMultimediaLibrary(cat.entries)
+        val covers = result.groups.count { it.headIsCover }
+        val content = result.groups.sumOf { it.content.size }
+        progress("Reescribiendo el índice wdcat: $covers portada(s), " +
+            "$content archivo(s) dentro, ${cat.entries.size} fichas en total…")
+        pushCatalog(ctx, chatId, cat)
+        return "Sincronizado todo sin cifrar y wdcat reescrito: " +
+            "${cat.entries.size} fichas, $covers portada(s) con " +
+            "$content archivo(s) dentro, $addedTotal nuevo(s) en el escaneo" +
+            (if (cat.syncComplete) ", canal completo."
+             else ". Quedan mensajes más antiguos por escanear: vuelve a darle para seguir.") +
+            if (result.errors.isEmpty()) ""
+            else " Errores (${result.errors.size}): " +
+                result.errors.take(5).joinToString(" · ")
+    }
     fun downloadGroup(ctx: Context, chatId: Long, cat: Catalog, groupId: String, progress: (String) -> Unit): File {
         // Misma regla que la galería Multimedia (orden de canal,
         // imagen abre grupo), también para grupos derivados de la
@@ -804,7 +872,7 @@ object Service {
         return added
     }
     fun syncAll(ctx: Context, chatId: Long, cat: Catalog, firstImageCover: Boolean,
-                progress: (String) -> Unit): Int {
+                progress: (String) -> Unit, limitOverride: Int? = null): Int {
         // Primero se busca el wdcat entre los últimos mensajes
         // (500/1000 según Ajustes): si existe, la galería parte
         // de él y se completa desde ese mensaje hasta el último
@@ -835,18 +903,19 @@ object Service {
         // 2000 y se sincroniza, se agregan los 1000 siguientes
         // al wdcat. No se escanea todo el canal de una vez.
         progress("Leyendo mensajes del canal (máximo ${maxSync(ctx, chatId)} en la galería)…")
-        val total = syncOpen(ctx, chatId, cat, firstImageCover, progress)
+        val total = syncOpen(ctx, chatId, cat, firstImageCover, progress, limitOverride)
         progress("Sincronización terminada: $total archivos nuevos, " +
             "${cat.entries.size} fichas en la galería, wdcat actualizado al final del canal." +
             if (cat.syncComplete) " Canal completo." else
             " Amplía el número máximo y vuelve a sincronizar para seguir hacia el principio.")
         return total
     }
-    fun syncOpen(ctx: Context, chatId: Long, cat: Catalog, firstImageCoverIn: Boolean, progress: (String) -> Unit): Int {
+    fun syncOpen(ctx: Context, chatId: Long, cat: Catalog, firstImageCoverIn: Boolean, progress: (String) -> Unit,
+                 limitOverride: Int? = null): Int {
         val firstImageCover = firstImageCoverIn ||
             normalizeTypeFilter(Store.channels(ctx)
                 .find { it.chatId == chatId }?.typeFilter) == "multimedia"
-        val limit = maxSync(ctx, chatId)
+        val limit = limitOverride ?: maxSync(ctx, chatId)
         val known = HashSet<Long>()
         val knownByMsg = HashMap<Long, Entry>()
         for (e in cat.entries) {
@@ -1141,7 +1210,7 @@ object Service {
                 "republicado al final del canal. No hizo falta reconstruirlo."
         }
         val password = Store.effectivePassword(ctx, chatId)
-        val limit = maxSync(ctx, chatId)
+        val limit = limitOverride ?: maxSync(ctx, chatId)
         val known = HashSet<Long>()
         for (e in cat.entries) {
             known.add(e.originalMessageId); known.add(e.previewMessageId)
